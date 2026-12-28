@@ -12,7 +12,7 @@
 ## What's real
 
 - Book search and metadata: [Open Library](https://openlibrary.org) (no key needed).
-- Covers: Open Library covers CDN, with designed spine fallbacks.
+- Covers: Goodreads CDN art for the built-in catalog, Open Library covers for searched books, with designed spine fallbacks when neither answers.
 - The 143-book recommendation catalog ships with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
 - Buy links: a **direct Amazon product page** (for books, ISBN-10 = ASIN) and Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
@@ -30,6 +30,7 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 ## Roadmap
 
-- OAuth integrations (Gmail receipts/newsletters, Strava, Spotify) — needs registered API clients.
+- A bigger catalog with post-2017 titles (Hardcover API or Open Library ratings at scale) — today's recommendation pool is a curated goodbooks-10k snapshot, so recent releases only appear when you add them.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
-- A bigger, licensed catalog with post-2017 titles (Hardcover API or Open Library ratings at scale).
+- Shelf-photo import (OCR) and, where it earns its place, opt-in life-context integrations.
+- Barcode scanning ships feature-detected (`BarcodeDetector`, Android Chrome); it needs an on-device pass before we'd call it verified.

@@ -158,8 +158,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   border:1px solid var(--line); background:var(--paper); border-radius:999px}
 .card .badge{position:absolute; top:14px; padding:7px 14px; border-radius:10px; font-family:var(--body);
   font-size:15px; font-weight:700; letter-spacing:.04em; opacity:0; transform:rotate(-8deg); transition:opacity .1s; pointer-events:none}
-.card .badge.fold{right:14px; color:var(--on-accent); background:var(--oxblood)}
-.card .badge.pass{left:14px; color:var(--on-accent); background:#5A6054; transform:rotate(8deg)}
+/* Save sits LEFT (card moves right, label stays in view); Pass sits RIGHT. */
+.card .badge.fold{left:14px; color:var(--on-accent); background:var(--oxblood)}
+.card .badge.pass{right:14px; color:var(--on-accent); background:#5A6054; transform:rotate(8deg)}
 .fliphint{font-size:11px; letter-spacing:.12em; text-transform:uppercase; font-weight:600; color:var(--ink2); opacity:.7; margin-top:2px}
 .card.hunch .cface{background:linear-gradient(170deg, var(--shelf), color-mix(in srgb, var(--brass-soft) 14%, var(--shelf)));
   border-color:var(--brass-soft)}
@@ -182,6 +183,10 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .cback .whyk{margin-top:14px}
 .whyhtml{font-size:14.5px; line-height:1.55; margin-top:6px}
 .whyhtml b, .whylive b{font-weight:700}
+.cback .nbrline{font-size:13.5px; line-height:1.5; color:var(--ink2); margin-top:10px; font-style:italic}
+.cback .nbrline b{color:var(--ink); font-style:normal}
+.cback .nbrline:empty{display:none}
+.cback .backtags{margin-top:12px}
 .cback .backacts{display:flex; gap:8px; margin-top:auto; padding-top:16px; flex-wrap:wrap}
 .cback .morelink{font-size:12.5px; color:var(--ink2); text-decoration:underline; text-underline-offset:3px;
   margin-top:10px; align-self:center; padding:4px 8px}
@@ -193,6 +198,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb .ri{flex:1; min-width:0}
 .rowb .t{font-family:var(--disp); font-weight:600; font-size:16px; line-height:1.18}
 .rowb .sub{font-size:13.5px; color:var(--ink2); margin-top:2px}
+.rowb .sub.nw{overflow:hidden; text-overflow:ellipsis}
 .rowb.off{opacity:.42}
 .rowb .actions2{display:flex; gap:7px; margin-top:6px}
 .statcard{margin:4px 20px 14px; background:var(--shelf); border:1px solid var(--line); border-radius:var(--r); padding:16px 18px}
@@ -251,8 +257,16 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .prow .pn small{display:block; color:var(--ink2); font-size:12.5px}
 .prow .go{font-size:13px; font-weight:600; color:var(--bottle); white-space:nowrap}
 .prow.usedrow, .prow.librow{padding:9px 14px}
-.ulinks{display:flex; gap:14px}
+.ulinks{display:flex; gap:20px}
 .ulinks a{font-size:13.5px; font-weight:600; white-space:nowrap; padding:4px 0}
+
+/* ---------- touch comfort: ≥44px effective targets, light visual weight ---------- */
+.chip, .readchip, .morelink, .sheetx, #themeb, .btn.quiet, .ulinks a{position:relative}
+.chip::after, .btn.quiet::after, .sheetx::after{content:""; position:absolute; inset:-6px; border-radius:inherit}
+#themeb::after{content:""; position:absolute; inset:-7px; border-radius:inherit}
+.readchip::after{content:""; position:absolute; inset:-8px; border-radius:inherit}
+.ulinks a::after{content:""; position:absolute; inset:-9px}
+.morelink::after{content:""; position:absolute; inset:-11px}
 
 /* ---------- the counter asks & notes ---------- */
 .card.ask{perspective:none}

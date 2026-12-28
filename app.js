@@ -200,14 +200,16 @@ function afterPlace(id, retView){
   delete S.seeded[id];
   rebuildProfile(); refreshTasteTitle(); persist();
   const r = overallRank(id), n = rankAll().length;
-  toast(`${BY[id]?.title || "It"} lands at #${r} of ${n} on your shelf`);
+  const msg = `${BY[id]?.title || "It"} lands at #${r} of ${n} on your shelf`;
+  // render first, then toast — a render wipes the stage, toasts included
   if(retView === "queue"){
-    if(queueCount()) runQueue();
-    else { toast("Your shelf is in order."); S.view = "main"; render(); }
+    if(queueCount()){ runQueue(); toast(msg); }
+    else { S.view = "main"; render(); toast(`${msg} — your shelf is in order.`); }
     return;
   }
   if(retView === "build") setView("build");
   else { S.view = "main"; render(); }
+  toast(msg);
 }
 
 /* ---------- taste engine ---------- */
@@ -250,6 +252,7 @@ function score(b, {wild=false, mood=null} = {}){
 }
 function buildDeck(){
   rebuildProfile();
+  resetWhyState();
   let pool = CATALOG.filter(b => !known(b.id));
   if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
   const wild = S.mode === "surprise";
@@ -303,17 +306,27 @@ function refreshTasteTitle(){
 }
 function nudgeTitle(){ S.sinceTitle++; if(S.sinceTitle >= 5){ S.sinceTitle = 0; refreshTasteTitle(); } }
 
-/* ---------- why you: the book first, then the tie ---------- */
+/* ---------- why you: the book first, then the tie ----------
+   Variety guards: a compLog pair is cited at most once per deal, tie kinds rotate,
+   and the same book-frame never runs on consecutive cards. */
+const whyState = { pairsUsed: new Set(), lastFrame: -1, lastTie: "" };
+function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; whyState.lastTie = ""; }
 function bookPart(b){
   const [a1, a2] = (b.adjs || "").split(" · ");
-  const h = hash32(b.id);
   if(b.hook && a1){
+    const A1 = esc(a1), A2 = esc(a2 || "hard to shake");
     const T = [
-      `${esc(b.hook)} Readers keep reaching for the same two words: <b>${esc(a1)}</b> and <b>${esc(a2 || "unforgettable")}</b>.`,
-      `${esc(b.hook)} Expect something <b>${esc(a1)}</b>, with a <b>${esc(a2 || "surprising")}</b> streak.`,
-      `${esc(b.hook)} The crowd's shorthand for it: <b>${esc(a1)}${a2 ? `, ${esc(a2)}` : ""}</b>.`,
+      `${esc(b.hook)} The two words that follow it around: <b>${A1}</b> and <b>${A2}</b>.`,
+      `${esc(b.hook)} Its reputation, in shorthand: <b>${A1}, ${A2}</b>.`,
+      `${esc(b.hook)} File it under <b>${A1}</b>, with a <b>${A2}</b> streak.`,
+      `${esc(b.hook)} The short version: <b>${A1}</b> and <b>${A2}</b>.`,
+      `${esc(b.hook)} <b>${A1.charAt(0).toUpperCase() + A1.slice(1)}</b> is the promise; <b>${A2}</b> is what sneaks up on you.`,
+      `${esc(b.hook)} It gets called <b>${A1}</b> a lot — and <b>${A2}</b> by the people it keeps.`,
     ];
-    return T[h % T.length];
+    let i = hash32(b.id) % T.length;
+    if(i === whyState.lastFrame) i = (i + 1) % T.length;
+    whyState.lastFrame = i;
+    return T[i];
   }
   if(b.hook) return esc(b.hook);
   const tags = (b.tags || []).slice(0, 2);
@@ -322,32 +335,55 @@ function bookPart(b){
   if(b.rating && (b.ratings_count || 0) > 100) s += ` — <b>${b.rating.toFixed(2)}</b> from ${fmtCount(b.ratings_count)} readers`;
   return s + ".";
 }
-function strongestTie(b){
+function tieCandidates(b){
   const bt = new Set(b.tags || []);
+  const out = [];
   for(const [w, l] of S.compLog.slice(-10).reverse()){
-    const W = BY[w], L = BY[l];
-    if(W && L && w !== b.id && (W.tags || []).some(t => bt.has(t) && (S.tagW[t]||0) > 0))
-      return `And you've already told us something here: <b>you put ${esc(W.title)} above ${esc(L.title)}</b> — this one rewards the same instinct.`;
+    const W = BY[w], L = BY[l], key = w + "|" + l;
+    // cite a duel only when its winner strongly shares a tag the rec also carries
+    if(W && L && w !== b.id && !whyState.pairsUsed.has(key)
+       && (W.tags || []).some(t => bt.has(t) && (S.tagW[t]||0) >= 1)){
+      out.push({ kind:"rank", key,
+        html:`And you've already told us something: <b>you put ${esc(W.title)} above ${esc(L.title)}</b> — this one rewards the same instinct.` });
+      break;
+    }
   }
   const shared = [...bt].filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
   if(shared.length){
     const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t)));
-    return `It runs in the same <b>${esc(shared.join(", "))}</b> vein as your Loved shelf${neighbor ? ` — we'd shelve it right beside <b>${esc(neighbor.title)}</b>` : ""}.`;
+    out.push({ kind:"vein",
+      html:`It runs in the same <b>${esc(shared.join(", "))}</b> vein as your Loved shelf${neighbor ? ` — we'd shelve it beside <b>${esc(neighbor.title)}</b>` : ""}.` });
   }
   const lifeTie = S.lifeAns.find(a => (a.tags || []).some(t => bt.has(t)));
-  if(lifeTie) return `And it fits the life around the reading — <b>${esc(lifeTie.line)}</b>.`;
-  if(S.lifeNote && (b.tags || []).some(t => (S.lifeW[t]||0) > 0))
-    return `And it squares with what you told us: “${esc(S.lifeNote.slice(0, 48))}”.`;
-  return rankAll().length || S.saved.length
-    ? `It sits squarely inside the world your shelf is building.` : "";
+  if(lifeTie) out.push({ kind:"life", html:`And it fits the life around the reading — <b>${esc(lifeTie.line)}</b>.` });
+  else if(S.lifeNote && (b.tags || []).some(t => (S.lifeW[t]||0) > 0))
+    out.push({ kind:"life", html:`And it squares with what you told us: “${esc(S.lifeNote.slice(0, 48))}”.` });
+  return out;
 }
-function whyHtml(b, { hunch = false } = {}){
+function strongestTie(b){
+  const cands = tieCandidates(b);
+  if(!cands.length)
+    return rankAll().length || S.saved.length ? `It sits squarely inside the world your shelf is building.` : "";
+  const pick = cands.find(c => c.kind !== whyState.lastTie) || cands[0];
+  whyState.lastTie = pick.kind;
+  if(pick.key) whyState.pairsUsed.add(pick.key);
+  return pick.html;
+}
+function shelfNeighbors(b){
+  const bt = new Set(b.tags || []);
+  return rankAll().map(id => BY[id])
+    .filter(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t))).slice(0, 2);
+}
+function whyHtml(b, { hunch = false, surprise = false } = {}){
   rebuildProfile();
-  const pre = hunch
-    ? `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you. `
-    : "";
-  const tie = hunch ? "" : strongestTie(b);
-  return `${pre}${bookPart(b)}${tie ? " " + tie : ""}`;
+  if(readSet().has(b.id))
+    return `<b>#${overallRank(b.id)} on your shelf</b> — you've already made the call on this one. ${bookPart(b)}`;
+  if(hunch)
+    return `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you. ${bookPart(b)}`;
+  if(surprise)
+    return `<b>You asked to be surprised</b>, so this one's from the far shelves. ${bookPart(b)}`;
+  const tie = strongestTie(b);
+  return `${bookPart(b)}${tie ? " " + tie : ""}`;
 }
 function moodPicks(text){
   const cands = CATALOG.filter(b => !known(b.id))
@@ -361,8 +397,14 @@ function moodPicks(text){
     b => `If tonight goes the way you described, this is the one still in your hands at 1am.`,
     b => `A ${(b.adjs||"fitting").split(" · ")[0]} answer to exactly what you asked.`,
   ];
+  // claim a fit only when the words actually hit; otherwise say so honestly
+  const SOFT = [
+    `Not a literal match for your words — but squarely your taste.`,
+    `Off your brief, admittedly. On your shelf's wavelength, though.`,
+    `We couldn't match the words, so we matched the reader.`,
+  ];
   return cands.map(b => [hit(b), b]).sort((a,z) => z[0]-a[0]).slice(0,5)
-    .map((x,i) => ({ b: x[1], why: CLAUSES[i % CLAUSES.length](x[1]) }));
+    .map((x,i) => ({ b: x[1], why: x[0] > 0 ? CLAUSES[i % CLAUSES.length](x[1]) : SOFT[i % SOFT.length] }));
 }
 
 /* ---------- Open Library search ---------- */
@@ -594,13 +636,18 @@ async function scanFlow(){
 
 /* ---------- views ---------- */
 function setView(v){ S.view = v; render(); }
+/* A view can resolve state synchronously while painting (a queued duel that needs no
+   question) and trigger a nested render. The sequence token lets the outer, stale
+   pass detect that and skip appending its now-empty view on top of the fresh one. */
+let renderSeq = 0;
 function render(){
+  const seq = ++renderSeq;
   app.innerHTML = "";
   const v = S.view;
   const el = document.createElement("div");
   el.className = "view " + v;
   VIEWS[v]?.(el);
-  if(S.view === v) app.appendChild(el);
+  if(renderSeq === seq && S.view === v) app.appendChild(el);
   persist();
 }
 
@@ -713,11 +760,13 @@ const VIEWS = {
   rankintro(el){
     el.classList.add("splash");
     const n = queueCount();
+    const seededElsewhere = rankAll().filter(id => S.seeded[id] && !S.placeQueue.some(e => e.id === id)).length;
     el.innerHTML = `
       <span class="kicker">Set up your shelf</span>
       <h1 class="h-display" style="font-size:30px;max-width:16ch">Now the fun part.</h1>
       <p class="tagline" style="font-size:17px;font-style:normal;max-width:30ch">${n} book${n>1?"s":""} to place. We'll show you two at a time —
         pick the one you liked better. Every pick sharpens your taste graph.</p>
+      ${seededElsewhere ? `<p class="muted" style="font-size:13.5px;max-width:32ch">Your import already ordered ${seededElsewhere} more by your stars — duels sharpen those whenever you like.</p>` : ""}
       <button class="btn" id="go">Rank my books</button>
       <button class="btn quiet alt" id="later">Finish later</button>`;
     el.querySelector("#go").onclick = runQueue;
@@ -770,7 +819,8 @@ const VIEWS = {
       S.pending = null; delete S.seeded[p.id];
       rebuildProfile(); refreshTasteTitle(); persist();
       S.view = "main"; render();
-      toast(`Saved your progress — ${queueCount()} still to place, in your Reader file.`);
+      const left = queueCount();
+      toast(left ? `Saved your progress — ${left} still to place, in your Reader file.` : `All placed — your shelf is in order.`);
     });
   },
 
@@ -909,7 +959,7 @@ const TABS = {
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
           <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1></div>
         ${qn ? `<div class="pad" style="padding-top:0;padding-bottom:4px">
-          <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b> — rank them two at a time →</button></div>` : ""}
+          <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b> — rank ${qn>1?"them":"it"} two at a time →</button></div>` : ""}
         ${all.length ? `
         <div class="pad" style="padding-top:0;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:baseline">
           <span class="kicker">Your shelf, ranked · ${all.length}</span>
@@ -925,14 +975,16 @@ const TABS = {
           ${four.length ? `<button class="chip achip" id="plateb" style="font-size:13px">Share your bookplate</button>` : ""}
         </div>
         <div class="statcard" style="margin-top:0">
-          ${axes.map(([a,b2,v]) => `<div class="axis"><div class="lbl"><span>${a}</span><span>${b2}</span></div><div class="bar"><i style="left:${(v*100).toFixed(0)}%"></i></div></div>`).join("")}
+          ${all.length || S.saved.length
+            ? axes.map(([a,b2,v]) => `<div class="axis"><div class="lbl"><span>${a}</span><span>${b2}</span></div><div class="bar"><i style="left:${(v*100).toFixed(0)}%"></i></div></div>`).join("")
+            : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
         </div>
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">The counter's notes</span></div>
         <div class="statcard" id="lifecard" style="margin-top:0">
           <p class="muted" style="font-size:14px;margin-bottom:10px">What you've told us, beyond the shelf. The richer this gets, the better we hand-sell.</p>
           ${S.lifeAns.length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeAns.map(a => `<span class="tag" style="font-size:13px">${esc(a.label)}</span>`).join("")}</div>` : ""}
           <form id="lnote" style="display:flex;gap:8px">
-            <input type="text" autocomplete="off" value="${esc(S.lifeNote)}" placeholder="One thing your shelf can't tell us — &#8220;I do triathlons&#8221;"
+            <input type="text" autocomplete="off" value="${esc(S.lifeNote)}" placeholder="e.g. &#8220;I do triathlons&#8221;"
               style="flex:1;min-width:0;font:inherit;font-size:14.5px;padding:10px 13px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)">
             <button class="chip achip" style="flex:none">Keep it</button>
           </form>
@@ -1152,16 +1204,15 @@ function drawDeck(area){
         return;
       }
       const b = BY[id];
-      const wager = S.hunches.includes(id);
-      const hunch = wager || S.mode === "surprise";
-      const c = document.createElement("article"); c.className = "card" + (hunch ? " hunch" : "");
+      const wager = S.hunches.includes(id);   // the seal means a real out-of-profile bet, in any mode
+      const c = document.createElement("article"); c.className = "card" + (wager ? " hunch" : "");
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
       const total = (b.dist || []).reduce((a,x) => a+x, 0) || 0;
       c.innerHTML = `
         <div class="cardinner">
           <div class="cface cfront">
             <div class="cov">${cover(b)}
-              ${hunch ? `<span class="seal"><i></i>a hunch</span>` : ""}
+              ${wager ? `<span class="seal"><i></i>a hunch</span>` : ""}
               <span class="badge fold">Save</span><span class="badge pass">Pass</span>
             </div>
             <div class="meta">
@@ -1179,9 +1230,11 @@ function drawDeck(area){
           <div class="cface cback">
             <div class="bt">${esc(b.title)}</div>
             <div class="ba">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
-            ${b.rating ? `<div class="brate"><span class="stars">${stars(b.rating)}</span> <b>${(b.rating||0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${total ? ` · ${((b.dist[4]/total)*100).toFixed(0)}% gave 5★` : ""}</div>` : ""}
+            ${b.rating ? `<div class="brate"><span class="stars">${stars(b.rating)}</span> <b>${(b.rating||0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${total ? ` · <span class="nw">${((b.dist[4]/total)*100).toFixed(0)}% gave 5★</span>` : ""}</div>` : ""}
             <div class="whyk kicker">Why you</div>
             <div class="whyhtml" data-why></div>
+            <div class="nbrline" data-nbr></div>
+            <div class="tagrow backtags">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
             <div class="backacts">
               <button class="chip achip" data-buy>Get a copy</button>
               <button class="chip achip" data-readb>I've read this</button>
@@ -1215,7 +1268,10 @@ function drawDeck(area){
         c.addEventListener("click", () => {
           if(!c.classList.contains("flipped") || whyAsked) return;
           whyAsked = true;
-          c.querySelector("[data-why]").innerHTML = whyHtml(b, { hunch: wager });
+          c.querySelector("[data-why]").innerHTML = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager });
+          const ns = shelfNeighbors(b);
+          c.querySelector("[data-nbr]").innerHTML = ns.length
+            ? `On your shelf it'd sit near <b>${esc(ns[0].title)}</b>${ns[1] ? ` and <b>${esc(ns[1].title)}</b>` : ""}.` : "";
         });
       } else c.style.pointerEvents = "none";
       deckEl.appendChild(c);
@@ -1371,6 +1427,7 @@ async function boot(){
   if(S.pending && !BY[S.pending.id]) S.pending = null;
   if(S.view === "place" && !S.pending) S.view = "main";
   if(S.view === "rankintro" && !queueCount()) S.view = "main";
+  if(!VIEWS[S.view]) S.view = "main";   // a stale or unknown persisted view must never blank the app
   rebuildProfile();
   S.tasteTitle = rankAll().length || S.saved.length || S.lifeAns.length ? localTasteTitle() : "";
   render();
