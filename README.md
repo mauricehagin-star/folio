@@ -5,7 +5,8 @@
 ## How it works
 
 - **Build your shelf.** Search any book (live Open Library search), say how it was — *Loved it / It was fine / Not for me* — and place it with quick head-to-head duels: "Which did you like better?" Binary insertion means even a big shelf needs only a handful of comparisons per book. Or import your Goodreads library CSV in one go; your stars seed the ranks and duels sharpen them over time.
-- **Swipe the shelves.** A Tinder-style deck of recommendations — swipe right to save, left to pass. Flip any card for real Goodreads rating distributions and a "why you, specifically" that cites your actual choices ("You ranked X above Y — that tells us…").
+- **Swipe the shelves.** A Tinder-style deck of recommendations — swipe right to save, left to pass. The card front carries enough to decide: real rating + reader count, the hook, and a one-line why-teaser tied to your shelf. Flip for the full "why you, specifically" — and when it cites a duel ("you put X above Y"), it names the taste that choice revealed and how this book fits it.
+- **Add from anywhere.** The **+ Add** button in the top bar (and on the You and Saved tabs) opens the add flow from any screen; Done returns you exactly where you were. Remove anything from Saved or the ranked shelf with one tap — with Undo — and the taste engine forgets its duels too.
 - **The counter asks.** Now and then one question is dealt into the deck ("When you're not reading, where would we find you?"). Answers, plus a free-text note ("I do triathlons"), feed a life-context channel that visibly re-deals the shelves.
 - **Your reader file.** The full stack rank, taste axes, a living taste label, and a shareable bookplate.
 
