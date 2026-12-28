@@ -1,7 +1,8 @@
 /* Inkling service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "inkling-shell-v2";
-const COVERS = "inkling-covers-v2";
+const SHELL = "inkling-shell-v3";
+const COVERS = "inkling-covers-v3";
+const VENDOR = "inkling-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "icon.svg", "manifest.webmanifest"];
 const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com"];
 
@@ -10,7 +11,7 @@ self.addEventListener("install", e => {
 });
 self.addEventListener("activate", e => {
   e.waitUntil(caches.keys().then(keys =>
-    Promise.all(keys.filter(k => k !== SHELL && k !== COVERS).map(k => caches.delete(k)))
+    Promise.all(keys.filter(k => k !== SHELL && k !== COVERS && k !== VENDOR).map(k => caches.delete(k)))
   ).then(() => self.clients.claim()));
 });
 self.addEventListener("fetch", e => {
@@ -18,6 +19,16 @@ self.addEventListener("fetch", e => {
   if(u.hostname === "openlibrary.org") return;                       // search: always live
   if(COVER_HOSTS.includes(u.hostname)){                              // covers: cache-first
     e.respondWith(caches.open(COVERS).then(async c => {
+      const hit = await c.match(e.request);
+      if(hit) return hit;
+      const r = await fetch(e.request);
+      if(r.ok) c.put(e.request, r.clone());
+      return r;
+    }).catch(() => fetch(e.request)));
+    return;
+  }
+  if(u.origin === location.origin && u.pathname.includes("/vendor/")){ // OCR runtime: cache-first on first use
+    e.respondWith(caches.open(VENDOR).then(async c => {
       const hit = await c.match(e.request);
       if(hit) return hit;
       const r = await fetch(e.request);

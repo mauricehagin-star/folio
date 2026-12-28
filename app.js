@@ -524,6 +524,11 @@ function parseTitleLines(text){
     .filter(x => x.title);
 }
 async function dropListFlow(file, afterApply){
+  if(file.type.startsWith("image/")){
+    const lines = await ocrToLines(file);
+    if(lines) confirmList(lines, afterApply);
+    return;
+  }
   const text = await file.text();
   if(/Exclusive Shelf|My Rating/i.test(text)){
     const { read, want } = importGoodreads(text);
@@ -533,6 +538,9 @@ async function dropListFlow(file, afterApply){
   }
   const lines = parseTitleLines(text);
   if(!lines.length){ toast("Couldn't find any titles in that file."); return; }
+  confirmList(lines, afterApply);
+}
+async function confirmList(lines, afterApply){
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet"; d.style.top = "14%";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
@@ -591,6 +599,66 @@ async function dropListFlow(file, afterApply){
     };
     d.querySelector("#readall").onclick = () => act("read");
     d.querySelector("#saveall").onclick = () => act("save");
+  }
+}
+
+/* ---------- shelf photo / screenshot import: on-device OCR (vendored tesseract.js) ---------- */
+let tessP = null;
+function loadTesseract(){
+  return tessP ??= new Promise((res, rej) => {
+    if(window.Tesseract) return res(window.Tesseract);
+    const s = document.createElement("script");
+    s.src = "vendor/tesseract.min.js";
+    s.onload = () => res(window.Tesseract);
+    s.onerror = () => { tessP = null; rej(new Error("ocr runtime failed to load")); };
+    document.head.appendChild(s);
+  });
+}
+function titleCandidates(text){
+  const seen = new Set(), out = [];
+  for(let l of String(text || "").split(/\r?\n/)){
+    l = l.replace(/[|_~=\\]+/g, " ").replace(/\s{2,}/g, " ").trim();
+    if(l.length < 4 || l.length > 80) continue;
+    const letters = (l.match(/[A-Za-z]/g) || []).length;
+    if(letters / l.length < 0.6) continue;                               // mostly words, not noise
+    if(/[$€£]|\b\d+[.,]\d{2}\b|\bstars?\b|\brating/i.test(l)) continue;  // prices / ratings rows
+    if(!/\s/.test(l)) continue;                                          // two words minimum
+    const key = l.toLowerCase().replace(/[^a-z0-9]+/g, "");
+    if(seen.has(key)) continue;
+    seen.add(key);
+    out.push(l);
+    if(out.length >= 20) break;
+  }
+  return out;
+}
+async function ocrToLines(file){
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
+  d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center;padding-bottom:28px">
+    <span class="kicker">Reading your photo</span>
+    <h2 class="h-display" style="font-size:21px;margin:8px 0 6px">One sec — this runs on your device.</h2>
+    <p class="muted" style="font-size:13.5px">The photo never leaves your phone.</p>
+    <div class="ocrbar" aria-hidden="true"><i></i></div></div>`;
+  const close = () => { veil.remove(); d.remove(); };
+  app.append(veil, d);
+  const bar = d.querySelector(".ocrbar i");
+  try {
+    const T = await loadTesseract();
+    const V = new URL("vendor", location.href).href;
+    const worker = await T.createWorker("eng", 1, {
+      workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang",
+      logger: m => { if(m.status === "recognizing text" && bar) bar.style.width = Math.round(m.progress * 100) + "%"; },
+    });
+    const { data } = await worker.recognize(file);
+    await worker.terminate();
+    close();
+    const lines = parseTitleLines(titleCandidates(data.text).join("\n"));
+    if(!lines.length){ toast("Couldn't read titles from that image — a straight-on screenshot works best."); return null; }
+    return lines;
+  } catch(e){
+    close();
+    toast("Couldn't read that image on this device.");
+    return null;
   }
 }
 
@@ -682,10 +750,10 @@ const VIEWS = {
         <div class="pad" style="padding-top:4px">
           <div class="statcard" style="margin:0">
             <b class="cardtitle">Bring a list instead?</b>
-            <p class="muted" style="font-size:13.5px;margin-top:3px">A Goodreads export (goodreads.com → My Books → Import/Export) seeds your ranks from your stars. Or drop any .txt — one book per line.</p>
+            <p class="muted" style="font-size:13.5px;margin-top:3px">A Goodreads export (goodreads.com → My Books → Import/Export) seeds your ranks from your stars. Or drop any list — a .txt, a screenshot, even a photo of a shelf.</p>
             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
               <label class="chip achip" style="cursor:pointer">Goodreads CSV<input id="grfile" type="file" accept=".csv,text/csv" hidden></label>
-              <label class="chip achip" style="cursor:pointer">Any list (.txt/.csv)<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+              <label class="chip achip" style="cursor:pointer">List or photo<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
             <div id="grmsg" class="muted" style="font-size:13px;font-style:italic;margin-top:6px"></div>
           </div>
@@ -996,8 +1064,8 @@ const TABS = {
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">${S.grImported ? "Import again" : "Import CSV"}<input id="grfile2" type="file" accept=".csv,text/csv" hidden></label>
             </div>
             <div class="introw">
-              <div class="ipn"><b>Drop any list</b><small>A .txt or screenshot-turned-text — one book per line. We'll match them.</small></div>
-              <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+              <div class="ipn"><b>Drop any list</b><small>A .txt, a screenshot of any list, or a photo of a shelf — we read it on your device and match the titles.</small></div>
+              <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
           </div>
         </div>

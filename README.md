@@ -15,6 +15,7 @@
 - Covers: Goodreads CDN art for the built-in catalog, Open Library covers for searched books, with designed spine fallbacks when neither answers.
 - The 143-book recommendation catalog ships with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
+- **Shelf-photo / screenshot import**: drop a photo of a shelf or a screenshot of any list and titles are read **on-device** (vendored [tesseract.js](https://github.com/naptha/tesseract.js), nothing leaves the phone), then matched against Open Library with a confirm step. The OCR runtime (~14 MB in `vendor/`) loads lazily on first use and is cached by the service worker; clean screenshots read near-perfectly, angled shelf photos are best-effort.
 - Buy links: a **direct Amazon product page** (for books, ISBN-10 = ASIN) and Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
 - Everything persists in `localStorage`. Installable as a PWA (Add to Home Screen) and works offline once loaded.
 
@@ -32,5 +33,5 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 - A bigger catalog with post-2017 titles (Hardcover API or Open Library ratings at scale) — today's recommendation pool is a curated goodbooks-10k snapshot, so recent releases only appear when you add them.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
-- Shelf-photo import (OCR) and, where it earns its place, opt-in life-context integrations.
+- Smarter shelf-photo parsing (spine-orientation detection for sideways titles) and, where it earns its place, opt-in life-context integrations.
 - Barcode scanning ships feature-detected (`BarcodeDetector`, Android Chrome); it needs an on-device pass before we'd call it verified.
