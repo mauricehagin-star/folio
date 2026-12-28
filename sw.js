@@ -1,8 +1,9 @@
-/* Folio service worker — app shell cached for offline, covers cached as they load,
+/* Inkling service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "folio-shell-v1";
-const COVERS = "folio-covers-v1";
+const SHELL = "inkling-shell-v2";
+const COVERS = "inkling-covers-v2";
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "icon.svg", "manifest.webmanifest"];
+const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -15,7 +16,7 @@ self.addEventListener("activate", e => {
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if(u.hostname === "openlibrary.org") return;                       // search: always live
-  if(u.hostname === "covers.openlibrary.org"){                       // covers: cache-first
+  if(COVER_HOSTS.includes(u.hostname)){                              // covers: cache-first
     e.respondWith(caches.open(COVERS).then(async c => {
       const hit = await c.match(e.request);
       if(hit) return hit;

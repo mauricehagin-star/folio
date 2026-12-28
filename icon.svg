@@ -1,10 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="96" fill="#235040"/>
-  <g>
-    <rect x="118" y="150" width="52" height="212" rx="8" fill="#8A3A2B"/>
-    <rect x="182" y="118" width="52" height="244" rx="8" fill="#F7EFDE"/>
-    <rect x="246" y="166" width="52" height="196" rx="8" fill="#CDA54E"/>
-    <rect x="310" y="134" width="52" height="228" rx="8" fill="#F7EFDE" opacity=".55"/>
-    <path d="M362 134h-52l52 52z" fill="#8A3A2B"/>
-  </g>
+  <rect width="512" height="512" rx="128" fill="#235040"/>
+  <!-- ink drop, rounded and warm -->
+  <path d="M256 92c4 0 8 2.4 10.6 6.6C294 143 368 258 368 324c0 63.5-50.1 112-112 112s-112-48.5-112-112c0-66 74-181 101.4-225.4C248 94.4 252 92 256 92z" fill="#F7EFDE"/>
+  <!-- highlight -->
+  <path d="M208 330c0 26 14 46 34 54" fill="none" stroke="#CDA54E" stroke-width="22" stroke-linecap="round"/>
 </svg>

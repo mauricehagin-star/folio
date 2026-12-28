@@ -1,6 +1,6 @@
 {
-  "name": "Folio",
-  "short_name": "Folio",
+  "name": "Inkling",
+  "short_name": "Inkling",
   "description": "Rank the books you've read two at a time, and get hand-sell recommendations that know your taste.",
   "start_url": ".",
   "scope": ".",

@@ -1,4 +1,4 @@
-# Folio
+# Inkling
 
 **Handed to you, like a friend would.** A book-taste app: rank everything you've read two at a time — like you'd argue it out with a friend — and get hand-sell recommendations that cite *your* behavior, not an algorithm's shrug.
 
@@ -15,7 +15,7 @@
 - Covers: Open Library covers CDN, with designed spine fallbacks.
 - The 143-book recommendation catalog ships with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
-- Buy links, cheapest-first: AbeBooks and ThriftBooks (used), then a **direct Amazon product page** (for books, ISBN-10 = ASIN), then Bookshop.org, plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
+- Buy links: a **direct Amazon product page** (for books, ISBN-10 = ASIN) and Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
 - Everything persists in `localStorage`. Installable as a PWA (Add to Home Screen) and works offline once loaded.
 
 ## Run it

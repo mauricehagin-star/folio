@@ -1,10 +1,10 @@
-/* Folio — a real, installable book-taste app. Plain JS, no build step.
+/* Inkling — a real, installable book-taste app. Plain JS, no build step.
    Real: Open Library search + covers, Goodreads CSV import, pairwise stack-ranking,
    localStorage persistence. Recommendations draw on a curated catalog with real
    Goodreads rating distributions plus anything you add. */
 "use strict";
 
-const APP = "Folio";
+const APP = "Inkling";
 const app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let CATALOG = [], BY = {};
@@ -14,7 +14,8 @@ function freshState(){
   return { view:"intro", tab:"discover", retView:null,
     extra:{},                                   // user-added books (from search / import)
     tiers:{ loved:[], fine:[], nope:[] },       // the stack rank: ordered ids, best first
-    seeded:{},                                  // id -> true when placed by import, not by duels
+    seeded:{},                                  // id -> true when placed without duels (yet)
+    placeQueue:[],                              // [{id, tier}] waiting for their duels
     pending:null,                               // {id, tier, lo, hi, asked} mid-placement
     compLog:[],                                 // [[winnerId, loserId]] every comparison ever made
     saved:[], passes:[], savedMeta:{},
@@ -94,26 +95,36 @@ const SPINE_COLORS = [
   ["#1F4A38","#143327"],["#6E2B26","#4E1D1A"],["#2C3A58","#1E2A42"],["#7A5A1E","#5C4315"],
   ["#4A2E4D","#362039"],["#2A3439","#1C2428"],["#5B3A29","#42291D"],["#44503A","#303A29"],
 ];
-function coverUrl(b, size="L"){
-  if(b.cover_i) return `https://covers.openlibrary.org/b/id/${b.cover_i}-${size}.jpg`;
-  if(b.isbn13)  return `https://covers.openlibrary.org/b/isbn/${b.isbn13}-${size}.jpg?default=false`;
-  return null;
+/* Covers: Goodreads CDN (catalog) → Open Library by cover id → by ISBN → painted spine.
+   The spine is always painted underneath, so a failed image just reveals it. */
+function coverCandidates(b){
+  const c = [];
+  if(b.cover) c.push(b.cover);
+  if(b.cover_m) c.push(b.cover_m);
+  if(b.cover_i) c.push(`https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg`);
+  if(b.isbn13)  c.push(`https://covers.openlibrary.org/b/isbn/${b.isbn13}-L.jpg?default=false`);
+  return c;
 }
 function cover(b, cls=""){
   const [c1, c2] = SPINE_COLORS[hash32(b.id) % SPINE_COLORS.length];
-  const u = coverUrl(b);
+  const cands = coverCandidates(b);
   return `<span class="covw ${cls}" style="background:linear-gradient(165deg,${c1},${c2})">
     <span class="covt"><b>${esc(b.title)}</b><i>${esc(b.author)}</i></span>
-    ${u ? `<img src="${esc(u)}" alt="Cover of ${esc(b.title)}" loading="lazy">` : ""}</span>`;
+    ${cands.length ? `<img src="${esc(cands[0])}" data-ci="0" data-bid="${esc(b.id)}" alt="" loading="lazy">` : ""}</span>`;
 }
 document.addEventListener("error", e => {
   const t = e.target;
-  if(t && t.tagName === "IMG" && t.closest && t.closest(".covw")) t.remove();
+  if(!t || t.tagName !== "IMG" || !t.closest || !t.closest(".covw")) return;
+  const b = BY[t.dataset.bid];
+  const next = (+t.dataset.ci || 0) + 1;
+  const cands = b ? coverCandidates(b) : [];
+  if(next < cands.length){ t.dataset.ci = next; t.src = cands[next]; }
+  else t.remove();
 }, true);
-/* Real store links, ordered cheapest-first (used sellers, then new).
-   For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a direct product page.
-   AFF holds affiliate tags — fill in later, links work without them. */
-const AFF = { amazon: "" };   // e.g. "folio0a-20" once the affiliate account exists
+
+/* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
+   direct product page. AFF holds affiliate tags — fill in later, links work without. */
+const AFF = { amazon: "" };   // e.g. "inkling0a-20" once the affiliate account exists
 function isbn10of(b){
   if(b.isbn10) return b.isbn10;
   const s = b.isbn13;
@@ -126,20 +137,19 @@ function isbn10of(b){
 function buyLinks(b){
   const i13 = b.isbn13, i10 = isbn10of(b);
   const q = encodeURIComponent(b.title + " " + (b.author || ""));
-  const amz = i10 ? `https://www.amazon.com/dp/${i10}` : `https://www.amazon.com/s?k=${i13 || q}`;
-  return [
-    { name:"AbeBooks", note:"used · usually the cheapest copy",
-      url: i13 ? `https://www.abebooks.com/servlet/SearchResults?isbn=${i13}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q}&sortby=17` },
-    { name:"ThriftBooks", note:"used · ships cheap",
-      url:`https://www.thriftbooks.com/browse/?b.search=${i13 || q}` },
-    { name:"Amazon", note:"new · fast shipping",
-      url: AFF.amazon ? amz + (amz.includes("?") ? "&" : "?") + "tag=" + AFF.amazon : amz },
-    { name:"Bookshop.org", note:"new · supports local bookshops",
-      url:`https://bookshop.org/search?keywords=${i13 || q}` },
-  ];
-}
-function libraryLink(b){
-  return `https://search.worldcat.org/search?q=${encodeURIComponent(b.title + " " + (b.author || ""))}`;
+  let amz = i10 ? `https://www.amazon.com/dp/${i10}` : `https://www.amazon.com/s?k=${i13 || q}`;
+  if(AFF.amazon) amz += (amz.includes("?") ? "&" : "?") + "tag=" + AFF.amazon;
+  return {
+    main: [
+      { name:"Amazon", note:"new · fast shipping", url: amz },
+      { name:"Bookshop.org", note:"new · supports local bookshops", url:`https://bookshop.org/search?keywords=${i13 || q}` },
+    ],
+    used: [
+      { name:"AbeBooks", url: i13 ? `https://www.abebooks.com/servlet/SearchResults?isbn=${i13}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q}&sortby=17` },
+      { name:"ThriftBooks", url:`https://www.thriftbooks.com/browse/?b.search=${i13 || q}` },
+    ],
+    lib: `https://search.worldcat.org/search?q=${q}`,
+  };
 }
 function modeLabel(){
   return S.mode === "surprise" ? "Surprise me"
@@ -154,12 +164,32 @@ function readSet(){ return new Set(rankAll()); }
 function overallRank(id){ return rankAll().indexOf(id) + 1; }
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id); }
 
+/* Batch-first flow: a tier pick just shelves the book (seeded). Duels run later,
+   off the queue — during the rank interstitial or from the You tab. */
+function seedToTier(id, tier){
+  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
+  S.saved = S.saved.filter(x => x !== id);
+  S.passes = S.passes.filter(x => x !== id);
+  S.tiers[tier].push(id);
+  S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
+  if(S.tiers[tier].length > 1){ S.seeded[id] = true; S.placeQueue.push({ id, tier }); }
+  else delete S.seeded[id];
+  rebuildProfile(); refreshTasteTitle(); persist();
+}
+function queueCount(){ return (S.placeQueue || []).filter(e => BY[e.id]).length; }
+function runQueue(){
+  S.placeQueue = (S.placeQueue || []).filter(e => BY[e.id] && readSet().has(e.id));
+  const next = S.placeQueue.shift();
+  if(!next){ S.view = "main"; render(); return; }
+  beginPlace(next.id, next.tier, "queue");
+}
+
 /* Place a book in its tier with pairwise duels — binary insertion, log2(n) questions. */
 function beginPlace(id, tier, retView){
-  // leaving any previous home
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
   delete S.seeded[id];
+  S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   const arr = S.tiers[tier];
   if(!arr.length){ arr.push(id); afterPlace(id, retView); return; }
   S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView };
@@ -167,9 +197,15 @@ function beginPlace(id, tier, retView){
 }
 function afterPlace(id, retView){
   S.pending = null;
+  delete S.seeded[id];
   rebuildProfile(); refreshTasteTitle(); persist();
   const r = overallRank(id), n = rankAll().length;
   toast(`${BY[id]?.title || "It"} lands at #${r} of ${n} on your shelf`);
+  if(retView === "queue"){
+    if(queueCount()) runQueue();
+    else { toast("Your shelf is in order."); S.view = "main"; render(); }
+    return;
+  }
   if(retView === "build") setView("build");
   else { S.view = "main"; render(); }
 }
@@ -267,63 +303,51 @@ function refreshTasteTitle(){
 }
 function nudgeTitle(){ S.sinceTitle++; if(S.sinceTitle >= 5){ S.sinceTitle = 0; refreshTasteTitle(); } }
 
-/* ---------- why you: evidence-based hand-sell ---------- */
-function evidenceBits(){
-  const bits = [];
-  S.compLog.slice(-6).forEach(([w,l]) => { if(BY[w] && BY[l]) bits.push({
-    t:`you ranked ${BY[w].title} above ${BY[l].title}`, b:BY[w], l:BY[l], kind:"duel" }); });
-  const top = S.tiers.loved[0];
-  if(BY[top] && rankAll().length > 2) bits.push({ t:`${BY[top].title} holds #1 on your shelf`, b:BY[top], kind:"top" });
-  S.tiers.nope.slice(0,2).forEach(id => BY[id] && bits.push({
-    t:`${BY[id].title} didn't make your shelf`, b:BY[id], kind:"dnf" }));
-  const waiting = S.saved.filter(id => BY[id]).slice(-2).map(id => BY[id]);
-  if(waiting.length > 1) bits.push({ t:`${waiting[0].title} and ${waiting[1].title} both wait on your saved list`, b:waiting[0], kind:"unread" });
-  else if(waiting.length) bits.push({ t:`${waiting[0].title} waits on your saved list`, b:waiting[0], kind:"unread" });
-  if(S.lifeNote) bits.push({ t:`you told us "${S.lifeNote.slice(0,60)}"`, kind:"life" });
-  S.lifeAns.slice(-2).forEach(a => bits.push({ t:`you told us ${a.line}`, kind:"life" }));
-  return bits;
-}
-function traitFor(book, ev){
-  if(ev && ev.kind === "duel" && ev.l && ev.b.axes && ev.l.axes){
-    const w = ev.b, l = ev.l;
-    if(w.axes[2] - l.axes[2] > .12) return "when it comes down to it, you pick the sentences";
-    if(w.axes[3] - l.axes[3] > .12) return "you'll take the slow burn over the sure thing";
-    if(w.axes[0] - l.axes[0] > .12) return "you back the book that leaves a mark";
-    return "you choose the book you'd defend, not the easy one";
+/* ---------- why you: the book first, then the tie ---------- */
+function bookPart(b){
+  const [a1, a2] = (b.adjs || "").split(" · ");
+  const h = hash32(b.id);
+  if(b.hook && a1){
+    const T = [
+      `${esc(b.hook)} Readers keep reaching for the same two words: <b>${esc(a1)}</b> and <b>${esc(a2 || "unforgettable")}</b>.`,
+      `${esc(b.hook)} Expect something <b>${esc(a1)}</b>, with a <b>${esc(a2 || "surprising")}</b> streak.`,
+      `${esc(b.hook)} The crowd's shorthand for it: <b>${esc(a1)}${a2 ? `, ${esc(a2)}` : ""}</b>.`,
+    ];
+    return T[h % T.length];
   }
-  if(ev && ev.kind === "duel") return "you choose the book you'd defend, not the easy one";
-  if(ev && ev.kind === "top") return "we know what the top of your shelf looks like";
-  if(ev && ev.kind === "dnf") return "a book has to earn your hours";
-  if(ev && ev.kind === "unread") return "you save appetites, not obligations";
-  if(ev && ev.kind === "life") return "the right book has to fit the life around it";
-  const [d,s,l,p] = book.axes || [0.5,0.5,0.5,0.5];
-  if(s > .6 && l > .7) return "you like your strangeness delivered quietly, not theatrically";
-  if(d > .7 && l > .7) return "you'll follow dark material anywhere, as long as the prose earns it";
-  if(p > .7) return "you forgive slowness when a book knows where it's going";
-  if(d < .35) return "you protect the reading mood, and this one respects that";
-  if(l > .75) return "you read for sentences first and forgive everything else";
-  return "you want a story that trusts you to keep up";
+  if(b.hook) return esc(b.hook);
+  const tags = (b.tags || []).slice(0, 2);
+  let s = tags.length ? `A <b>${esc(tags.join(" / "))}</b> standout` : `A readers' favorite`;
+  if(b.year) s += ` from ${esc(String(b.year))}`;
+  if(b.rating && (b.ratings_count || 0) > 100) s += ` — <b>${b.rating.toFixed(2)}</b> from ${fmtCount(b.ratings_count)} readers`;
+  return s + ".";
 }
-function whyFor(book){
+function strongestTie(b){
+  const bt = new Set(b.tags || []);
+  for(const [w, l] of S.compLog.slice(-10).reverse()){
+    const W = BY[w], L = BY[l];
+    if(W && L && w !== b.id && (W.tags || []).some(t => bt.has(t) && (S.tagW[t]||0) > 0))
+      return `And you've already told us something here: <b>you put ${esc(W.title)} above ${esc(L.title)}</b> — this one rewards the same instinct.`;
+  }
+  const shared = [...bt].filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
+  if(shared.length){
+    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t)));
+    return `It runs in the same <b>${esc(shared.join(", "))}</b> vein as your Loved shelf${neighbor ? ` — we'd shelve it right beside <b>${esc(neighbor.title)}</b>` : ""}.`;
+  }
+  const lifeTie = S.lifeAns.find(a => (a.tags || []).some(t => bt.has(t)));
+  if(lifeTie) return `And it fits the life around the reading — <b>${esc(lifeTie.line)}</b>.`;
+  if(S.lifeNote && (b.tags || []).some(t => (S.lifeW[t]||0) > 0))
+    return `And it squares with what you told us: “${esc(S.lifeNote.slice(0, 48))}”.`;
+  return rankAll().length || S.saved.length
+    ? `It sits squarely inside the world your shelf is building.` : "";
+}
+function whyHtml(b, { hunch = false } = {}){
   rebuildProfile();
-  const bits = evidenceBits();
-  const h = hash32(book.id);
-  const ev = bits.length ? bits[h % bits.length] : null;
-  let ev2 = null;
-  for(let j = 1; ev && j < bits.length; j++){
-    const c = bits[(h + j) % bits.length];
-    if(c.kind !== ev.kind && c.t !== ev.t){ ev2 = c; break; }
-  }
-  const [adj1, adj2] = (book.adjs || "well-loved · much-recommended").split(" · ");
-  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-  if(!ev) return `${cap(adj1)}, ${adj2}, and squarely inside the world your shelf is building — this is the one we'd hand you today.`;
-  const skels = [
-    () => `${cap(ev.t)}${ev2 ? `, and ${ev2.t}` : ""} — that tells us ${traitFor(book, ev)}. ${book.title} is that bet.`,
-    () => `${cap(ev.t)}. That's the tell: ${traitFor(book, ev)} — and ${book.author} wrote the ${adj1} proof.`,
-    () => `We noticed ${ev.t}. Readers who do that tend to fall hard for ${book.title}'s ${adj1} side — we'd put you among them.`,
-    () => `Call it a pattern: ${ev.t}${ev2 ? `, then ${ev2.t}` : ""}. ${book.title} is where the pattern leads.`,
-  ];
-  return skels[h % skels.length]();
+  const pre = hunch
+    ? `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you. `
+    : "";
+  const tie = hunch ? "" : strongestTie(b);
+  return `${pre}${bookPart(b)}${tie ? " " + tie : ""}`;
 }
 function moodPicks(text){
   const cands = CATALOG.filter(b => !known(b.id))
@@ -368,15 +392,26 @@ function olToBook(doc){
     ratings_count: doc.ratings_count || 0, tags, axes, ol: true,
   };
 }
+/* The most likely edition first: strong title match, then sheer popularity. */
+function rankResults(books, q){
+  const ql = q.toLowerCase().trim();
+  const sc = b => {
+    const t = (b.title || "").toLowerCase();
+    const m = t === ql ? 4 : t.startsWith(ql) ? 3 : t.includes(ql) ? 1.5 : 0;
+    return m + Math.log10((b.ratings_count || 0) + 1) * 0.8;
+  };
+  return books.map(b => [sc(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 8).map(x => x[1]);
+}
 let searchCtl = null;
-async function olSearch(q){
+async function olSearch(q, {limit = 20, rank = true} = {}){
   if(searchCtl) searchCtl.abort();
   searchCtl = new AbortController();
-  const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${OL_FIELDS}&limit=8`;
+  const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${OL_FIELDS}&limit=${limit}`;
   const r = await fetch(u, { signal: searchCtl.signal });
   if(!r.ok) throw new Error("search " + r.status);
   const j = await r.json();
-  return (j.docs || []).filter(d => d.title && d.author_name).map(olToBook);
+  const books = (j.docs || []).filter(d => d.title && d.author_name).map(olToBook);
+  return rank ? rankResults(books, q) : books;
 }
 function adopt(b){
   // prefer our catalog copy when it's the same book (richer data)
@@ -435,6 +470,128 @@ function importGoodreads(text){
   return { read, want };
 }
 
+/* ---------- drop any list (.txt / .csv) ---------- */
+function parseTitleLines(text){
+  return text.split(/\r?\n/).map(l => l.trim())
+    .filter(l => l.length > 2 && !/^(title|author|book)\b/i.test(l))
+    .slice(0, 30)
+    .map(l => {
+      const m = l.replace(/^[-*•\d.)\s]+/, "").split(/\s+by\s+/i);
+      return { title: (m[0] || "").trim(), author: (m[1] || "").trim() };
+    })
+    .filter(x => x.title);
+}
+async function dropListFlow(file, afterApply){
+  const text = await file.text();
+  if(/Exclusive Shelf|My Rating/i.test(text)){
+    const { read, want } = importGoodreads(text);
+    toast(`${read} shelved from your stars · ${want} saved for later`);
+    afterApply?.();
+    return;
+  }
+  const lines = parseTitleLines(text);
+  if(!lines.length){ toast("Couldn't find any titles in that file."); return; }
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "14%";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
+    <div class="inner"><span class="kicker">Matching your list</span>
+    <h2 class="h-display" style="font-size:22px;margin:6px 0 10px">Checking ${lines.length} title${lines.length>1?"s":""} against the stacks…</h2>
+    <div class="rows" id="found" style="padding:6px 0"></div>
+    <div class="muted" id="missline" style="font-size:13px"></div>
+    <div class="actions" id="apply" style="display:none">
+      <button class="btn ghost" id="saveall">Save for later</button>
+      <button class="btn" id="readall">I've read these</button>
+    </div>
+    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine” — quick duels sort them properly whenever you like.</p>
+  </div>`;
+  const close = () => { veil.remove(); d.remove(); };
+  veil.onclick = close; d.querySelector(".sheetx").onclick = close;
+  app.append(veil, d);
+  const foundEl = d.querySelector("#found");
+  const matches = [], misses = [];
+  for(const ln of lines){
+    try {
+      const res = await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 });
+      const best = res[0];
+      if(!best){ misses.push(ln.title); continue; }
+      const id = adopt(best), bb = BY[id];
+      if(matches.some(m => m.id === id)) continue;
+      matches.push({ id, off: known(id) });
+      const row = document.createElement("button");
+      row.className = "rowb" + (known(id) ? " off" : "");
+      row.innerHTML = `${cover(bb)}<div class="ri"><div class="t">${esc(bb.title)}</div>
+        <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
+        <div class="sub offnote" style="font-style:italic">${known(id) ? "already on your shelf" : ""}</div></div>`;
+      if(!known(id)) row.onclick = () => {
+        const m = matches.find(x => x.id === id);
+        m.off = !m.off; row.classList.toggle("off", m.off);
+        row.querySelector(".offnote").textContent = m.off ? "won't be added" : "";
+      };
+      foundEl.appendChild(row);
+    } catch(e){ if(e.name === "AbortError") return; misses.push(ln.title); }
+  }
+  d.querySelector("h2").textContent = matches.length
+    ? `We matched ${matches.length} of ${lines.length} — tap any that are wrong.`
+    : "Couldn't match those against the stacks.";
+  if(misses.length) d.querySelector("#missline").textContent = `No luck with: ${misses.slice(0,4).join(", ")}${misses.length>4?"…":""}`;
+  if(matches.some(m => !m.off)){
+    d.querySelector("#apply").style.display = "";
+    d.querySelector("#applyhint").style.display = "";
+    const act = mode => {
+      const picked = matches.filter(m => !m.off && !known(m.id));
+      picked.forEach(m => {
+        if(mode === "read") seedToTier(m.id, "fine");
+        else if(!S.saved.includes(m.id)){ S.saved.push(m.id); S.savedMeta[m.id] = { d: Date.now(), m: "your list" }; }
+      });
+      rebuildProfile(); refreshTasteTitle(); persist(); close();
+      toast(mode === "read" ? `${picked.length} on your shelf — duel them in whenever` : `${picked.length} saved for later`);
+      afterApply?.();
+    };
+    d.querySelector("#readall").onclick = () => act("read");
+    d.querySelector("#saveall").onclick = () => act("save");
+  }
+}
+
+/* ---------- barcode scan (only where the platform supports it) ---------- */
+function barcodeSupported(){
+  return "BarcodeDetector" in window && !!navigator.mediaDevices?.getUserMedia;
+}
+async function scanFlow(){
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "22%";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
+    <div class="inner" style="text-align:center"><span class="kicker">Scan the back cover</span>
+    <video class="scanvid" autoplay playsinline muted></video>
+    <p class="muted" style="font-size:13.5px;margin-top:10px">Hold the ISBN barcode steady — we'll grab it.</p></div>`;
+  let stream = null, live = true;
+  const close = () => { live = false; stream?.getTracks().forEach(t => t.stop()); veil.remove(); d.remove(); };
+  veil.onclick = close; d.querySelector(".sheetx").onclick = close;
+  app.append(veil, d);
+  const video = d.querySelector("video");
+  try {
+    const det = new BarcodeDetector({ formats: ["ean_13"] });
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    video.srcObject = stream;
+    const tick = async () => {
+      if(!live) return;
+      try {
+        const codes = await det.detect(video);
+        const isbn = codes.map(c => c.rawValue).find(v => /^97[89]\d{10}$/.test(v));
+        if(isbn){
+          close();
+          toast("Got it — looking it up…");
+          const res = await olSearch("isbn:" + isbn, { limit: 3, rank: false });
+          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { seedToTier(id, t); toast(`${BY[id].title} is on your shelf`); if(S.view === "build") setView("build"); }); }
+          else toast("Found the barcode but not the book — try typing the title.");
+          return;
+        }
+      } catch(e){}
+      setTimeout(tick, 280);
+    };
+    tick();
+  } catch(e){ close(); toast("Couldn't open the camera."); }
+}
+
 /* ---------- views ---------- */
 function setView(v){ S.view = v; render(); }
 function render(){
@@ -450,11 +607,11 @@ function render(){
 const VIEWS = {
   intro(el){
     el.classList.add("splash");
-    const spines = [["#7C2F2A",52],["#1F4A38",66],["#C9A24B",44],["#22271F",60],["#7C2F2A",48],["#1F4A38",70],["#6E5119",56]]
+    const spines = [["#7C2F2A",52],["#235040",66],["#CDA54E",44],["#2A281D",60],["#7C2F2A",48],["#235040",70],["#7A5A1E",56]]
       .map(([c,h],i) => `<i class="spine" style="background:${c};height:${h}px;animation-delay:${i*70}ms"></i>`).join("");
     el.innerHTML = `
       <div class="spines" aria-hidden="true">${spines}</div>
-      <div class="wordmark" style="font-size:58px">${APP}<span class="corner" style="margin-left:4px"></span></div>
+      <div class="wordmark" style="font-size:54px">${APP}<span class="dot"></span></div>
       <p class="tagline">Handed to you, like a friend would.</p>
       <button class="btn" id="go">Build my shelf</button>
       <button class="btn quiet alt" id="skip">Just show me books</button>`;
@@ -462,33 +619,41 @@ const VIEWS = {
     el.querySelector("#skip").onclick = () => { S.view = "main"; render(); };
   },
 
-  /* add what you've read: real search + Goodreads import */
+  /* add what you've read: real search + imports. No duels here — batch first, rank after. */
   build(el){
     const n = rankAll().length;
     el.innerHTML = `
       <div class="pad">
         <span class="kicker">Your shelf</span>
         <h1 class="h-display" style="font-size:26px">What have you read?</h1>
-        <p class="muted" style="font-size:15px">Search anything. Each book you add gets ranked against the last — two at a time, like you'd argue it out with a friend.</p>
-        <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…"
-          style="font:inherit;font-size:16.5px;padding:13px 15px;border-radius:12px;border:1.5px solid var(--line);background:var(--shelf);color:var(--ink);margin-top:8px">
+        <p class="muted" style="font-size:15px">Add 5–10 books you remember clearly. No ranking yet — that comes after, two at a time.</p>
+        <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin">
+        ${barcodeSupported() ? `<button class="chip achip" id="scanb" style="align-self:flex-start;margin-top:8px">Scan a barcode</button>` : ""}
       </div>
       <div class="scroll">
         <div class="rows" id="res" style="padding-top:0"></div>
         <div class="pad" style="padding-top:4px">
           <div class="statcard" style="margin:0">
-            <b style="font-family:var(--disp);font-size:16px">Have a Goodreads account?</b>
-            <p class="muted" style="font-size:13.5px;margin-top:3px">Export your library (goodreads.com → My Books → Import/Export) and drop the CSV here. Your stars seed the ranks; quick duels sharpen them later.</p>
-            <label class="chip achip" style="margin-top:10px;cursor:pointer">Import Goodreads CSV<input id="grfile" type="file" accept=".csv,text/csv" hidden></label>
+            <b class="cardtitle">Bring a list instead?</b>
+            <p class="muted" style="font-size:13.5px;margin-top:3px">A Goodreads export (goodreads.com → My Books → Import/Export) seeds your ranks from your stars. Or drop any .txt — one book per line.</p>
+            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
+              <label class="chip achip" style="cursor:pointer">Goodreads CSV<input id="grfile" type="file" accept=".csv,text/csv" hidden></label>
+              <label class="chip achip" style="cursor:pointer">Any list (.txt/.csv)<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+            </div>
             <div id="grmsg" class="muted" style="font-size:13px;font-style:italic;margin-top:6px"></div>
           </div>
         </div>
       </div>
       <div class="foot" style="flex-direction:column;gap:6px">
         <button class="btn" id="done">${n ? "To the shelves" : "Skip for now"}</button>
-        <span class="muted" id="cnt" style="font-size:13px">${n ? `${n} ranked so far — more books, sharper taste.` : "Even three books gives us a real start."}</span>
+        <span class="muted" id="cnt" style="font-size:13px">${n ? `${n} added — 5–10 gives us a real read on you.` : "Even three books gives us a real start."}</span>
       </div>`;
     const res = el.querySelector("#res"), q = el.querySelector("#q");
+    const bump = () => {
+      const m = rankAll().length;
+      el.querySelector("#cnt").textContent = m ? `${m} added — ${m >= 5 ? "that's a real shelf. Add more or move on." : "5–10 gives us a real read on you."}` : "Even three books gives us a real start.";
+      el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
+    };
     let t = null;
     q.oninput = () => {
       clearTimeout(t);
@@ -509,7 +674,12 @@ const VIEWS = {
               </div>
               <button class="chip achip" style="flex:none">${known(id0) ? "On your shelf ✓" : "I read it"}</button>`;
             const btn = row.querySelector("button");
-            if(!known(id0)) btn.onclick = () => tierSheet(bb, "build");
+            if(!known(id0)) btn.onclick = () => tierSheet(bb, tier => {
+              seedToTier(id0, tier);
+              btn.textContent = "On your shelf ✓"; btn.onclick = null;
+              toast(`${bb.title} — on the shelf. Ranking comes next.`);
+              bump();
+            });
             row.querySelector(".ri").onclick = () => openSheet(bb);
             res.appendChild(row);
           });
@@ -517,19 +687,41 @@ const VIEWS = {
         } catch(e){ if(e.name !== "AbortError") res.innerHTML = `<div class="empty" style="padding:14px">The stacks aren't answering. Check your connection and try again.</div>`; }
       }, 350);
     };
+    el.querySelector("#scanb")?.addEventListener("click", scanFlow);
     el.querySelector("#grfile").onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
       const msg = el.querySelector("#grmsg");
       msg.textContent = "Reading your library…";
       try {
         const { read, want } = importGoodreads(await f.text());
-        msg.textContent = `${read} read books ranked by your stars · ${want} saved for later. Duels will sharpen the order as you go.`;
-        el.querySelector("#cnt").textContent = `${rankAll().length} on your shelf.`;
-        el.querySelector("#done").textContent = "To the shelves";
+        msg.textContent = `${read} read books shelved by your stars · ${want} saved for later.`;
+        bump();
       } catch(err){ msg.textContent = "That file didn't parse — is it the Goodreads export CSV?"; }
     };
-    el.querySelector("#done").onclick = () => { S.view = "main"; render(); };
+    el.querySelector("#dropfile").onchange = e => {
+      const f = e.target.files[0]; if(!f) return;
+      dropListFlow(f, bump);
+    };
+    el.querySelector("#done").onclick = () => {
+      if(queueCount()) setView("rankintro");
+      else { S.view = "main"; render(); }
+    };
     setTimeout(() => q.focus(), 300);
+  },
+
+  /* the interstitial between adding and dueling */
+  rankintro(el){
+    el.classList.add("splash");
+    const n = queueCount();
+    el.innerHTML = `
+      <span class="kicker">Set up your shelf</span>
+      <h1 class="h-display" style="font-size:30px;max-width:16ch">Now the fun part.</h1>
+      <p class="tagline" style="font-size:17px;font-style:normal;max-width:30ch">${n} book${n>1?"s":""} to place. We'll show you two at a time —
+        pick the one you liked better. Every pick sharpens your taste graph.</p>
+      <button class="btn" id="go">Rank my books</button>
+      <button class="btn quiet alt" id="later">Finish later</button>`;
+    el.querySelector("#go").onclick = runQueue;
+    el.querySelector("#later").onclick = () => { S.view = "main"; render(); };
   },
 
   /* pairwise placement: which did you like better? */
@@ -546,17 +738,19 @@ const VIEWS = {
     const A = BY[p.id], B = BY[arr[mid]];
     if(!A || !B){ arr.splice(Math.min(p.lo, arr.length), 0, p.id); afterPlace(p.id, p.retView); return; }
     const total = Math.ceil(Math.log2(arr.length + 1));
+    const more = p.retView === "queue" ? queueCount() : 0;
     el.classList.add("duel");
     el.innerHTML = `
-      <span class="kicker">Placing it — ${Math.min(p.asked + 1, total)} of ~${total}</span>
+      <span class="kicker">Placing ${esc(A.title)}${more ? ` · ${more} more after this` : ""}</span>
       <h1 class="h-display" style="font-size:25px;max-width:22ch">Which did you like better?</h1>
       <div class="pair">
         <button class="card2" data-pick="A">${cover(A)}<span class="t">${esc(A.title)}</span></button>
         <span class="vs">or</span>
         <button class="card2" data-pick="B">${cover(B)}<span class="t">${esc(B.title)}</span></button>
       </div>
-      <div class="rankline" style="opacity:.8">${esc(TIER_LABEL[p.tier])} shelf · ${arr.length + 1} books</div>
-      <button class="btn quiet" id="skip">Too close to call</button>`;
+      <div class="rankline" style="opacity:.8">${esc(TIER_LABEL[p.tier])} shelf · question ${Math.min(p.asked + 1, total)} of ~${total}</div>
+      <button class="btn quiet" id="skip">Too close to call</button>
+      ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px;opacity:.75">Finish the rest later</button>` : ""}`;
     let picked = false;
     el.querySelectorAll(".card2").forEach(btn => btn.onclick = () => {
       if(picked) return; picked = true;
@@ -570,19 +764,27 @@ const VIEWS = {
     });
     el.querySelector("#skip").onclick = () => { if(picked) return; picked = true;
       arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView); };
+    el.querySelector("#bail")?.addEventListener("click", () => {
+      if(picked) return; picked = true;
+      arr.splice(mid + 1, 0, p.id);
+      S.pending = null; delete S.seeded[p.id];
+      rebuildProfile(); refreshTasteTitle(); persist();
+      S.view = "main"; render();
+      toast(`Saved your progress — ${queueCount()} still to place, in your Reader file.`);
+    });
   },
 
   main(el){
     el.innerHTML = `
       <div class="topbar">
-        <span class="wordmark">${APP}<span class="corner" style="margin-left:2px"></span></span>
+        <span class="wordmark">${APP}<span class="dot"></span></span>
         <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 10px">◐</button>
       </div>
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
       <nav class="tabbar" role="tablist">
-        <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4 19V7a2 2 0 0 1 2-2h3l2 2h7a2 2 0 0 1 2 2v10"/><path d="M4 19h16"/><path d="M12 9v6m-3-3h6"/></svg>Discover</button>
-        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg>Saved</button>
-        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c1.2-3.6 3.8-5.4 7-5.4s5.8 1.8 7 5.4"/></svg>You</button>
+        <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 18.5V7.5a2.5 2.5 0 0 1 2.5-2.5h2.6l2 2h5.9a2.5 2.5 0 0 1 2.5 2.5v9"/><path d="M4.5 18.5h15.5"/><path d="M12 9.6v5.2M9.4 12.2h5.2"/></svg>Discover</button>
+        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M7.5 4.5h9a1 1 0 0 1 1 1V19.6a.5.5 0 0 1-.8.4L12 16.2 7.3 20a.5.5 0 0 1-.8-.4V5.5a1 1 0 0 1 1-1z"/></svg>Saved</button>
+        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.5 19.5c1.2-3.4 3.6-5.1 6.5-5.1s5.3 1.7 6.5 5.1"/></svg>You</button>
       </nav>`;
     el.querySelector("#themeb").onclick = () => {
       const r = document.documentElement;
@@ -610,8 +812,8 @@ function bumpBadge(){
   b.classList.remove("tick"); void b.offsetWidth; b.classList.add("tick");
 }
 
-/* ---------- tier sheet ---------- */
-function tierSheet(b, retView){
+/* ---------- tier sheet: how was it? ---------- */
+function tierSheet(b, after){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
@@ -625,7 +827,7 @@ function tierSheet(b, retView){
     </div></div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
-  d.querySelectorAll("[data-t]").forEach(x => x.onclick = () => { close(); beginPlace(b.id, x.dataset.t, retView); });
+  d.querySelectorAll("[data-t]").forEach(x => x.onclick = () => { close(); after(x.dataset.t); });
   app.append(veil, d);
 }
 
@@ -682,7 +884,10 @@ const TABS = {
           </div>
         </div>`;
       row.querySelector('[data-a="open"]').onclick = e => { e.stopPropagation(); openSheet(b); };
-      row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation(); tierSheet(b, "main"); };
+      row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
+        tierSheet(b, tier => { seedToTier(b.id, tier);
+          toast(`On the shelf — rank it from your Reader file whenever.`);
+          paintTab(w.closest(".view")); }); };
       row.onclick = () => openSheet(b);
       rows.appendChild(row);
     });
@@ -698,10 +903,13 @@ const TABS = {
     const axes = [["Light","Dark",d],["Grounded","Strange",s],["Plot-first","Prose-first",l],["Quick","Slow burn",p]];
     const all = rankAll();
     const four = all.slice(0,4);
+    const qn = queueCount();
     w.innerHTML = `
       <div class="scroll">
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
           <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1></div>
+        ${qn ? `<div class="pad" style="padding-top:0;padding-bottom:4px">
+          <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b> — rank them two at a time →</button></div>` : ""}
         ${all.length ? `
         <div class="pad" style="padding-top:0;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:baseline">
           <span class="kicker">Your shelf, ranked · ${all.length}</span>
@@ -709,7 +917,7 @@ const TABS = {
         </div>
         <div class="rows" id="rank" style="padding-top:2px"></div>` : `
         <div class="pad" style="padding-top:0"><div class="statcard" style="margin:0">
-          <b style="font-family:var(--disp)">Your shelf is empty.</b>
+          <b class="cardtitle">Your shelf is empty.</b>
           <p class="muted" style="font-size:14px;margin-top:4px">Add books you've read and rank them two at a time — that ranking is what teaches us your taste.</p>
           <button class="chip achip" id="addb" style="margin-top:10px">Add books</button></div></div>`}
         <div class="pad" style="padding-top:8px;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:baseline">
@@ -735,19 +943,16 @@ const TABS = {
                 ${S.grImported ? `<small class="insight">Imported — duels will keep sharpening the order.</small>` : ""}</div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">${S.grImported ? "Import again" : "Import CSV"}<input id="grfile2" type="file" accept=".csv,text/csv" hidden></label>
             </div>
-            ${[["Gmail","Order receipts and the newsletters you actually open — never the mail itself."],
-               ["Strava","Your other obsession, counted in miles."],
-               ["Spotify","Taste rhymes across mediums."]].map(([n,pr]) => `<div class="introw" style="opacity:.55">
-              <div class="ipn"><b>${n}</b><small>${pr}</small></div>
-              <span class="chip" style="flex:none;font-size:12.5px">Soon</span>
-            </div>`).join("")}
+            <div class="introw">
+              <div class="ipn"><b>Drop any list</b><small>A .txt or screenshot-turned-text — one book per line. We'll match them.</small></div>
+              <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain" hidden></label>
+            </div>
           </div>
         </div>
         <div style="height:24px"></div>
       </div>`;
     const rank = w.querySelector("#rank");
     if(rank){
-      let shown = 0;
       for(const t of ["loved","fine","nope"]){
         if(!S.tiers[t].length) continue;
         const hd = document.createElement("div");
@@ -755,18 +960,17 @@ const TABS = {
         rank.appendChild(hd);
         S.tiers[t].forEach(id => {
           const b = BY[id]; if(!b) return;
-          shown++;
           const row = document.createElement("div"); row.className = "rowb rank";
           row.innerHTML = `<span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
               <div class="t">${esc(b.title)}</div>
-              <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>seeded — not dueled yet</i>` : ""}</div>
+              <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
             </div>`;
           row.onclick = () => openSheet(b);
           rank.appendChild(row);
         });
       }
-      if(shown > 60) rank.style.maxHeight = "none";
     }
+    w.querySelector("#runq")?.addEventListener("click", runQueue);
     w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
     w.querySelector("#plateb")?.addEventListener("click", () => bookplate(four));
@@ -783,8 +987,12 @@ const TABS = {
     gf.onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
       try { const { read, want } = importGoodreads(await f.text());
-        toast(`${read} ranked · ${want} saved from Goodreads`); paintTab(w.closest(".view")); }
+        toast(`${read} shelved · ${want} saved from Goodreads`); paintTab(w.closest(".view")); }
       catch(err){ toast("That CSV didn't parse — is it the Goodreads export?"); }
+    };
+    w.querySelector("#dropfile2").onchange = e => {
+      const f = e.target.files[0]; if(!f) return;
+      dropListFlow(f, () => paintTab(w.closest(".view")));
     };
   },
 };
@@ -808,8 +1016,8 @@ function sharpen(w){
   d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center">
       <h2 class="h-display" style="font-size:22px;margin:8px 0 16px">Which did you like better?</h2>
       <div class="pair" style="display:flex;gap:14px;justify-content:center">
-        <button class="card2" style="flex:1;max-width:150px;border:1px solid var(--line);border-radius:10px;overflow:hidden" data-p="${esc(a)}">${cover(A)}<span class="t" style="display:block;padding:8px;font-family:var(--disp);font-size:14px">${esc(A.title)}</span></button>
-        <button class="card2" style="flex:1;max-width:150px;border:1px solid var(--line);border-radius:10px;overflow:hidden" data-p="${esc(b2)}">${cover(B)}<span class="t" style="display:block;padding:8px;font-family:var(--disp);font-size:14px">${esc(B.title)}</span></button>
+        <button class="card2 mini" data-p="${esc(a)}">${cover(A)}<span class="t">${esc(A.title)}</span></button>
+        <button class="card2 mini" data-p="${esc(b2)}">${cover(B)}<span class="t">${esc(B.title)}</span></button>
       </div>
       <button class="btn quiet" id="xskip" style="margin-top:12px">Too close to call</button></div>`;
   const close = () => { veil.remove(); d.remove(); };
@@ -840,7 +1048,7 @@ function bookplate(four){
         <div class="plate-title">${esc(title)}</div>
         <div class="plate-four">${four.map(id => BY[id] ? `<span>${cover(BY[id])}</span>` : "").join("")}</div>
         <div class="plate-trait">Top of the shelf: ${esc(BY[four[0]]?.title || "")}</div>
-        <div class="plate-foot"><span class="wordmark" style="font-size:17px">${APP}<span class="corner" style="width:.5em;height:.5em"></span></span><span class="muted" style="font-size:12px">${esc(date)}</span></div>
+        <div class="plate-foot"><span class="wordmark" style="font-size:17px">${APP}<span class="dot"></span></span><span class="muted" style="font-size:12px">${esc(date)}</span></div>
       </div>
     </div>
     <div class="actions" style="margin-top:16px">
@@ -865,8 +1073,7 @@ function moodFlow(w){
   d.innerHTML = `<div class="grab"></div><div class="inner">
     <span class="kicker">Tonight I want…</span>
     <h2 class="h-display" style="font-size:23px;margin:6px 0 12px">Say it like you'd say it to us at the counter.</h2>
-    <form id="mf"><input id="mi" type="text" autocomplete="off" placeholder="e.g. something strange but gentle, set far away"
-      style="width:100%;font:inherit;font-size:16.5px;padding:13px 15px;border-radius:12px;border:1.5px solid var(--line);background:var(--shelf);color:var(--ink)">
+    <form id="mf"><input id="mi" type="text" autocomplete="off" placeholder="e.g. something strange but gentle, set far away" class="searchin" style="width:100%">
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       ${["rainy Sunday comfort","smart but not homework","short and devastating","a world to disappear into"].map(x => `<button type="button" class="chip" data-s>${x}</button>`).join("")}
     </div>
@@ -901,13 +1108,12 @@ function moodFlow(w){
 
 /* ---------- swipe deck ---------- */
 function drawDeck(area){
-  area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>
-    <div class="deckbtns">
-      <div class="dbwrap"><button class="no" aria-label="Pass"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><span>Pass</span></div>
-      <div class="dbwrap"><button class="info" aria-label="Details"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><path d="M12 10.5V17m0-9.5v.2"/></svg></button><span>Details</span></div>
-      <div class="dbwrap"><button class="yes" aria-label="Save it"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg></button><span>Save</span></div>
-    </div>`;
+  area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck");
+  const dropCurrent = id => {
+    const i = S.deck.indexOf(id);
+    if(i >= 0) S.deck.splice(i, 1);
+  };
   const paint = () => {
     deckEl.innerHTML = "";
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
@@ -948,7 +1154,6 @@ function drawDeck(area){
       const b = BY[id];
       const wager = S.hunches.includes(id);
       const hunch = wager || S.mode === "surprise";
-      const conf = 80 + (hash32(id + "conf") % 16);
       const c = document.createElement("article"); c.className = "card" + (hunch ? " hunch" : "");
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
       const total = (b.dist || []).reduce((a,x) => a+x, 0) || 0;
@@ -960,43 +1165,62 @@ function drawDeck(area){
               <span class="badge fold">Save</span><span class="badge pass">Pass</span>
             </div>
             <div class="meta">
-              <div class="t">${esc(b.title)}</div>
-              <div class="a">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
-              <div class="hook">${wager ? `Nothing on your shelf predicts this one. We're ${conf}% sure anyway.` : esc(b.hook || "")}</div>
-              <div class="fliphint">tap to turn over</div>
+              <div class="trow">
+                <div style="min-width:0">
+                  <div class="t">${esc(b.title)}</div>
+                  <div class="a">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+                </div>
+                <button class="chip readchip" data-read>I've read this</button>
+              </div>
+              <div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>
+              <div class="fliphint">tap for the why</div>
             </div>
           </div>
           <div class="cface cback">
-            <div class="t" style="font-family:var(--disp);font-size:20px;font-weight:600">${esc(b.title)}</div>
-            <div class="stars" style="font-size:16px;margin-top:6px">${stars(b.rating)}</div>
-            <div style="font-size:14.5px" class="nw"><b style="font-variant-numeric:tabular-nums">${(b.rating||0).toFixed(2)}</b> <span class="muted">· ${fmtCount(b.ratings_count)} ratings${total ? ` · ${((b.dist[4]/total)*100).toFixed(0)}% gave 5★` : ""}</span></div>
-            ${b.adjs ? `<p class="callit">Readers call it — ${esc(b.adjs)}</p>` : ""}
-            <div class="whyline" data-why></div>
-            <button class="chip achip" data-more style="margin-top:auto;align-self:center">Details</button>
+            <div class="bt">${esc(b.title)}</div>
+            <div class="ba">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+            ${b.rating ? `<div class="brate"><span class="stars">${stars(b.rating)}</span> <b>${(b.rating||0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${total ? ` · ${((b.dist[4]/total)*100).toFixed(0)}% gave 5★` : ""}</div>` : ""}
+            <div class="whyk kicker">Why you</div>
+            <div class="whyhtml" data-why></div>
+            <div class="backacts">
+              <button class="chip achip" data-buy>Get a copy</button>
+              <button class="chip achip" data-readb>I've read this</button>
+            </div>
+            <button class="morelink" data-more>more detail</button>
           </div>
         </div>`;
       if(top){
         if(S.saved.length + S.passes.length === 0){
           const hint = document.createElement("div"); hint.className = "deckhint";
-          hint.textContent = "swipe right to save it";
+          hint.textContent = "← pass · save →";
           c.querySelector(".cfront .cov").appendChild(hint);
         }
         wireSwipe(c, b, paint);
+        const readIt = e => {
+          e.stopPropagation();
+          tierSheet(b, tier => {
+            seedToTier(b.id, tier);
+            dropCurrent(b.id);
+            toast(`On your shelf — duel it in from your Reader file.`);
+            paint();
+          });
+        };
+        c.querySelectorAll("[data-read],[data-readb]").forEach(x => {
+          x.addEventListener("pointerdown", e => e.stopPropagation());
+          x.addEventListener("click", readIt);
+        });
+        c.querySelector("[data-buy]").addEventListener("click", e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); });
         c.querySelector("[data-more]").addEventListener("click", e => { e.stopPropagation(); openSheet(b); });
         let whyAsked = false;
         c.addEventListener("click", () => {
           if(!c.classList.contains("flipped") || whyAsked) return;
           whyAsked = true;
-          c.querySelector("[data-why]").textContent = whyFor(b);
+          c.querySelector("[data-why]").innerHTML = whyHtml(b, { hunch: wager });
         });
       } else c.style.pointerEvents = "none";
       deckEl.appendChild(c);
     });
   };
-  const topCard = () => deckEl.querySelector(".card:last-child");
-  area.querySelector(".no").onclick = () => { const c = topCard(); if(c?._fly) c._fly(-1); };
-  area.querySelector(".yes").onclick = () => { const c = topCard(); if(c?._fly) c._fly(1); };
-  area.querySelector(".info").onclick = () => { const id = S.deck[S.deckPos]; if(BY[id]) openSheet(BY[id]); };
   paint();
 }
 function wireSwipe(c, b, repaint){
@@ -1033,7 +1257,10 @@ function wireSwipe(c, b, repaint){
       bF.style.opacity = bP.style.opacity = 0; }
     x0 = null; dx = dy = 0;
   };
-  c.addEventListener("pointerdown", e => { x0 = {x:e.clientX, y:e.clientY}; c.setPointerCapture(e.pointerId); });
+  c.addEventListener("pointerdown", e => {
+    if(e.target.closest("button,a")) return;   // let the card's own buttons receive their clicks
+    x0 = {x:e.clientX, y:e.clientY}; c.setPointerCapture(e.pointerId);
+  });
   c.addEventListener("pointermove", move);
   c.addEventListener("pointerup", up);
   c.addEventListener("pointercancel", up);
@@ -1050,10 +1277,11 @@ function wireSwipe(c, b, repaint){
 }
 
 /* ---------- detail sheet ---------- */
-function openSheet(b){
+function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const total = (b.dist || []).reduce((a,x) => a+x, 0) || 0;
   const read = readSet().has(b.id);
+  const links = buyLinks(b);
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
@@ -1069,21 +1297,22 @@ function openSheet(b){
     </div>
 
     <h3>Why you, specifically</h3>
-    <div class="whylive" id="why">${esc(whyFor(b))}</div>
-
-    ${b.hook ? `<h3>The hand-sell</h3>
-    <p class="quote">“${esc(b.hook)}”${b.adjs ? `<footer>Readers call it: ${esc(b.adjs)}</footer>` : ""}</p>` : ""}
+    <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
 
     ${total ? `<h3>How ${fmtCount(b.ratings_count)} readers rated it</h3>
     <div class="dist">${[5,4,3,2,1].map(i => { const v = b.dist[i-1];
       return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>` : ""}
 
-    <h3>Get a copy — cheapest first</h3>
-    <div class="prices">
-      ${buyLinks(b).map((s, i) => `<a class="prow${i === 0 ? " hero" : ""}" target="_blank" rel="noopener" href="${esc(s.url)}">
+    <h3 id="buy">Get a copy</h3>
+    <div class="prices compact">
+      ${links.main.map((s, i) => `<a class="prow${i === 0 ? " hero" : ""}" target="_blank" rel="noopener" href="${esc(s.url)}">
         <span class="pn"><b>${esc(s.name)}</b><small>${esc(s.note)}</small></span><span class="go">Open →</span></a>`).join("")}
-      <a class="prow" target="_blank" rel="noopener" href="${libraryLink(b)}">
-        <span class="pn"><b>Your library</b><small>or borrow it free — check availability</small></span><span class="go">Check →</span></a>
+      <div class="prow usedrow">
+        <span class="pn"><b>Used copies</b><small>usually the cheapest way in</small></span>
+        <span class="ulinks">${links.used.map(s => `<a target="_blank" rel="noopener" href="${esc(s.url)}">${esc(s.name)}</a>`).join("")}</span>
+      </div>
+      <a class="prow librow" target="_blank" rel="noopener" href="${esc(links.lib)}">
+        <span class="pn"><b>Your library</b><small>or borrow it free</small></span><span class="go">Check →</span></a>
     </div>
 
     <div class="actions">
@@ -1099,8 +1328,16 @@ function openSheet(b){
   d.addEventListener("touchstart", e => { if(d.querySelector(".inner").scrollTop <= 0) sy = e.touches[0].clientY; }, {passive:true});
   d.addEventListener("touchmove", e => { if(sy !== null && e.touches[0].clientY - sy > 90) { close(); sy = null; } }, {passive:true});
   app.append(veil, d);
-  d.querySelector("#readb")?.addEventListener("click", () => { close(); tierSheet(b, S.view === "build" ? "build" : "main"); });
-  d.querySelector("#rerank")?.addEventListener("click", () => { close(); tierSheet(b, "main"); });
+  if(scrollBuy) requestAnimationFrame(() => {
+    const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
+    if(inner && h) inner.scrollTop = h.offsetTop - 14;
+  });
+  d.querySelector("#readb")?.addEventListener("click", () => { close();
+    tierSheet(b, tier => { seedToTier(b.id, tier);
+      toast(`On the shelf — rank it from your Reader file whenever.`);
+      if(S.view === "build") setView("build"); else render(); }); });
+  d.querySelector("#rerank")?.addEventListener("click", () => { close();
+    tierSheet(b, tier => beginPlace(b.id, tier, "main")); });
   d.querySelector("#saveb").onclick = async e => {
     if(readSet().has(b.id)){
       try { await navigator.clipboard.writeText(`I think this one has your name on it: ${b.title} — ${b.author}`);
@@ -1122,16 +1359,18 @@ async function boot(){
     app.innerHTML = `<div class="empty">The shelf wobbled. Give us a second, then reload.</div>`;
     return;
   }
-  CATALOG.forEach(b => { delete b.prices; delete b.cover; BY[b.id] = b; });
+  CATALOG.forEach(b => { delete b.prices; BY[b.id] = b; });
   restore();
   Object.values(S.extra || {}).forEach(b => { if(b && b.id) BY[b.id] = b; });
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
   for(const k of ["saved","passes"]) S[k] = (S[k]||[]).filter(id => BY[id]);
+  S.placeQueue = (S.placeQueue || []).filter(e => e && BY[e.id] && readSet().has(e.id));
   S.deck = (S.deck||[]).filter(id => BY[id] || (typeof id === "string" && id.startsWith("ask:")
     && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id))));
   if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
   if(S.pending && !BY[S.pending.id]) S.pending = null;
   if(S.view === "place" && !S.pending) S.view = "main";
+  if(S.view === "rankintro" && !queueCount()) S.view = "main";
   rebuildProfile();
   S.tasteTitle = rankAll().length || S.saved.length || S.lifeAns.length ? localTasteTitle() : "";
   render();
