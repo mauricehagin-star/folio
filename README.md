@@ -15,7 +15,9 @@
 - Book search and metadata: [Open Library](https://openlibrary.org) (no key needed).
 - **Live "New & notable" shelf**: Open Library's trending feed + Google Books new releases (both keyless, fetched from your browser), merged, deduped against the catalog and cached for 12 hours. With a free [NYT Books API key](https://developer.nytimes.com) pasted in the Reader file (stored only in your browser), this week's bestseller lists join the shelf too. One source being down never empties it, and a few fresh picks are interleaved into "For you" when the pool is warm.
 - Covers: Goodreads CDN art for the built-in catalog, Open Library covers for searched books, with designed spine fallbacks when neither answers.
-- The 143-book recommendation catalog ships with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017).
+- The recommendation catalog is 233 books in two layers: 143 backlist staples with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017), plus 90 notable books from 2018-2025, each verified against its Open Library work. The newer layer carries no frozen numbers — ratings are fetched live from Open Library in your browser (cached 7 days), shown only when at least 20 readers have rated, with the histogram at 50+, and always labeled "on Open Library".
+- Every catalog book now carries a written two-sentence hand-sell — the "why you" opens with what the book is and why booksellers press it on people, then ties it to your shelf.
+- The deck visibly learns: after every 4th swipe the undealt remainder re-sorts against your updated profile (the card on top never jumps), and "For you" gives books from the last three years a bounded nudge (at most +0.12, fading with age — never enough to beat a better taste match).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
 - **Shelf-photo / screenshot import**: drop a photo of a shelf or a screenshot of any list and titles are read **on-device** (vendored [tesseract.js](https://github.com/naptha/tesseract.js), nothing leaves the phone), then matched against Open Library with a confirm step. The OCR runtime (~14 MB in `vendor/`) loads lazily on first use and is cached by the service worker; clean screenshots read near-perfectly, angled shelf photos are best-effort.
 - Buy links: a **direct Amazon product page** (for books, ISBN-10 = ASIN) and Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
@@ -33,7 +35,7 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 ## Roadmap
 
-- Deeper ratings for the live shelf (the curated catalog carries full Goodreads-quality star distributions; live books carry only what their source provides — Google Books ratings are sparse, Open Library trending has none). Hardcover's API is the likely upgrade once its commercial-use data policy settles.
+- Deeper ratings for the newest books (the backlist carries full Goodreads-quality star distributions; 2018+ books lean on Open Library's smaller crowd, honestly labeled). Hardcover's API is the likely upgrade once its commercial-use data policy settles.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
 - Smarter shelf-photo parsing (spine-orientation detection for sideways titles) and, where it earns its place, opt-in life-context integrations.
 - Barcode scanning ships feature-detected (`BarcodeDetector`, Android Chrome); it needs an on-device pass before we'd call it verified.

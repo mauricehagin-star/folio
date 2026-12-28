@@ -164,6 +164,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .card .cov{min-height:34%}
 .card .meta{padding:13px 16px 14px; display:flex; flex-direction:column; gap:5px}
 .card .meta .rate{font-size:13px; color:var(--ink2); font-variant-numeric:tabular-nums}
+.card .meta .rate:empty{display:none}
 .card .meta .rate b{color:var(--ink); font-weight:600}
 .card .meta .tease{font-size:13px; line-height:1.45; color:var(--ink2); display:-webkit-box;
   -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
@@ -198,6 +199,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .cback .bt{font-family:var(--disp); font-size:20px; font-weight:600; line-height:1.15}
 .cback .ba{font-size:13.5px; color:var(--ink2); margin-top:3px}
 .cback .brate{font-size:13.5px; margin-top:10px; color:var(--ink2)}
+.cback .brate:empty{display:none}
 .cback .brate b{color:var(--ink); font-variant-numeric:tabular-nums}
 .cback .whyk{margin-top:14px}
 .whyhtml{font-size:14.5px; line-height:1.55; margin-top:6px}

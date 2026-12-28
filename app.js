@@ -23,6 +23,7 @@ function freshState(){
     tagW:{}, lifeW:{}, ax:[0.5,0.5,0.5,0.5],
     mode:"foryou", genre:null, deck:[], deckPos:0, hunches:[],
     tasteTitle:"", sinceTitle:0, grImported:false, addFrom:null,
+    swipes:0, resortNoted:false,
   };
 }
 let S = freshState();
@@ -161,6 +162,54 @@ document.addEventListener("error", e => {
   else t.remove();
 }, true);
 
+/* ---------- live ratings (Open Library) ----------
+   Books added after the 2017 snapshot carry no frozen rating; they name their Open
+   Library work (olid) instead and the numbers are fetched live, cached 7 days.
+   Honesty rules: under 20 ratings we show nothing, the histogram needs 50+, and
+   every number is labeled "on Open Library" — a smaller crowd than Goodreads. */
+const OLR_TTL = 7 * 24 * 3600 * 1000;
+let OLR = {};
+try { OLR = JSON.parse(localStorage.getItem("olr-v1") || "{}") || {}; } catch(e){}
+function applyOLR(b, e){
+  b.olr_done = true;
+  if(!e || !e.c || e.c < 20) return;
+  b.rating = e.a; b.ratings_count = e.c; b.rating_src = "ol";
+  if(e.d && e.c >= 50) b.ol_dist = e.d;
+}
+const olrP = {};
+function hydrateRatings(b){
+  if(!b || !b.live_ratings || !b.olid || b.olr_done) return Promise.resolve(false);
+  const hit = OLR[b.olid];
+  if(hit && Date.now() - hit.t < OLR_TTL){ applyOLR(b, hit); return Promise.resolve(true); }
+  return olrP[b.olid] ??= (async () => {
+    try {
+      const r = await fetch(`https://openlibrary.org/works/${b.olid}/ratings.json`);
+      if(!r.ok) throw new Error("olr " + r.status);
+      const j = await r.json();
+      const e = { t: Date.now(),
+        a: Math.round((j.summary?.average || 0) * 100) / 100,
+        c: j.summary?.count || 0,
+        d: j.counts ? [1,2,3,4,5].map(i => j.counts[i] || 0) : null };
+      OLR[b.olid] = e;
+      try { localStorage.setItem("olr-v1", JSON.stringify(OLR)); } catch(err){}
+      applyOLR(b, e);
+      return true;
+    } catch(err){ return false; }
+    finally { delete olrP[b.olid]; }
+  })();
+}
+function ratedOn(b){ return b.rating_src === "ol" ? " on Open Library" : ""; }
+function distOf(b){ return b.dist || b.ol_dist || null; }
+function rateLineHtml(b){
+  if(!b.rating) return "";
+  return `<span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)} readers${esc(ratedOn(b))}` : ""}`;
+}
+function backRateHtml(b){
+  if(!b.rating) return "";
+  const d = distOf(b), total = (d || []).reduce((a, x) => a + x, 0) || 0;
+  return `<span class="stars">${stars(b.rating)}</span> <b>${(b.rating || 0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}${total ? ` · <span class="nw">${((d[4]/total)*100).toFixed(0)}% gave 5★</span>` : ""}`;
+}
+
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
    direct product page. AFF holds affiliate tags — fill in later, links work without. */
 const AFF = { amazon: "" };   // e.g. "gloaming0a-20" once the affiliate account exists
@@ -176,7 +225,9 @@ function isbn10of(b){
 function buyLinks(b){
   const i13 = b.isbn13, i10 = isbn10of(b);
   const q = encodeURIComponent(b.title + " " + (b.author || ""));
-  let amz = i10 ? `https://www.amazon.com/dp/${i10}` : `https://www.amazon.com/s?k=${i13 || q}`;
+  // post-snapshot books carry a verified edition ISBN, but not always the US printing:
+  // an ISBN search always lands (and shows every edition); /dp/ could dead-end
+  let amz = i10 && !b.live_ratings ? `https://www.amazon.com/dp/${i10}` : `https://www.amazon.com/s?k=${i13 || q}`;
   if(AFF.amazon) amz += (amz.includes("?") ? "&" : "?") + "tag=" + AFF.amazon;
   return {
     main: [
@@ -277,7 +328,7 @@ function rebuildProfile(){
   S.lifeAns.forEach(a => { if(a.ax) S.ax[a.ax[0]] = Math.min(1, Math.max(0, S.ax[a.ax[0]] + a.ax[1])); });
   S.lifeW = lw; S.tagW = tw;
 }
-function score(b, {wild=false, mood=null} = {}){
+function score(b, {wild=false, mood=null, recency=false} = {}){
   let target = S.ax;
   if(mood) target = [mood.heavy ?? S.ax[0], S.ax[1], S.ax[2], mood.slow ?? S.ax[3]];
   const axes = b.axes || [0.5,0.5,0.5,0.5];
@@ -288,9 +339,17 @@ function score(b, {wild=false, mood=null} = {}){
   const lifeHit = (b.tags||[]).reduce((a,t) => a + (S.lifeW?.[t]||0), 0);
   const lifeScore = Math.tanh(lifeHit / 2) * 0.7;
   const prior = ((b.rating || 3.9) - 3.9) * 0.35;
+  // a gentle lean toward recent books (<=3 years old, max +0.12, fading to 0):
+  // a tiebreaker between near-equals, never enough to beat a real taste match
+  let rec = 0;
+  if(recency && +b.year){
+    const age = new Date().getFullYear() - +b.year;
+    if(age >= 0 && age <= 3) rec = 0.12 * (1 - age / 4);
+  }
   return wild ? sim*1.45 - Math.max(0,tagScore)*1.1 + prior + lifeScore*0.5
-              : sim*1.0 + tagScore*0.85 + prior + lifeScore;
+              : sim*1.0 + tagScore*0.85 + prior + lifeScore + rec;
 }
+function deckOpts(){ return { wild: S.mode === "surprise", recency: S.mode === "foryou" }; }
 function buildDeck(){
   rebuildProfile();
   resetWhyState();
@@ -298,7 +357,7 @@ function buildDeck(){
   let pool = (S.mode === "fresh" ? FRESH : CATALOG).filter(b => !known(b.id) && !kf.has(fpOf(b)));
   if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
   const wild = S.mode === "surprise";
-  const scored = pool.map(b => [score(b, {wild}), b]).sort((a,z) => z[0]-a[0]);
+  const scored = pool.map(b => [score(b, deckOpts()), b]).sort((a,z) => z[0]-a[0]);
   let deck = scored.slice(0, 24).map(x => x[1].id);
   if(S.mode === "foryou" && FRESH.length){
     // when the fresh pool is warm, a few clearly scoreable new books join the deal
@@ -327,6 +386,32 @@ function buildDeck(){
     if(ask) deck.splice(6, 0, "ask:" + ask.id);
   }
   S.deck = deck; S.deckPos = 0; persist();
+}
+/* Visible learning: every few swipes the undealt remainder of the deck is re-ranked
+   against the freshly updated profile. The card on top stays put (no jank mid-hand);
+   ask cards and hunch slots keep their positions. Returns true when the next three
+   cards actually changed order — the cue to tell the reader the deck moved. */
+function resortDeck(){
+  const at = S.deckPos + 1;
+  if(S.mode === "mood" || S.deck.length - at < 3) return false;
+  const rest = S.deck.slice(at);
+  const pinned = [], movable = [];
+  rest.forEach((id, i) => {
+    if(String(id).startsWith("ask:") || S.hunches.includes(id)) pinned.push([i, id]);
+    else if(BY[id]) movable.push(id);
+    else pinned.push([i, id]);
+  });
+  if(movable.length < 2) return false;
+  const before = rest.slice(0, 3).join("|");
+  movable.sort((a, z) => score(BY[z], deckOpts()) - score(BY[a], deckOpts()));
+  const out = []; let mi = 0;
+  for(let i = 0; i < rest.length; i++){
+    const pin = pinned.find(p => p[0] === i);
+    out.push(pin ? pin[1] : movable[mi++]);
+  }
+  S.deck = S.deck.slice(0, at).concat(out);
+  persist();
+  return out.slice(0, 3).join("|") !== before;
 }
 
 /* ---------- the living taste label ---------- */
@@ -359,7 +444,12 @@ function nudgeTitle(){ S.sinceTitle++; if(S.sinceTitle >= 5){ S.sinceTitle = 0; 
    and the same book-frame never runs on consecutive cards. */
 const whyState = { pairsUsed: new Set(), lastFrame: -1, lastTie: "" };
 function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; whyState.lastTie = ""; }
+/* The hand-sell: two written sentences per catalog book — what it is, then why people
+   press it into hands. Bolding comes from **markers** in the data, applied after
+   escaping. Books without one (live/imported) fall back to the honest frames below. */
+function sellHtml(s){ return esc(s).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>"); }
 function bookPart(b){
+  if(b.sell) return sellHtml(b.sell);
   const [a1, a2] = (b.adjs || "").split(" · ");
   if(b.hook && a1){
     const A1 = esc(a1), A2 = esc(a2 || "hard to shake");
@@ -638,11 +728,25 @@ async function fetchOLTrending(){
   const r = await fetch("https://openlibrary.org/trending/daily.json?limit=40");
   if(!r.ok) throw new Error("ol " + r.status);
   const j = await r.json();
-  return (j.works || []).map(w => ({
+  const out = (j.works || []).map(w => ({
     title: w.title, author: (w.author_name || [])[0] || "",
     year: w.first_publish_year || "", cover_i: w.cover_i || null,
-    isbn13: null, tags: [], src: "ol-trend",
+    isbn13: null, tags: [], src: "ol-trend", _key: w.key || null,
   })).filter(b => b.title && b.author);
+  // enrich the top of the list with the work's subjects, so trending books carry
+  // tags and can be scored (and injected into For-you) instead of sitting tagless
+  await Promise.all(out.slice(0, 10).map(async b => {
+    if(!b._key) return;
+    try {
+      const r2 = await fetch(`https://openlibrary.org${b._key}.json`);
+      if(!r2.ok) return;
+      const w2 = await r2.json();
+      const subs = (w2.subjects || []).slice(0, 40).map(s => String(s).toLowerCase());
+      b.tags = [...new Set(SUBJ2TAG.filter(([k]) => subs.some(s => s.includes(k))).map(x => x[1]))].slice(0, 5);
+    } catch(e){}
+  }));
+  out.forEach(b => delete b._key);
+  return out;
 }
 const GB2TAG = [["science fiction","sci-fi"],["fantasy","fantasy"],["mystery","mystery"],["detective","mystery"],
   ["thriller","thriller"],["suspense","thriller"],["romance","romance"],["historical","historical"],
@@ -1382,6 +1486,7 @@ const TABS = {
         <div class="statcard" style="margin-top:0">
           ${all.length || S.saved.length
             ? axes.map(([a,b2,v]) => `<div class="axis"><div class="lbl"><span>${a}</span><span>${b2}</span></div><div class="bar"><i style="left:${(v*100).toFixed(0)}%"></i></div></div>`).join("")
+              + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Every swipe nudges this. Duels move it most.</p>`
             : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
         </div>
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">The counter's notes</span></div>
@@ -1649,8 +1754,8 @@ function drawDeck(area){
       const b = BY[id];
       const wager = S.hunches.includes(id);   // the seal means a real out-of-profile bet, in any mode
       const c = document.createElement("article"); c.className = "card" + (wager ? " hunch" : "");
+      c.dataset.bid = b.id;
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
-      const total = (b.dist || []).reduce((a,x) => a+x, 0) || 0;
       const tease = frontTeaser(b, { hunch: wager });
       c.innerHTML = `
         <div class="cardinner">
@@ -1667,7 +1772,7 @@ function drawDeck(area){
                 </div>
                 <button class="chip readchip" data-read>I've read this</button>
               </div>
-              ${b.rating ? `<div class="rate"><span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)} readers` : ""}</div>` : ""}
+              <div class="rate" data-rate>${rateLineHtml(b)}</div>
               <div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>
               ${tease ? `<div class="tease">${tease}</div>` : ""}
               <div class="fliphint">tap for the full why</div>
@@ -1676,7 +1781,7 @@ function drawDeck(area){
           <div class="cface cback">
             <div class="bt">${esc(b.title)}</div>
             <div class="ba">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
-            ${b.rating ? `<div class="brate"><span class="stars">${stars(b.rating)}</span> <b>${(b.rating||0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${total ? ` · <span class="nw">${((b.dist[4]/total)*100).toFixed(0)}% gave 5★</span>` : ""}</div>` : ""}
+            <div class="brate" data-brate>${backRateHtml(b)}</div>
             <div class="whyk kicker">Why you</div>
             <div class="whyhtml" data-why></div>
             <div class="nbrline" data-nbr></div>
@@ -1723,6 +1828,20 @@ function drawDeck(area){
       } else c.style.pointerEvents = "none";
       deckEl.appendChild(c);
     });
+    // live-rated books (post-snapshot catalog): fetch Open Library numbers for cards
+    // in or near view, then fill the rating lines in place if the card is still up
+    S.deck.slice(S.deckPos, S.deckPos + 5).forEach(id => {
+      const b = BY[id];
+      if(!b || !b.live_ratings || !b.olid || b.olr_done) return;
+      hydrateRatings(b).then(ok => {
+        if(!ok || !deckEl.isConnected) return;
+        const card = deckEl.querySelector(`.card[data-bid="${CSS.escape(b.id)}"]`);
+        if(!card) return;
+        const r = card.querySelector("[data-rate]"), br = card.querySelector("[data-brate]");
+        if(r) r.innerHTML = rateLineHtml(b);
+        if(br) br.innerHTML = backRateHtml(b);
+      });
+    });
   };
   paint();
 }
@@ -1748,8 +1867,15 @@ function wireSwipe(c, b, repaint){
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
       S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your list"); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
-    rebuildProfile(); nudgeTitle(); persist();
+    rebuildProfile(); nudgeTitle();
+    S.swipes = (S.swipes || 0) + 1;
     S.deckPos++;
+    // every 4th swipe: the undealt deck re-sorts to what the swipes just taught us
+    if(S.swipes % 4 === 0 && resortDeck()){
+      refreshTasteTitle();
+      if(!S.resortNoted){ S.resortNoted = true; setTimeout(() => toast("The deck just re-sorted to your swipes."), 500); }
+    }
+    persist();
     setTimeout(repaint, 240);
   };
   c._fly = dir => { dy = 0; fly(dir); };
@@ -1781,9 +1907,20 @@ function wireSwipe(c, b, repaint){
 }
 
 /* ---------- detail sheet ---------- */
+function sheetRateHtml(b){
+  if(!b.rating) return "";
+  return `<div class="stars" style="margin-top:7px;font-size:16px">${stars(b.rating)}</div>
+        <div style="font-size:14px;margin-top:2px"><b style="font-variant-numeric:tabular-nums">${b.rating.toFixed(2)}</b> <span class="muted">· ${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}</span></div>`;
+}
+function sheetDistHtml(b){
+  const dd = distOf(b), total = (dd || []).reduce((a, x) => a + x, 0) || 0;
+  if(!total) return "";
+  return `<h3>How ${fmtCount(b.ratings_count)} readers rated it${esc(ratedOn(b))}</h3>
+    <div class="dist">${[5,4,3,2,1].map(i => { const v = dd[i-1];
+      return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>`;
+}
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
-  const total = (b.dist || []).reduce((a,x) => a+x, 0) || 0;
   const read = readSet().has(b.id);
   const links = buyLinks(b);
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -1793,8 +1930,7 @@ function openSheet(b, { scrollBuy = false } = {}){
       <div>
         <div class="t">${esc(b.title)}</div>
         <div class="muted" style="font-size:15px;margin-top:3px">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
-        ${b.rating ? `<div class="stars" style="margin-top:7px;font-size:16px">${stars(b.rating)}</div>
-        <div style="font-size:14px;margin-top:2px"><b style="font-variant-numeric:tabular-nums">${b.rating.toFixed(2)}</b> <span class="muted">· ${fmtCount(b.ratings_count)} ratings</span></div>` : ""}
+        <span data-shrate>${sheetRateHtml(b)}</span>
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
       </div>
@@ -1803,9 +1939,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <h3>Why you, specifically</h3>
     <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
 
-    ${total ? `<h3>How ${fmtCount(b.ratings_count)} readers rated it</h3>
-    <div class="dist">${[5,4,3,2,1].map(i => { const v = b.dist[i-1];
-      return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>` : ""}
+    <div data-shdist>${sheetDistHtml(b)}</div>
 
     <h3 id="buy">Get a copy</h3>
     <div class="prices compact">
@@ -1833,6 +1967,11 @@ function openSheet(b, { scrollBuy = false } = {}){
   d.addEventListener("touchstart", e => { if(d.querySelector(".inner").scrollTop <= 0) sy = e.touches[0].clientY; }, {passive:true});
   d.addEventListener("touchmove", e => { if(sy !== null && e.touches[0].clientY - sy > 90) { close(); sy = null; } }, {passive:true});
   app.append(veil, d);
+  if(b.live_ratings && b.olid && !b.olr_done) hydrateRatings(b).then(ok => {
+    if(!ok || !d.isConnected) return;
+    d.querySelector("[data-shrate]").innerHTML = sheetRateHtml(b);
+    d.querySelector("[data-shdist]").innerHTML = sheetDistHtml(b);
+  });
   if(scrollBuy) requestAnimationFrame(() => {
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
     if(inner && h) inner.scrollTop = h.offsetTop - 14;
