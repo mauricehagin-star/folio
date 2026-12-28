@@ -1,10 +1,12 @@
-/* Inkling service worker — app shell cached for offline, covers cached as they load,
+/* Gloaming service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "inkling-shell-v3";
-const COVERS = "inkling-covers-v3";
-const VENDOR = "inkling-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
+const SHELL = "gloaming-shell-v1";
+const COVERS = "gloaming-covers-v1";
+const VENDOR = "gloaming-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "icon.svg", "manifest.webmanifest"];
-const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com"];
+const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com",
+  "books.google.com", "storage.googleapis.com"];   // thumbnails from the live sources too
+const LIVE_HOSTS = ["openlibrary.org", "www.googleapis.com", "api.nytimes.com"];   // APIs: never cached
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(SHELL).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
@@ -16,7 +18,7 @@ self.addEventListener("activate", e => {
 });
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
-  if(u.hostname === "openlibrary.org") return;                       // search: always live
+  if(LIVE_HOSTS.includes(u.hostname)) return;                        // search + live sources: network only
   if(COVER_HOSTS.includes(u.hostname)){                              // covers: cache-first
     e.respondWith(caches.open(COVERS).then(async c => {
       const hit = await c.match(e.request);

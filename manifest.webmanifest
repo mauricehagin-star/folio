@@ -1,7 +1,7 @@
 {
-  "name": "Inkling",
-  "short_name": "Inkling",
-  "description": "Rank the books you've read two at a time, and get hand-sell recommendations that know your taste.",
+  "name": "Gloaming",
+  "short_name": "Gloaming",
+  "description": "The hour you finally pick up your book — taste-ranked recommendations, hand-sold.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",

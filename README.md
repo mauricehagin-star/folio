@@ -1,6 +1,6 @@
-# Inkling
+# Gloaming
 
-**Handed to you, like a friend would.** A book-taste app: rank everything you've read two at a time — like you'd argue it out with a friend — and get hand-sell recommendations that cite *your* behavior, not an algorithm's shrug.
+**The gloaming is the hour you finally pick up your book.** A book-taste app: rank everything you've read two at a time — like you'd argue it out with a friend — and get hand-sell recommendations that cite *your* behavior, not an algorithm's shrug.
 
 ## How it works
 
@@ -12,6 +12,7 @@
 ## What's real
 
 - Book search and metadata: [Open Library](https://openlibrary.org) (no key needed).
+- **Live "New & notable" shelf**: Open Library's trending feed + Google Books new releases (both keyless, fetched from your browser), merged, deduped against the catalog and cached for 12 hours. With a free [NYT Books API key](https://developer.nytimes.com) pasted in the Reader file (stored only in your browser), this week's bestseller lists join the shelf too. One source being down never empties it, and a few fresh picks are interleaved into "For you" when the pool is warm.
 - Covers: Goodreads CDN art for the built-in catalog, Open Library covers for searched books, with designed spine fallbacks when neither answers.
 - The 143-book recommendation catalog ships with real Goodreads rating distributions (goodbooks-10k snapshot, data through 2017).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
@@ -31,7 +32,7 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 ## Roadmap
 
-- A bigger catalog with post-2017 titles (Hardcover API or Open Library ratings at scale) — today's recommendation pool is a curated goodbooks-10k snapshot, so recent releases only appear when you add them.
+- Deeper ratings for the live shelf (the curated catalog carries full Goodreads-quality star distributions; live books carry only what their source provides — Google Books ratings are sparse, Open Library trending has none). Hardcover's API is the likely upgrade once its commercial-use data policy settles.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
 - Smarter shelf-photo parsing (spine-orientation detection for sideways titles) and, where it earns its place, opt-in life-context integrations.
 - Barcode scanning ships feature-detected (`BarcodeDetector`, Android Chrome); it needs an on-device pass before we'd call it verified.

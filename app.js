@@ -1,10 +1,10 @@
-/* Inkling — a real, installable book-taste app. Plain JS, no build step.
+/* Gloaming — a real, installable book-taste app. Plain JS, no build step.
    Real: Open Library search + covers, Goodreads CSV import, pairwise stack-ranking,
    localStorage persistence. Recommendations draw on a curated catalog with real
    Goodreads rating distributions plus anything you add. */
 "use strict";
 
-const APP = "Inkling";
+const APP = "Gloaming";
 const app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let CATALOG = [], BY = {};
@@ -124,7 +124,7 @@ document.addEventListener("error", e => {
 
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
    direct product page. AFF holds affiliate tags — fill in later, links work without. */
-const AFF = { amazon: "" };   // e.g. "inkling0a-20" once the affiliate account exists
+const AFF = { amazon: "" };   // e.g. "gloaming0a-20" once the affiliate account exists
 function isbn10of(b){
   if(b.isbn10) return b.isbn10;
   const s = b.isbn13;
@@ -153,6 +153,7 @@ function buyLinks(b){
 }
 function modeLabel(){
   return S.mode === "surprise" ? "Surprise me"
+    : S.mode === "fresh" ? "New & notable"
     : S.mode === "genre" && S.genre ? (GENRES.find(g => g[0] === S.genre)?.[1] || "the shelves")
     : "For you";
 }
@@ -167,6 +168,7 @@ function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes
 /* Batch-first flow: a tier pick just shelves the book (seeded). Duels run later,
    off the queue — during the rank interstitial or from the You tab. */
 function seedToTier(id, tier){
+  keepLive(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
   S.passes = S.passes.filter(x => x !== id);
@@ -253,18 +255,24 @@ function score(b, {wild=false, mood=null} = {}){
 function buildDeck(){
   rebuildProfile();
   resetWhyState();
-  let pool = CATALOG.filter(b => !known(b.id));
+  let pool = (S.mode === "fresh" ? FRESH : CATALOG).filter(b => !known(b.id));
   if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
   const wild = S.mode === "surprise";
   const scored = pool.map(b => [score(b, {wild}), b]).sort((a,z) => z[0]-a[0]);
   let deck = scored.slice(0, 24).map(x => x[1].id);
+  if(S.mode === "foryou" && FRESH.length){
+    // when the fresh pool is warm, a few clearly scoreable new books join the deal
+    const inject = FRESH.filter(b => !known(b.id) && (b.tags || []).length && !deck.includes(b.id))
+      .map(b => [score(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 3).map(x => x[1].id);
+    inject.forEach((id, i) => { const pos = [3, 9, 17][i]; if(pos < deck.length) deck.splice(pos, 0, id); });
+  }
   if(S.mode === "foryou" && deck.length > 2){
     const overlap = id => BY[id].tags.reduce((a,t) => a + Math.max(0, S.tagW[t]||0), 0);
     const i0 = deck.slice(0, 6).map((id,i) => [overlap(id), i]).sort((a,z) => z[0]-a[0])[0][1];
     if(i0 > 0){ const [lead] = deck.splice(i0, 1); deck.unshift(lead); }
   }
   S.hunches = [];
-  if(S.mode !== "genre" && deck.length > 8){
+  if(S.mode !== "genre" && S.mode !== "fresh" && deck.length > 8){
     const near = b => (b.axes||[0.5,0.5,0.5,0.5]).reduce((a,v,i) => a + Math.abs(v - S.ax[i]), 0) <= 0.75
       && (b.tags||[]).some(t => (S.tagW[t]||0) > 0);
     const wpool = pool.filter(near);
@@ -274,7 +282,7 @@ function buildDeck(){
       if(w && pos < deck.length){ deck = deck.filter(id => id !== w); deck.splice(pos, 0, w); S.hunches.push(w); }
     });
   }
-  if(S.mode !== "genre" && deck.length > 7){
+  if(S.mode !== "genre" && S.mode !== "fresh" && deck.length > 7){
     const ask = ASKS.find(a => !S.askSeen.includes(a.id));
     if(ask) deck.splice(6, 0, "ask:" + ask.id);
   }
@@ -329,6 +337,8 @@ function bookPart(b){
     return T[i];
   }
   if(b.hook) return esc(b.hook);
+  if(b.src === "nyt" && b.nyt)
+    return `Sitting on the <b>NYT ${esc(b.nyt)}</b> list right now${b.nytRank ? `, at <b>#${b.nytRank}</b>` : ""} — the shop can barely keep it on the shelf.`;
   const tags = (b.tags || []).slice(0, 2);
   let s = tags.length ? `A <b>${esc(tags.join(" / "))}</b> standout` : `A readers' favorite`;
   if(b.year) s += ` from ${esc(String(b.year))}`;
@@ -463,6 +473,145 @@ function adopt(b){
   if(hitC) return hitC.id;
   if(!BY[b.id]){ S.extra[b.id] = b; BY[b.id] = b; }
   return b.id;
+}
+
+/* ---------- the fresh pool: what's new, from live sources ----------
+   Open Library trending + Google Books new releases, plus the NYT lists when the
+   reader pastes their own free API key. Fetched client-side, merged, deduped
+   against the catalog, cached 12h. One source down never empties the shelf. */
+const FRESH_TTL = 12 * 3600 * 1000;
+let FRESH = [], freshAt = 0, freshP = null;
+function normKey(t, a){
+  const n = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return n(t) + "|" + (n(a).split(" ").pop() || "");
+}
+function titleCaseNYT(s){
+  return String(s || "").toLowerCase().replace(/(^|[\s\-—:("'])([a-z])/g, (m, p, c) => p + c.toUpperCase());
+}
+async function fetchOLTrending(){
+  const r = await fetch("https://openlibrary.org/trending/daily.json?limit=40");
+  if(!r.ok) throw new Error("ol " + r.status);
+  const j = await r.json();
+  return (j.works || []).map(w => ({
+    title: w.title, author: (w.author_name || [])[0] || "",
+    year: w.first_publish_year || "", cover_i: w.cover_i || null,
+    isbn13: null, tags: [], src: "ol-trend",
+  })).filter(b => b.title && b.author);
+}
+const GB2TAG = [["science fiction","sci-fi"],["fantasy","fantasy"],["mystery","mystery"],["detective","mystery"],
+  ["thriller","thriller"],["suspense","thriller"],["romance","romance"],["historical","historical"],
+  ["biography","biography"],["autobiography","memoir"],["history","history"],["horror","horror"],
+  ["humor","funny"],["business","economics"],["economics","economics"],["self-help","big-ideas"],
+  ["psychology","psychology"],["science","science"],["nature","nature"],["travel","adventure"],
+  ["poetry","literary"],["literary","literary"],["philosophy","philosophical"],["fiction","contemporary"]];
+function gbToBook(v){
+  const vi = v.volumeInfo || {};
+  const cats = (vi.categories || []).join(" / ").toLowerCase();
+  if(/juvenile|comics|study aids/.test(cats)) return null;
+  const tags = [...new Set(GB2TAG.filter(([k]) => cats.includes(k)).map(x => x[1]))].slice(0, 4);
+  const isbn13 = (vi.industryIdentifiers || []).find(x => x.type === "ISBN_13")?.identifier || null;
+  let img = vi.imageLinks?.thumbnail || vi.imageLinks?.smallThumbnail || null;
+  if(img) img = img.replace(/^http:/, "https:").replace(/&edge=curl/, "");
+  if(!isbn13 && !img) return null;   // too thin to shelve
+  return { title: vi.title, author: (vi.authors || [])[0] || "",
+    year: +String(vi.publishedDate || "").slice(0, 4) || "", isbn13, cover: img, tags,
+    rating: vi.averageRating || null, ratings_count: vi.ratingsCount || 0, src: "gb-new" };
+}
+const TAG2GB = { "sci-fi":'subject:"science fiction"', fantasy:"subject:fantasy", mystery:"subject:mystery",
+  thriller:"subject:thrillers", romance:"subject:romance", historical:'subject:"historical fiction"',
+  history:"subject:history", memoir:'subject:"biography & autobiography"', biography:'subject:"biography & autobiography"',
+  horror:"subject:horror", science:"subject:science", psychology:"subject:psychology",
+  economics:"subject:business", "big-ideas":"subject:self-help", literary:'subject:"literary fiction"',
+  adventure:"subject:adventure", nonfiction:"subject:nonfiction" };
+async function fetchGoogleNew(){
+  const top = Object.entries(S.tagW).filter(([t, w]) => w > 0 && TAG2GB[t])
+    .sort((a, z) => z[1] - a[1]).slice(0, 2).map(x => TAG2GB[x[0]]);
+  const queries = [...new Set([...top, "subject:fiction"])].slice(0, 3);
+  const out = [];
+  for(const q of queries){
+    try {
+      const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&orderBy=newest&printType=books&langRestrict=en&maxResults=20`);
+      if(!r.ok) continue;
+      const j = await r.json();
+      (j.items || []).forEach(v => { const b = gbToBook(v); if(b && b.title && b.author) out.push(b); });
+    } catch(e){}
+  }
+  return out;
+}
+function nytKey(){ try { return localStorage.getItem("nyt-key") || ""; } catch(e){ return ""; } }
+async function fetchNYT(){
+  const k = nytKey();
+  if(!k) return [];
+  const r = await fetch(`https://api.nytimes.com/svc/books/v3/lists/overview.json?api-key=${encodeURIComponent(k)}`);
+  if(!r.ok) throw new Error("nyt " + r.status);
+  const j = await r.json();
+  const out = [];
+  (j.results?.lists || []).slice(0, 6).forEach(l => (l.books || []).slice(0, 5).forEach(bk => {
+    if(!bk.title || !bk.author) return;
+    out.push({ title: titleCaseNYT(bk.title), author: bk.author,
+      year: new Date().getFullYear(), isbn13: bk.primary_isbn13 || null, cover: bk.book_image || null,
+      tags: /nonfiction|advice/i.test(l.list_name || "") ? ["nonfiction"] : ["contemporary"],
+      nyt: l.display_name || "bestseller", nytRank: bk.rank || 0, src: "nyt" });
+  }));
+  return out;
+}
+function mergeFresh(lists){
+  const seen = new Set();
+  CATALOG.forEach(c => { seen.add(normKey(c.title, c.author)); if(c.isbn13) seen.add(c.isbn13); });
+  const out = [];
+  for(const b of lists.flat()){
+    if(!b || !b.title || !b.author) continue;
+    const k = normKey(b.title, b.author);
+    if(seen.has(k) || (b.isbn13 && seen.has(b.isbn13))) continue;
+    seen.add(k); if(b.isbn13) seen.add(b.isbn13);
+    const axes = [0.5, 0.5, 0.5, 0.5];
+    (b.tags || []).forEach(t => { const m = TAG2AX[t]; if(m) axes[m[0]] = Math.min(1, Math.max(0, axes[m[0]] + m[1])); });
+    out.push({ ...b, id: "lv" + hash32(b.isbn13 || k), live: true, axes });
+    if(out.length >= 60) break;
+  }
+  return out;
+}
+function loadFreshCache(){
+  try {
+    const c = JSON.parse(localStorage.getItem("fresh-v1") || "null");
+    if(c && Array.isArray(c.books)){
+      FRESH = c.books.filter(b => b && b.id);
+      freshAt = c.t || 0;
+      FRESH.forEach(b => { if(!BY[b.id]) BY[b.id] = b; });
+    }
+  } catch(e){}
+}
+function ensureFresh(){
+  if(FRESH.length && Date.now() - freshAt < FRESH_TTL) return Promise.resolve(FRESH);
+  return freshP ??= (async () => {
+    const settle = p => p.then(v => v).catch(() => []);
+    const [ny, gb, ol] = await Promise.all([settle(fetchNYT()), settle(fetchGoogleNew()), settle(fetchOLTrending())]);
+    const merged = mergeFresh([ny, gb, ol]);
+    if(merged.length){
+      FRESH = merged; freshAt = Date.now();
+      FRESH.forEach(b => { BY[b.id] = b; });
+      try { localStorage.setItem("fresh-v1", JSON.stringify({ t: freshAt, books: FRESH })); } catch(e){}
+    }
+    freshP = null;
+    return FRESH;
+  })();
+}
+function dropFreshCache(){
+  FRESH = []; freshAt = 0; freshP = null;
+  try { localStorage.removeItem("fresh-v1"); } catch(e){}
+}
+/* A live book someone acts on has to survive reloads: copy it into S.extra. */
+function keepLive(id){
+  const b = BY[id];
+  if(b && b.live && !S.extra[id]) S.extra[id] = b;
+}
+function srcNote(b){
+  if(!b || !b.live) return "";
+  if(b.src === "nyt") return `On the NYT ${b.nyt} list this week${b.nytRank ? `, at #${b.nytRank}` : ""}.`;
+  if(b.src === "ol-trend") return "Trending on Open Library today.";
+  if(b.src === "gb-new") return b.year && b.year >= new Date().getFullYear() - 1
+    ? "Newly published." : "From the new-releases shelf.";
+  return "";
 }
 
 /* ---------- Goodreads CSV import ---------- */
@@ -952,7 +1101,7 @@ function tierSheet(b, after){
 /* ---------- tabs ---------- */
 const TABS = {
   discover(w){
-    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["mood","Tonight I want…"]];
+    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New & notable"],["mood","Tonight I want…"]];
     w.innerHTML = `
       <div class="modes" id="modes">
         ${modeChips.map(([k,t]) => `<button class="chip" data-m="${k}" aria-pressed="${String(S.mode===k)}">${t}</button>`).join("")}
@@ -968,8 +1117,28 @@ const TABS = {
     w.querySelectorAll("[data-g]").forEach(c => c.onclick = () => {
       S.mode = "genre"; S.genre = c.dataset.g; buildDeck(); paintTab(w.closest(".view"));
     });
+    const area = w.querySelector("#deckarea");
+    if(S.mode === "fresh"){
+      const usable = FRESH.some(b => !known(b.id));
+      if(!usable || Date.now() - freshAt >= FRESH_TTL){
+        area.innerHTML = `<div class="empty">Checking what's new at the counter…</div>`;
+        ensureFresh().then(() => {
+          if(S.mode !== "fresh" || !w.isConnected) return;
+          if(!FRESH.some(b => !known(b.id))){
+            area.innerHTML = `<div class="empty">Couldn't reach the new shelves just now.<br>Check your connection and try again.</div>`;
+            return;
+          }
+          buildDeck(); drawDeck(area);
+        });
+        return;
+      }
+      if(!S.deck.length || S.deckPos >= S.deck.length || !S.deck.every(id => BY[id]?.live)) buildDeck();
+      drawDeck(area);
+      return;
+    }
+    ensureFresh().catch(() => {});   // warm the fresh pool in the background for For-you deals
     if(!S.deck.length || S.deckPos >= S.deck.length) buildDeck();
-    drawDeck(w.querySelector("#deckarea"));
+    drawDeck(area);
   },
 
   saved(w){
@@ -1067,6 +1236,17 @@ const TABS = {
               <div class="ipn"><b>Drop any list</b><small>A .txt, a screenshot of any list, or a photo of a shelf — we read it on your device and match the titles.</small></div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
+            <div class="introw">
+              <div class="ipn"><b>NYT bestsellers</b><small>${nytKey()
+                ? "Connected — this week's lists feed New &amp; notable."
+                : `Paste a free API key and this week's lists join New &amp; notable. Keys are free at developer.nytimes.com.`}</small></div>
+              <button class="chip achip" id="nytbtn" style="flex:none;font-size:12.5px">${nytKey() ? "Remove" : "Add key"}</button>
+            </div>
+            <form id="nytform" style="display:none;gap:8px;margin-top:8px">
+              <input type="password" autocomplete="off" placeholder="NYT Books API key"
+                style="flex:1;min-width:0;font:inherit;font-size:14px;padding:9px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)">
+              <button class="chip achip" style="flex:none">Save</button>
+            </form>
           </div>
         </div>
         <div style="height:24px"></div>
@@ -1113,6 +1293,32 @@ const TABS = {
     w.querySelector("#dropfile2").onchange = e => {
       const f = e.target.files[0]; if(!f) return;
       dropListFlow(f, () => paintTab(w.closest(".view")));
+    };
+    const nytBtn = w.querySelector("#nytbtn"), nytForm = w.querySelector("#nytform");
+    nytBtn.onclick = () => {
+      if(nytKey()){
+        try { localStorage.removeItem("nyt-key"); } catch(e){}
+        dropFreshCache();
+        toast("NYT key removed.");
+        paintTab(w.closest(".view"));
+        return;
+      }
+      nytForm.style.display = nytForm.style.display === "flex" ? "none" : "flex";
+      if(nytForm.style.display === "flex") nytForm.querySelector("input").focus();
+    };
+    nytForm.onsubmit = e => {
+      e.preventDefault();
+      const k = nytForm.querySelector("input").value.trim();
+      if(!k) return;
+      try { localStorage.setItem("nyt-key", k); } catch(err){}
+      dropFreshCache();
+      toast("Key saved — checking this week's lists…");
+      ensureFresh().then(() => {
+        toast(FRESH.some(b => b.src === "nyt")
+          ? "This week's NYT lists are on the New & notable shelf."
+          : "Key saved, but the NYT didn't answer — double-check the key.");
+      });
+      paintTab(w.closest(".view"));
     };
   },
 };
@@ -1302,6 +1508,7 @@ function drawDeck(area){
             <div class="whyk kicker">Why you</div>
             <div class="whyhtml" data-why></div>
             <div class="nbrline" data-nbr></div>
+            ${srcNote(b) ? `<div class="srcline">${esc(srcNote(b))}</div>` : ""}
             <div class="tagrow backtags">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
             <div class="backacts">
               <button class="chip achip" data-buy>Get a copy</button>
@@ -1364,6 +1571,7 @@ function wireSwipe(c, b, repaint){
     c.style.transition = "transform .42s cubic-bezier(.2,.7,.3,1), opacity .4s";
     c.style.transform = `translate(${dir*560}px,${dy*0.3 - 30}px) rotate(${dir*14}deg)`;
     c.style.opacity = "0";
+    keepLive(b.id);
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.push(b.id);
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
       S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your list"); bumpBadge(); }
@@ -1468,7 +1676,7 @@ function openSheet(b, { scrollBuy = false } = {}){
         e.target.textContent = "Copied ✓"; } catch(err){ e.target.textContent = "Screenshot it"; }
       return;
     }
-    if(!S.saved.includes(b.id)){ S.saved.push(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
+    if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.push(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
       S.passes = S.passes.filter(x => x !== b.id);
       rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your list"); bumpBadge(); }
   };
@@ -1484,6 +1692,7 @@ async function boot(){
     return;
   }
   CATALOG.forEach(b => { delete b.prices; BY[b.id] = b; });
+  loadFreshCache();   // re-register cached live books before persisted state is filtered against BY
   restore();
   Object.values(S.extra || {}).forEach(b => { if(b && b.id) BY[b.id] = b; });
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
