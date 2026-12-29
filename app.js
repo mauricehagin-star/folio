@@ -102,6 +102,18 @@ function toast(msg){
   const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
   app.appendChild(t); setTimeout(() => t.remove(), 2400);
 }
+/* one-level rewind for a wrong swipe: session-only, cleared on a fresh deal */
+let LAST_SWIPE = null;
+function undoSwipe(){
+  if(!LAST_SWIPE) return;
+  const { id, dir, wasSaved, wasPassed, meta } = LAST_SWIPE; LAST_SWIPE = null;
+  if(dir > 0 && !wasSaved){ S.saved = S.saved.filter(x => x !== id); delete S.savedMeta[id]; if(meta) S.savedMeta[id] = meta; }
+  if(dir < 0 && !wasPassed){ S.passes = S.passes.filter(x => x !== id); if(S.exposure) delete S.exposure[id]; }
+  S.deckPos = Math.max(0, S.deckPos - 1);
+  S.swipes = Math.max(0, (S.swipes || 0) - 1);
+  rebuildProfile(); bumpBadge(); persist(); render();
+  toast("Back on top.");
+}
 function toastUndo(msg, onUndo){
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast";
@@ -154,7 +166,8 @@ function cover(b, cls=""){
   const cands = coverCandidates(b);
   return `<span class="covw ${cls}" style="background:linear-gradient(165deg,${c1},${c2})">
     <span class="covt"><b>${esc(b.title)}</b><i>${esc(b.author)}</i></span>
-    ${cands.length ? `<img src="${esc(cands[0])}" data-ci="0" data-bid="${esc(b.id)}" alt="" loading="lazy">` : ""}</span>`;
+    ${cands.length ? `<img class="covbg" src="${esc(cands[0])}" alt="" loading="lazy" aria-hidden="true">
+    <img src="${esc(cands[0])}" data-ci="0" data-bid="${esc(b.id)}" alt="" loading="lazy">` : ""}</span>`;
 }
 document.addEventListener("error", e => {
   const t = e.target;
@@ -437,6 +450,7 @@ function likeScore(b, seed){
   return shared * 1.1 + shared / union + prox * 1.4 + score(b) * 0.25;
 }
 function buildDeck(){
+  LAST_SWIPE = null;
   rebuildProfile();
   resetWhyState();
   S.dealCount = (S.dealCount || 0) + 1;
@@ -641,13 +655,13 @@ function tieCandidates(b){
   // the top of the nightstand is declared intent — cite it only on a real shared tag
   for(const q of S.saved.slice(0, 3).map(id => BY[id])){
     if(!q || q.id === b.id) continue;
-    const qt = (q.tags || []).find(t => bt.has(t) && (S.tagW[t] || 0) > .8);
+    const qt = specific(q.tags).find(t => bt.has(t) && (S.tagW[t] || 0) > .8);
     if(qt){ out.push({ kind:"queue",
       html:`And it sits right beside <b>${esc(q.title)}</b> — top of your saved list — in the same <b>${esc(qt)}</b> vein.` }); break; }
   }
-  const shared = [...bt].filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
+  const shared = specific([...bt]).filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
   if(shared.length){
-    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t)));
+    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]));
     out.push({ kind:"vein",
       html:`It runs in the same <b>${esc(shared.join(", "))}</b> vein as your Loved shelf${neighbor ? ` — we'd shelve it beside <b>${esc(neighbor.title)}</b>` : ""}.` });
   }
@@ -692,19 +706,22 @@ function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
 }
 /* One short line for the card FRONT — enough of the why to swipe on without flipping.
    Honest or absent: it only speaks when the shelf or the counter's notes really connect. */
+/* umbrella tags say nothing in a tie line — a bridge must name a specific thread */
+const GENERIC_TAGS = new Set(["nonfiction", "fiction", "classic", "classics", "contemporary"]);
+const specific = tags => (tags || []).filter(t => !GENERIC_TAGS.has(t));
 function frontTeaser(b, { hunch = false } = {}){
   if(hunch) return `<b>A sideways bet</b> — not your usual lane, on purpose.`;
   if(S.mode === "surprise") return `<b>From the far shelves</b> — you asked to be surprised.`;
   if(S.mode === "like" && BY[S.likeId] && S.likeId !== b.id){
     const seed = BY[S.likeId], st = new Set(seed.tags || []);
-    const t = (b.tags || []).find(x => st.has(x));
+    const t = specific(b.tags).find(x => st.has(x)) || null;
     return t ? `Shares the <b>${esc(t)}</b> thread with <b>${esc(shortT(seed.title))}</b>.`
              : `A close neighbor of <b>${esc(shortT(seed.title))}</b> on our shelves.`;
   }
   const bt = new Set(b.tags || []);
-  const shared = [...bt].filter(t => (S.tagW[t] || 0) > .5).slice(0, 2);
+  const shared = specific([...bt]).filter(t => (S.tagW[t] || 0) > .5).slice(0, 2);
   if(shared.length){
-    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t)));
+    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]));
     return neighbor
       ? `Same <b>${esc(shared[0])}</b> vein as <b>${esc(neighbor.title)}</b> on your shelf.`
       : `Runs in the <b>${esc(shared.join(", "))}</b> vein your shelf leans into.`;
@@ -2016,6 +2033,14 @@ function drawDeck(area){
   };
   const paint = () => {
     deckEl.innerHTML = "";
+    area.querySelectorAll(".rewind").forEach(x => x.remove());
+    if(LAST_SWIPE){
+      const rw = document.createElement("button");
+      rw.className = "rewind"; rw.title = "Undo last swipe"; rw.setAttribute("aria-label", "Undo last swipe");
+      rw.innerHTML = "&#10554;";
+      rw.onclick = undoSwipe;
+      area.querySelector(".deckwrap").appendChild(rw);
+    }
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
     if(next.length){ noteShown(next[0]); persist(); }
     if(!next.length){
@@ -2186,9 +2211,10 @@ function wireSwipe(c, b, repaint){
     c.style.transform = `translate(${dir*560}px,${dy*0.3 - 30}px) rotate(${dir*14}deg)`;
     c.style.opacity = "0";
     keepLive(b.id);
+    LAST_SWIPE = { id: b.id, dir, wasSaved: S.saved.includes(b.id), wasPassed: S.passes.includes(b.id), meta: S.savedMeta[b.id] };
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
-      S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your list"); bumpBadge(); }
+      S.passes = S.passes.filter(x => x !== b.id); toastUndo("Saved — it's on your list", undoSwipe); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
@@ -2379,7 +2405,15 @@ async function boot(){
   rebuildProfile();
   S.tasteTitle = rankAll().length || S.saved.length || S.lifeAns.length ? localTasteTitle() : "";
   render();
-  if("serviceWorker" in navigator && location.protocol === "https:")
+  if("serviceWorker" in navigator && location.protocol === "https:"){
     navigator.serviceWorker.register("sw.js").catch(() => {});
+    /* when a new version takes control, swap to it right away (once per load,
+       and only after a controller existed, so a first install never reloads) */
+    let hadSW = !!navigator.serviceWorker.controller, swapped = false;
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if(hadSW && !swapped){ swapped = true; location.reload(); }
+      hadSW = true;
+    });
+  }
 }
 boot();

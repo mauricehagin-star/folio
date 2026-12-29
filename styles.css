@@ -159,8 +159,13 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .cface{position:absolute; inset:0; backface-visibility:hidden; -webkit-backface-visibility:hidden;
   background:var(--shelf); border:1px solid var(--line); border-radius:20px; box-shadow:var(--shadow);
   display:flex; flex-direction:column; overflow:hidden}
-.card .cov{position:relative; flex:1 1 auto; min-height:max(72px, 18cqh); max-height:42%; background:var(--wash)}
+.card .cov{position:relative; flex:1 1 auto; min-height:max(72px, 18cqh); max-height:65%; background:var(--wash); overflow:hidden}
 .card .cov img{width:100%; height:100%; object-fit:cover; pointer-events:none}
+/* the deck card shows the whole cover (title art intact) over a soft blur of itself,
+   and the cover flexes to absorb whatever height the pitch text leaves free */
+.covw .covbg{display:none}
+.card .cov .covw .covbg{display:block; object-fit:cover; filter:blur(16px) saturate(1.06); transform:scale(1.18); opacity:.6}
+.card .cov .covw img:not(.covbg){object-fit:contain}
 .card .meta{padding:13px 16px 14px; display:flex; flex-direction:column; gap:5px}
 .card .meta .rate{font-size:13px; color:var(--ink2); font-variant-numeric:tabular-nums}
 .card .meta .rate:empty{display:none}
@@ -426,3 +431,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 
 /* ---------- live-source note on the card back ---------- */
 .srcline{font-size:12.5px; font-style:italic; color:var(--brass); margin-top:2px}
+
+/* rewind: quiet one-step undo for a wrong swipe */
+.rewind{position:absolute; left:10px; bottom:10px; z-index:30; width:44px; height:44px; border-radius:50%;
+  border:1px solid var(--line); background:var(--shelf); color:var(--ink2); font-size:20px; line-height:1;
+  box-shadow:var(--shadow); cursor:pointer; opacity:.85}
+.rewind:active{transform:scale(.94)}
