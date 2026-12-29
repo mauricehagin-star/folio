@@ -24,6 +24,9 @@ function freshState(){
     mode:"foryou", genre:null, deck:[], deckPos:0, hunches:[],
     tasteTitle:"", sinceTitle:0, grImported:false, addFrom:null,
     swipes:0, resortNoted:false,
+    mutedAuthors:[],                            // display names; matched on normalized form
+    likeId:null,                                // seed of a "More like this" deck (session-only)
+    nsOrdered:true,                             // nightstand list stored in display (queue) order
   };
 }
 let S = freshState();
@@ -241,9 +244,11 @@ function buyLinks(b){
     lib: `https://search.worldcat.org/search?q=${q}`,
   };
 }
+function shortT(t){ const s = String(t || "").split(":")[0].trim(); return s.length > 22 ? s.slice(0, 21).trimEnd() + "…" : s; }
 function modeLabel(){
   return S.mode === "surprise" ? "Surprise me"
     : S.mode === "fresh" ? "New & notable"
+    : S.mode === "like" && BY[S.likeId] ? `Like ${shortT(BY[S.likeId].title)}`
     : S.mode === "genre" && S.genre ? (GENRES.find(g => g[0] === S.genre)?.[1] || "the shelves")
     : "For you";
 }
@@ -254,6 +259,28 @@ function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope];
 function readSet(){ return new Set(rankAll()); }
 function overallRank(id){ return rankAll().indexOf(id) + 1; }
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id); }
+
+/* Author mute: "loved Sapiens, done with the later stuff." Muting only stops an author
+   being DEALT — books already shelved or saved are untouched, and nothing is removed. */
+function isMuted(b){
+  if(!b || !b.author || !(S.mutedAuthors || []).length) return false;
+  const k = normT(b.author);
+  return S.mutedAuthors.some(a => normT(a) === k);
+}
+function muteAuthor(b){
+  if(!b || !b.author || isMuted(b)) return;
+  S.mutedAuthors.push(b.author);
+  // scrub the author from the undealt deck and hunches; everything shelved stays put
+  S.deck = S.deck.filter((id, i) => i <= S.deckPos || String(id).startsWith("ask:") || !isMuted(BY[id]));
+  S.hunches = S.hunches.filter(id => !isMuted(BY[id]));
+  if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
+  persist();
+  toast(`No more ${b.author} in your deck — change it in You.`);
+}
+function unmuteAuthor(name){
+  S.mutedAuthors = (S.mutedAuthors || []).filter(a => a !== name);
+  persist();
+}
 
 /* Batch-first flow: a tier pick just shelves the book (seeded). Duels run later,
    off the queue — during the rank interstitial or from the You tab. */
@@ -319,6 +346,9 @@ function rebuildProfile(){
   weigh(S.tiers.nope, -0.7, -1.1, 0);
   S.compLog.slice(-12).forEach(([w,l]) => { add(BY[w], .35, .3); add(BY[l], -.1, 0); });
   S.saved.forEach(id => add(BY[id], .9, .5));
+  // the top of the nightstand is intent: a queue-position boost, stronger than a plain
+  // save, weaker than a Loved book, fading by position (totals ≈ 1.35 / 1.2 / 1.08)
+  S.saved.slice(0, 3).forEach((id, i) => add(BY[id], [.45, .3, .18][i], .15));
   S.passes.forEach(id => add(BY[id], -.5, 0));
   S.ax = n ? ax.map(v => Math.min(1, Math.max(0, v/n))) : [0.5,0.5,0.5,0.5];
   const lw = {};
@@ -350,18 +380,39 @@ function score(b, {wild=false, mood=null, recency=false} = {}){
               : sim*1.0 + tagScore*0.85 + prior + lifeScore + rec;
 }
 function deckOpts(){ return { wild: S.mode === "surprise", recency: S.mode === "foryou" }; }
+/* "More like this": similarity to ONE book — shared tags and axis proximity carry the
+   deck; the reader's own profile is only a tiebreak. */
+function likeScore(b, seed){
+  const st = new Set(seed.tags || []);
+  const shared = (b.tags || []).filter(t => st.has(t)).length;
+  const union = new Set([...(b.tags || []), ...st]).size || 1;
+  const sa = seed.axes || [.5,.5,.5,.5], ba = b.axes || [.5,.5,.5,.5];
+  const prox = 1 - (Math.abs(ba[0]-sa[0]) + Math.abs(ba[1]-sa[1]) + Math.abs(ba[2]-sa[2]) + Math.abs(ba[3]-sa[3])) / 4;
+  return shared * 1.1 + shared / union + prox * 1.4 + score(b) * 0.25;
+}
 function buildDeck(){
   rebuildProfile();
   resetWhyState();
   const kf = knownFps();
-  let pool = (S.mode === "fresh" ? FRESH : CATALOG).filter(b => !known(b.id) && !kf.has(fpOf(b)));
+  const seed = S.mode === "like" ? BY[S.likeId] : null;
+  if(S.mode === "like" && !seed){ S.mode = "foryou"; S.likeId = null; }
+  let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
+    .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b));
   if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
+  if(seed){
+    // seeded deck: nearest neighbors of the one book, nothing else spliced in
+    S.deck = pool.filter(b => b.id !== seed.id)
+      .map(b => [likeScore(b, seed), b]).sort((a, z) => z[0] - a[0])
+      .slice(0, 24).map(x => x[1].id);
+    S.deckPos = 0; S.hunches = []; persist();
+    return;
+  }
   const wild = S.mode === "surprise";
   const scored = pool.map(b => [score(b, deckOpts()), b]).sort((a,z) => z[0]-a[0]);
   let deck = scored.slice(0, 24).map(x => x[1].id);
   if(S.mode === "foryou" && FRESH.length){
     // when the fresh pool is warm, a few clearly scoreable new books join the deal
-    const inject = FRESH.filter(b => !known(b.id) && !kf.has(fpOf(b)) && (b.tags || []).length && !deck.includes(b.id))
+    const inject = FRESH.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && (b.tags || []).length && !deck.includes(b.id))
       .map(b => [score(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 3).map(x => x[1].id);
     inject.forEach((id, i) => { const pos = [3, 9, 17][i]; if(pos < deck.length) deck.splice(pos, 0, id); });
   }
@@ -393,7 +444,7 @@ function buildDeck(){
    cards actually changed order — the cue to tell the reader the deck moved. */
 function resortDeck(){
   const at = S.deckPos + 1;
-  if(S.mode === "mood" || S.deck.length - at < 3) return false;
+  if(S.mode === "mood" || S.mode === "like" || S.deck.length - at < 3) return false;
   const rest = S.deck.slice(at);
   const pinned = [], movable = [];
   rest.forEach((id, i) => {
@@ -531,6 +582,13 @@ function tieCandidates(b){
       html:`And you've already told us something: <b>you put ${esc(W.title)} above ${esc(L.title)}</b> — given the choice you take <b>${esc(bridge)}</b>, and <i>${esc(b.title)}</i> is squarely that.` });
     break;
   }
+  // the top of the nightstand is declared intent — cite it only on a real shared tag
+  for(const q of S.saved.slice(0, 3).map(id => BY[id])){
+    if(!q || q.id === b.id) continue;
+    const qt = (q.tags || []).find(t => bt.has(t) && (S.tagW[t] || 0) > .8);
+    if(qt){ out.push({ kind:"queue",
+      html:`And it sits right beside <b>${esc(q.title)}</b> — top of your nightstand — in the same <b>${esc(qt)}</b> vein.` }); break; }
+  }
   const shared = [...bt].filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
   if(shared.length){
     const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t)));
@@ -565,6 +623,12 @@ function whyHtml(b, { hunch = false, surprise = false } = {}){
     return `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you. ${bookPart(b)}`;
   if(surprise)
     return `<b>You asked to be surprised</b>, so this one's from the far shelves. ${bookPart(b)}`;
+  const seed = S.mode === "like" ? BY[S.likeId] : null;
+  if(seed && seed.id !== b.id){
+    const st = new Set(seed.tags || []);
+    const t = (b.tags || []).find(x => st.has(x));
+    return `<b>You wanted more like ${esc(seed.title)}</b> — ${t ? `the same <b>${esc(t)}</b> thread runs through this one` : `this is its closest neighbor on our shelves`}. ${bookPart(b)}`;
+  }
   const tie = strongestTie(b);
   return `${bookPart(b)}${tie ? " " + tie : ""}`;
 }
@@ -573,6 +637,12 @@ function whyHtml(b, { hunch = false, surprise = false } = {}){
 function frontTeaser(b, { hunch = false } = {}){
   if(hunch) return `<b>A sideways bet</b> — not your usual lane, on purpose.`;
   if(S.mode === "surprise") return `<b>From the far shelves</b> — you asked to be surprised.`;
+  if(S.mode === "like" && BY[S.likeId] && S.likeId !== b.id){
+    const seed = BY[S.likeId], st = new Set(seed.tags || []);
+    const t = (b.tags || []).find(x => st.has(x));
+    return t ? `Shares the <b>${esc(t)}</b> thread with <b>${esc(shortT(seed.title))}</b>.`
+             : `A close neighbor of <b>${esc(shortT(seed.title))}</b> on our shelves.`;
+  }
   const bt = new Set(b.tags || []);
   const shared = [...bt].filter(t => (S.tagW[t] || 0) > .5).slice(0, 2);
   if(shared.length){
@@ -587,7 +657,7 @@ function frontTeaser(b, { hunch = false } = {}){
 }
 function moodPicks(text){
   const kf = knownFps();
-  const cands = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)))
+  const cands = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b))
     .map(b => [score(b), b]).sort((a,z) => z[0]-a[0]).slice(0, 44).map(x => x[1]);
   const words = text.toLowerCase().split(/\W+/).filter(w => w.length > 3);
   const hit = b => words.reduce((a,w) => a + ((b.tags||[]).join(" ").includes(w) || (b.hook||"").toLowerCase().includes(w) || (b.adjs||"").includes(w) ? 1 : 0), 0);
@@ -1309,7 +1379,7 @@ const VIEWS = {
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
       <nav class="tabbar" role="tablist">
         <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 18.5V7.5a2.5 2.5 0 0 1 2.5-2.5h2.6l2 2h5.9a2.5 2.5 0 0 1 2.5 2.5v9"/><path d="M4.5 18.5h15.5"/><path d="M12 9.6v5.2M9.4 12.2h5.2"/></svg>Discover</button>
-        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M7.5 4.5h9a1 1 0 0 1 1 1V19.6a.5.5 0 0 1-.8.4L12 16.2 7.3 20a.5.5 0 0 1-.8-.4V5.5a1 1 0 0 1 1-1z"/></svg>Saved</button>
+        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 19.5V9.8a1.3 1.3 0 0 1 1.3-1.3h11.4A1.3 1.3 0 0 1 19 9.8v9.7"/><path d="M4 19.5h16"/><path d="M8.2 8.5V6.6a1 1 0 0 1 1-1h5.6a1 1 0 0 1 1 1v1.9"/><path d="M12 12.1v3.2"/></svg>Nightstand</button>
         <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.5 19.5c1.2-3.4 3.6-5.1 6.5-5.1s5.3 1.7 6.5 5.1"/></svg>You</button>
       </nav>`;
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
@@ -1363,20 +1433,25 @@ function tierSheet(b, after){
 const TABS = {
   discover(w){
     const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New & notable"],["mood","Tonight I want…"]];
+    const liking = S.mode === "like" && BY[S.likeId];
     w.innerHTML = `
       <div class="modes" id="modes">
+        ${liking ? `<button class="chip" id="likechip" aria-pressed="true">Like ${esc(shortT(BY[S.likeId].title))} <span style="opacity:.75">×</span></button>` : ""}
         ${modeChips.map(([k,t]) => `<button class="chip" data-m="${k}" aria-pressed="${String(S.mode===k)}">${t}</button>`).join("")}
         ${GENRES.map(([k,t]) => `<button class="chip" data-g="${k}" aria-pressed="${String(S.mode==="genre"&&S.genre===k)}">${t}</button>`).join("")}
       </div>
       <div class="tastebar"><span class="kicker" style="font-size:10.5px">Reading you as</span><em data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</em></div>
       <div id="deckarea" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
     refreshTasteTitle();
+    w.querySelector("#likechip")?.addEventListener("click", () => {
+      S.mode = "foryou"; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
+    });
     w.querySelectorAll("[data-m]").forEach(c => c.onclick = () => {
       if(c.dataset.m === "mood"){ moodFlow(w); return; }
-      S.mode = c.dataset.m; S.genre = null; buildDeck(); paintTab(w.closest(".view"));
+      S.mode = c.dataset.m; S.genre = null; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
     });
     w.querySelectorAll("[data-g]").forEach(c => c.onclick = () => {
-      S.mode = "genre"; S.genre = c.dataset.g; buildDeck(); paintTab(w.closest(".view"));
+      S.mode = "genre"; S.genre = c.dataset.g; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
     });
     const area = w.querySelector("#deckarea");
     if(S.mode === "fresh"){
@@ -1402,54 +1477,67 @@ const TABS = {
     drawDeck(area);
   },
 
+  /* The Nightstand (the saved list, in reading-queue order: top = next read).
+     iOS-grammar rows: swipe left to remove, drag the handle to reorder, one tap to buy. */
   saved(w){
     const ids = S.saved;
     w.innerHTML = `<div class="pad" style="padding-bottom:8px">
-        <span class="kicker">Saved</span>
-        <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} waiting` : "Nothing saved yet"}</h1>
-        ${ids.length ? `<p class="muted" style="font-size:15px">No due dates. When you finish one, tell us — it joins your ranks.</p>` : ""}
+        <span class="kicker">Nightstand</span>
+        <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} on the nightstand` : "Nothing on your nightstand yet"}</h1>
+        ${ids.length ? `<p class="muted" style="font-size:14.5px">Top one's next. Drag ≡ to reorder — the order tunes your recommendations. Swipe a row left to remove it.</p>` : ""}
       </div>
-      <div class="scroll"><div class="rows" id="rows"></div></div>`;
+      <div class="scroll"><div class="rows nsrows" id="rows"></div></div>`;
     const rows = w.querySelector("#rows");
+    const repaint = () => { const v = w.closest(".view"); if(v){ paintTab(v); bumpBadge(); } };
     if(!ids.length){
       rows.innerHTML = `<div class="empty"><span style="font-size:34px" aria-hidden="true">⌂</span>
-        Swipe right on anything you'd want handed to you.<br>It lands here.
+        Swipe right on anything you'd want handed to you.<br>It lands here, ready for bed.
         <button class="chip achip" id="addsv" style="font-style:normal;font-size:14px;margin-top:6px">+ Add books you've read</button></div>`;
       rows.querySelector("#addsv").onclick = () => { S.addFrom = "saved"; setView("build"); };
       return;
     }
-    ids.slice().reverse().forEach(id => {
+    const doRemove = b => {
+      const sn = removeBook(b.id);
+      repaint();
+      toastUndo("Off the nightstand", () => { restoreShelf(sn);
+        const v2 = document.querySelector(".view.main"); if(v2){ paintTab(v2); bumpBadge(); } });
+    };
+    ids.forEach(id => {
       const b = BY[id]; if(!b) return;
       const fm = S.savedMeta[id];
       const when = fm ? new Date(fm.d).toLocaleDateString(undefined, {month:"short", day:"numeric"}) : "";
-      const row = document.createElement("div"); row.className = "rowb";
-      row.innerHTML = `${cover(b)}
-        <div class="ri">
-          <div class="t">${esc(b.title)}</div>
-          <div class="sub nw">${esc(b.author)}${b.rating ? ` · ${stars(b.rating)} ${b.rating.toFixed(2)}` : ""}</div>
-          ${fm ? `<div class="sub nw" style="font-style:italic">Saved ${esc(when)} · from ${esc(fm.m)}</div>` : ""}
-          <div class="sub actions2">
-            <button class="chip achip" data-a="open">Details</button>
-            <button class="chip achip" data-a="read">I read it</button>
-            <button class="chip achip rmchip" data-a="rm">Remove</button>
+      const row = document.createElement("div"); row.className = "rowb ns"; row.dataset.id = id;
+      row.innerHTML = `
+        <button class="rowrm" data-a="rm" aria-label="Remove ${esc(b.title)}">Remove</button>
+        <div class="rowslide">
+          ${cover(b)}
+          <div class="ri">
+            <div class="t">${esc(b.title)}</div>
+            <div class="sub nw">${esc(b.author)}${b.rating ? ` · ${stars(b.rating)} ${b.rating.toFixed(2)}` : ""}</div>
+            ${fm ? `<div class="sub nw" style="font-style:italic">Saved ${esc(when)} · from ${esc(fm.m)}</div>` : ""}
+            <div class="sub actions2">
+              <button class="chip achip" data-a="read">I read it</button>
+              <button class="chip achip buychip" data-a="buy" aria-label="Get a copy of ${esc(b.title)}">
+                <svg viewBox="0 0 24 24" width="15" height="15" style="stroke:currentColor;fill:none;stroke-width:1.9"><path d="M6 8.5h12l-1 10.2a1.6 1.6 0 0 1-1.6 1.3H8.6A1.6 1.6 0 0 1 7 18.7Z"/><path d="M9 8.5V7a3 3 0 0 1 6 0v1.5"/></svg>
+              </button>
+            </div>
           </div>
+          <span class="nshandle" data-a="drag" aria-label="Reorder ${esc(b.title)}">
+            <svg viewBox="0 0 24 24" width="17" height="17" style="stroke:currentColor;fill:none;stroke-width:1.8"><path d="M5 9h14M5 15h14"/></svg>
+          </span>
         </div>`;
-      row.querySelector('[data-a="open"]').onclick = e => { e.stopPropagation(); openSheet(b); };
       row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
         tierSheet(b, tier => { seedToTier(b.id, tier);
           toast(`On the shelf — rank it from your Reader file whenever.`);
-          paintTab(w.closest(".view")); }); };
-      row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation();
-        const sn = removeBook(b.id);
-        const v = w.closest(".view"); paintTab(v); bumpBadge();
-        toastUndo("Off the list", () => { restoreShelf(sn);
-          const v2 = document.querySelector(".view.main"); if(v2){ paintTab(v2); bumpBadge(); } }); };
-      row.onclick = () => openSheet(b);
+          repaint(); }); };
+      row.querySelector('[data-a="buy"]').onclick = e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); };
+      row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation(); doRemove(b); };
+      wireNsRow(row, b, doRemove, rows, repaint);
       rows.appendChild(row);
     });
     const ground = document.createElement("p");
     ground.className = "groundline";
-    ground.textContent = "A saved list is a promise to yourself. No due dates here.";
+    ground.textContent = "A nightstand is a promise to yourself. No due dates here.";
     rows.appendChild(ground);
   },
 
@@ -1489,6 +1577,12 @@ const TABS = {
               + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Every swipe nudges this. Duels move it most.</p>`
             : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
         </div>
+        ${(S.mutedAuthors || []).length ? `
+        <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Muted authors</span></div>
+        <div class="statcard" id="mutedcard" style="margin-top:0">
+          <p class="muted" style="font-size:13px;margin-bottom:9px">They stay on your shelf — they just stop being recommended.</p>
+          <div class="tagrow">${S.mutedAuthors.map((a, i) => `<button class="chip" data-unmute="${i}" style="font-size:13px">${esc(a)} <span style="opacity:.7">×</span></button>`).join("")}</div>
+        </div>` : ""}
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">The counter's notes</span></div>
         <div class="statcard" id="lifecard" style="margin-top:0">
           <p class="muted" style="font-size:14px;margin-bottom:10px">What you've told us, beyond the shelf. The richer this gets, the better we hand-sell.</p>
@@ -1543,6 +1637,12 @@ const TABS = {
         });
       }
     }
+    w.querySelectorAll("[data-unmute]").forEach(x => x.onclick = () => {
+      const name = S.mutedAuthors[+x.dataset.unmute];
+      unmuteAuthor(name);
+      toast(`${name} is back in the running.`);
+      paintTab(w.closest(".view"));
+    });
     w.querySelector("#runq")?.addEventListener("click", runQueue);
     w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
@@ -1596,6 +1696,109 @@ const TABS = {
     };
   },
 };
+
+/* Nightstand row grammar: swipe left reveals Remove (keep going to remove outright),
+   the ⠿ handle drags the row to a new queue position, a plain tap opens the sheet.
+   Pointer events, so mouse-drag works exactly like touch. */
+function wireNsRow(row, b, doRemove, rows, repaint){
+  const slide = row.querySelector(".rowslide");
+  const handle = row.querySelector(".nshandle");
+  const OPEN = -88;
+  let sx = null, sy = null, dx = 0, mode = null, justSwiped = false;
+  const settle = x => { slide.style.transition = "transform .25s ease"; slide.style.transform = x ? `translateX(${x}px)` : ""; row.classList.toggle("open", x === OPEN); };
+  const closeOthers = () => rows.querySelectorAll(".rowb.ns.open").forEach(r => {
+    if(r === row) return;
+    const s = r.querySelector(".rowslide");
+    s.style.transition = "transform .25s ease"; s.style.transform = ""; r.classList.remove("open");
+  });
+  slide.addEventListener("pointerdown", e => {
+    if(e.target.closest("button, .nshandle")) return;
+    sx = e.clientX; sy = e.clientY; dx = 0; mode = null; justSwiped = false;
+    slide.setPointerCapture(e.pointerId);
+  });
+  slide.addEventListener("pointermove", e => {
+    if(sx === null) return;
+    const mx = e.clientX - sx, my = e.clientY - sy;
+    if(!mode){
+      if(Math.abs(mx) > 9 && Math.abs(mx) > Math.abs(my) * 1.3){ mode = "x"; closeOthers(); }
+      else if(Math.abs(my) > 9) mode = "scroll";
+      else return;
+    }
+    if(mode !== "x") return;
+    dx = Math.min(10, Math.max(-row.offsetWidth * 0.85, mx + (row.classList.contains("open") ? OPEN : 0)));
+    slide.style.transition = "none";
+    slide.style.transform = `translateX(${dx}px)`;
+  });
+  const endX = () => {
+    if(sx === null) return;
+    if(mode === "x"){
+      justSwiped = true;
+      const w0 = row.offsetWidth;
+      if(dx < -w0 * 0.55){
+        slide.style.transition = "transform .2s ease"; slide.style.transform = `translateX(${-w0}px)`;
+        setTimeout(() => doRemove(b), 150);
+      }
+      else if(dx < -52) settle(OPEN);
+      else settle(0);
+    }
+    sx = sy = null; mode = null; dx = 0;
+  };
+  slide.addEventListener("pointerup", endX);
+  slide.addEventListener("pointercancel", endX);
+  slide.addEventListener("click", e => {
+    if(e.target.closest("button, .nshandle")) return;
+    if(justSwiped){ justSwiped = false; return; }
+    if(row.classList.contains("open")){ settle(0); return; }
+    openSheet(b);
+  });
+  // --- the handle: drag to a new queue slot ---
+  handle.addEventListener("pointerdown", e => {
+    e.preventDefault(); e.stopPropagation();
+    handle.setPointerCapture(e.pointerId);
+    closeOthers();
+    const items = [...rows.querySelectorAll(".rowb.ns")];
+    const myIdx = items.indexOf(row);
+    const rects = items.map(r => r.getBoundingClientRect());
+    const slot = rects[myIdx].height + 12;
+    const startY = e.clientY;
+    let tgt = myIdx;
+    row.classList.add("dragging");
+    const onMove = ev => {
+      row.style.transform = `translateY(${ev.clientY - startY}px)`;
+      tgt = myIdx;
+      for(let i = 0; i < items.length; i++){
+        if(i === myIdx) continue;
+        const mid = rects[i].top + rects[i].height / 2;
+        if(i < myIdx && ev.clientY < mid) tgt = Math.min(tgt, i);
+        if(i > myIdx && ev.clientY > mid) tgt = Math.max(tgt, i);
+      }
+      items.forEach((r, i) => {
+        if(r === row) return;
+        let off = 0;
+        if(tgt < myIdx && i >= tgt && i < myIdx) off = slot;
+        if(tgt > myIdx && i > myIdx && i <= tgt) off = -slot;
+        r.style.transition = "transform .16s ease";
+        r.style.transform = off ? `translateY(${off}px)` : "";
+      });
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      row.classList.remove("dragging");
+      if(tgt !== myIdx){
+        const [m] = S.saved.splice(myIdx, 1);
+        S.saved.splice(tgt, 0, m);
+        rebuildProfile(); refreshTasteTitle(); persist();
+        if(tgt === 0) toast(`${b.title} is up next — noted.`);
+      }
+      repaint();
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  });
+}
 
 /* sharpen: duel two neighbors; if the lower one wins, they swap */
 function sharpen(w){
@@ -1790,6 +1993,7 @@ function drawDeck(area){
             <div class="backacts">
               <button class="chip achip" data-buy>Get a copy</button>
               <button class="chip achip" data-readb>I've read this</button>
+              <button class="chip achip" data-like>More like this</button>
             </div>
             <button class="morelink" data-more>more detail</button>
           </div>
@@ -1815,13 +2019,20 @@ function drawDeck(area){
           x.addEventListener("click", readIt);
         });
         c.querySelector("[data-buy]").addEventListener("click", e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); });
+        c.querySelector("[data-like]").addEventListener("click", e => {
+          e.stopPropagation();
+          S.likeId = b.id; S.mode = "like"; S.genre = null;
+          buildDeck();
+          const v = c.closest(".view"); if(v) paintTab(v);
+        });
         c.querySelector("[data-more]").addEventListener("click", e => { e.stopPropagation(); openSheet(b); });
         let whyAsked = false;
         c.addEventListener("click", () => {
           if(!c.classList.contains("flipped") || whyAsked) return;
           whyAsked = true;
-          c.querySelector("[data-why]").innerHTML = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager });
-          const ns = shelfNeighbors(b);
+          const why = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager });
+          c.querySelector("[data-why]").innerHTML = why;
+          const ns = shelfNeighbors(b).filter(x => !why.includes(esc(x.title)));   // the why may already shelve it
           c.querySelector("[data-nbr]").innerHTML = ns.length
             ? `On your shelf it'd sit near <b>${esc(ns[0].title)}</b>${ns[1] ? ` and <b>${esc(ns[1].title)}</b>` : ""}.` : "";
         });
@@ -1863,9 +2074,9 @@ function wireSwipe(c, b, repaint){
     c.style.transform = `translate(${dir*560}px,${dy*0.3 - 30}px) rotate(${dir*14}deg)`;
     c.style.opacity = "0";
     keepLive(b.id);
-    if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.push(b.id);
+    if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
-      S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your list"); bumpBadge(); }
+      S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your nightstand"); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
@@ -1957,7 +2168,13 @@ function openSheet(b, { scrollBuy = false } = {}){
       ${read ? `<button class="btn ghost" id="rerank">Re-rank it</button>` : `<button class="btn ghost" id="readb">I read it</button>`}
       <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
     </div>
-    ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook" style="display:block;margin:12px auto 0">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
+    <div style="display:flex;justify-content:center;margin-top:12px">
+      <button class="chip achip" id="likeb">More like this</button>
+    </div>
+    <div class="quietacts">
+      ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from nightstand"}</button>` : ""}
+      ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
+    </div>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
@@ -1988,7 +2205,19 @@ function openSheet(b, { scrollBuy = false } = {}){
     close();
     const repaint = () => { const v = document.querySelector(".view.main"); if(v){ paintTab(v); bumpBadge(); } else render(); };
     repaint();
-    toastUndo(wasRead ? "Off your shelf" : "Off the list", () => { restoreShelf(sn); repaint(); });
+    toastUndo(wasRead ? "Off your shelf" : "Off the nightstand", () => { restoreShelf(sn); repaint(); });
+  });
+  d.querySelector("#likeb")?.addEventListener("click", () => {
+    close();
+    S.likeId = b.id; S.mode = "like"; S.genre = null; S.tab = "discover";
+    buildDeck();
+    S.view = "main"; render();
+  });
+  d.querySelector("#muteb")?.addEventListener("click", () => {
+    close();
+    if(isMuted(b)){ unmuteAuthor(b.author); toast(`${b.author} is back in the running.`); }
+    else muteAuthor(b);
+    const v = document.querySelector(".view.main"); if(v) paintTab(v);
   });
   d.querySelector("#saveb").onclick = async e => {
     if(readSet().has(b.id)){
@@ -1996,9 +2225,9 @@ function openSheet(b, { scrollBuy = false } = {}){
         e.target.textContent = "Copied ✓"; } catch(err){ e.target.textContent = "Screenshot it"; }
       return;
     }
-    if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.push(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
+    if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.unshift(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
       S.passes = S.passes.filter(x => x !== b.id);
-      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your list"); bumpBadge(); }
+      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your nightstand"); bumpBadge(); }
   };
 }
 
@@ -2022,6 +2251,10 @@ async function boot(){
   S.deck = (S.deck||[]).filter(id => BY[id] || (typeof id === "string" && id.startsWith("ask:")
     && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id))));
   if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
+  S.mutedAuthors = Array.isArray(S.mutedAuthors) ? S.mutedAuthors.filter(x => typeof x === "string" && x) : [];
+  if(!S.nsOrdered){ S.saved.reverse(); S.nsOrdered = true; }   // older saves stored append-order; the nightstand reads top-first
+  if(S.mode === "like"){ S.mode = "foryou"; S.deck = []; S.deckPos = 0; }   // a seeded deck is a session mood, not a setting
+  S.likeId = null;
   if(S.pending && !BY[S.pending.id]) S.pending = null;
   if(S.view === "place" && !S.pending) S.view = "main";
   if(S.view === "rankintro" && !queueCount()) S.view = "main";

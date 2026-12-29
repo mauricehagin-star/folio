@@ -229,6 +229,21 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .axis .bar i{position:absolute; top:-3.5px; width:12px; height:12px; border-radius:50%; background:var(--brass); transform:translateX(-6px)}
 .groundline{text-align:center; font-family:var(--disp); font-style:italic; font-size:14px; color:var(--ink2); padding:14px 0 4px}
 
+/* ---------- nightstand rows: swipe-left to remove, drag ⠿ to reorder ---------- */
+.rowb.ns{padding:0; align-items:stretch; user-select:none; -webkit-user-select:none}
+.rowb.ns .rowslide{display:flex; gap:13px; align-items:center; padding:11px; width:100%; background:var(--shelf);
+  border-radius:inherit; position:relative; z-index:1; touch-action:pan-y}
+.rowb.ns .rowrm{position:absolute; top:0; right:0; bottom:0; width:96px; display:flex; align-items:center;
+  justify-content:center; background:var(--oxblood); color:var(--on-accent); font-weight:600; font-size:14px;
+  border-radius:0 var(--r) var(--r) 0; z-index:0}
+.rowb.ns .nshandle{flex:none; align-self:stretch; display:flex; align-items:center; padding:0 10px 0 4px;
+  color:var(--ink2); opacity:.75; cursor:grab; touch-action:none; position:relative}
+.rowb.ns .nshandle::after{content:""; position:absolute; inset:-4px -6px}
+.rowb.ns.dragging{z-index:5; position:relative; box-shadow:var(--shadow); opacity:.95}
+.rowb.ns.dragging .rowslide{background:var(--wash)}
+.buychip{padding:7px 12px}
+.nsrows .rowb{overflow:hidden}
+
 /* ---------- the stack rank ---------- */
 .tierhead{font-size:11.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--brass);
   font-weight:600; padding:10px 2px 2px}
@@ -267,6 +282,14 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .sheet .actions{display:flex; gap:10px; margin-top:24px}
 .sheet .actions .btn{flex:1}
 .demonote{margin-top:14px; font-size:12.5px; color:var(--ink2); text-align:center}
+.quietacts{display:flex; justify-content:center; gap:26px; margin-top:12px; flex-wrap:wrap}
+.quietacts .morelink{display:inline-block; margin:0}
+/* phones: the sheet head shouldn't crowd a 375px screen */
+@media (max-width:400px){
+  .sheet .head .covw{width:92px}
+  .sheet .head .t{font-size:20px}
+}
+.sheet .inner{overflow-x:hidden}
 
 /* buy links — compact, new first */
 .prices{display:flex; flex-direction:column; gap:7px}

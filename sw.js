@@ -1,6 +1,6 @@
 /* Gloaming service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "gloaming-shell-v2";
+const SHELL = "gloaming-shell-v3";
 const COVERS = "gloaming-covers-v1";
 const VENDOR = "gloaming-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "icon.svg", "manifest.webmanifest"];
