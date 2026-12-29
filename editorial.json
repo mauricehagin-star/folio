@@ -1,0 +1,17 @@
+[
+  { "title": "The Body", "author": "Bill Bryson", "year": 2019, "isbn13": null, "tags": ["nonfiction", "science", "funny"], "ed": { "label": "On Bill Gates' end-of-2026 holiday list", "when": "2026-12" } },
+  { "title": "Profits, Prophets, Coaches, and Kings", "author": "Jared Diamond", "year": null, "isbn13": null, "tags": ["nonfiction", "big-ideas", "history"], "ed": { "label": "On Bill Gates' end-of-2026 holiday list", "when": "2026-12" } },
+  { "title": "Steve Jobs in Exile", "author": "Geoffrey Cain", "year": null, "isbn13": null, "tags": ["nonfiction", "biography"], "ed": { "label": "On Bill Gates' end-of-2026 holiday list", "when": "2026-12" } },
+  { "title": "Theo of Golden", "author": "Allen Levi", "year": 2025, "isbn13": null, "tags": ["contemporary", "heartwarming"], "ed": { "label": "On Bill Gates' end-of-2026 holiday list", "when": "2026-12" } },
+  { "title": "The Correspondent", "author": "Virginia Evans", "year": 2025, "isbn13": null, "tags": ["contemporary", "literary"], "ed": { "label": "On Bill Gates' end-of-2026 holiday list", "when": "2026-12" } },
+  { "title": "Cool Machine", "author": "Colson Whitehead", "year": 2026, "isbn13": null, "tags": ["literary", "contemporary"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "The Disappearers", "author": "Marlon James", "year": 2026, "isbn13": null, "tags": ["literary"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Kin", "author": "Tayari Jones", "year": 2026, "isbn13": null, "tags": ["literary", "contemporary"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Stations", "author": "Louise Kennedy", "year": 2026, "isbn13": null, "tags": ["literary"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "This Is Where the Serpent Lives", "author": "Daniyal Mueenuddin", "year": 2026, "isbn13": null, "tags": ["literary"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Dangerous, Dirty, Violent, and Young", "author": "Zayd Ayers Dohrn", "year": 2026, "isbn13": null, "tags": ["nonfiction"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Days of Love and Rage", "author": "Anand Gopal", "year": 2026, "isbn13": null, "tags": ["nonfiction", "history"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Death of an Ordinary Man", "author": "Sarah Perry", "year": 2026, "isbn13": null, "tags": ["nonfiction", "memoir"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "Fear and Fury", "author": "Heather Ann Thompson", "year": 2026, "isbn13": null, "tags": ["nonfiction", "history"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } },
+  { "title": "The Traveler", "author": "Andrea Wulf", "year": 2026, "isbn13": null, "tags": ["nonfiction", "biography"], "ed": { "label": "One of the NYT's 10 Best Books of 2026", "when": "2026-12" } }
+]

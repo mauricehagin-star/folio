@@ -26,6 +26,7 @@ function freshState(){
     swipes:0, resortNoted:false,
     mutedAuthors:[],                            // display names; matched on normalized form
     likeId:null,                                // seed of a "More like this" deck (session-only)
+    exposure:{}, dealCount:0, encore:[],        // which books were shown when: repeat cooldowns
     nsOrdered:true,                             // nightstand list stored in display (queue) order
   };
 }
@@ -380,6 +381,51 @@ function score(b, {wild=false, mood=null, recency=false} = {}){
               : sim*1.0 + tagScore*0.85 + prior + lifeScore + rec;
 }
 function deckOpts(){ return { wild: S.mode === "surprise", recency: S.mode === "foryou" }; }
+/* ---------- exposure memory: how soon a book may come back to the counter ---------- */
+function cooledOut(id){
+  const e = (S.exposure || {})[id];
+  if(!e) return false;
+  const deals = (S.dealCount || 0) - e.deal, age = Date.now() - e.t;
+  if(S.passes.includes(id)) return deals < 15 && age < 14 * 864e5;   // passed: a long rest
+  return deals < 3 && age < 24 * 36e5;                                // merely shown: a short one
+}
+function exposurePen(id){
+  const e = (S.exposure || {})[id];
+  return e ? Math.max(0, 0.3 - 0.02 * ((S.dealCount || 0) - e.deal)) : 0;   // fades deal by deal
+}
+function dealJitter(id){ return (hash32(id + ":" + (S.dealCount || 0)) % 100) / 100 * 0.08; }
+function noteShown(id){
+  if(id == null || String(id).startsWith("ask:")) return;
+  S.exposure[id] = { deal: S.dealCount || 0, t: Date.now() };
+}
+function pruneExposure(){
+  const cut = Date.now() - 60 * 864e5;
+  let es = Object.entries(S.exposure || {}).filter(([, e]) => e && e.t >= cut);
+  if(es.length > 500) es = es.sort((a, z) => z[1].t - a[1].t).slice(0, 500);
+  S.exposure = Object.fromEntries(es);
+}
+function poolForMode(){
+  const kf = knownFps();
+  let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
+    .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b));
+  if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
+  return pool;
+}
+/* The stack never visibly ends while the shelves still hold books: when the
+   remainder runs low, the next-best candidates quietly join the same hand. */
+function extendDeck(){
+  if(S.deck.length - S.deckPos > 5) return false;
+  const have = new Set(S.deck.map(String));
+  const cands = poolForMode().filter(b => !have.has(b.id) && !cooledOut(b.id));
+  if(!cands.length) return false;
+  const add = cands.map(b => [score(b, deckOpts()) + dealJitter(b.id) - exposurePen(b.id), b])
+    .sort((a, z) => z[0] - a[0]).slice(0, 10).map(x => x[1].id);
+  const askA = S.mode !== "genre" && S.mode !== "fresh" && add.length > 4
+    ? ASKS.find(a => !S.askSeen.includes(a.id) && !have.has("ask:" + a.id)) : null;
+  S.deck = S.deck.concat(add);
+  if(askA) S.deck.splice(S.deck.length - add.length + 4, 0, "ask:" + askA.id);
+  return true;
+}
 /* "More like this": similarity to ONE book — shared tags and axis proximity carry the
    deck; the reader's own profile is only a tiebreak. */
 function likeScore(b, seed){
@@ -393,12 +439,21 @@ function likeScore(b, seed){
 function buildDeck(){
   rebuildProfile();
   resetWhyState();
-  const kf = knownFps();
+  S.dealCount = (S.dealCount || 0) + 1;
+  pruneExposure();
   const seed = S.mode === "like" ? BY[S.likeId] : null;
   if(S.mode === "like" && !seed){ S.mode = "foryou"; S.likeId = null; }
-  let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
-    .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b));
-  if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
+  const whole = poolForMode();
+  let pool = whole.filter(b => !cooledOut(b.id));
+  S.encore = [];
+  if(pool.length < 24){
+    // a thin niche runs dry honestly: the oldest-shown books come back first, and say so
+    const back = whole.filter(b => cooledOut(b.id) && !S.passes.includes(b.id))
+      .sort((a, z) => (S.exposure[a.id]?.t || 0) - (S.exposure[z.id]?.t || 0));
+    const extra = back.slice(0, Math.max(0, 24 - pool.length));
+    S.encore = extra.map(b => b.id);
+    pool = pool.concat(extra);
+  }
   if(seed){
     // seeded deck: nearest neighbors of the one book, nothing else spliced in
     S.deck = pool.filter(b => b.id !== seed.id)
@@ -408,11 +463,12 @@ function buildDeck(){
     return;
   }
   const wild = S.mode === "surprise";
-  const scored = pool.map(b => [score(b, deckOpts()), b]).sort((a,z) => z[0]-a[0]);
+  const scored = pool.map(b => [score(b, deckOpts()) + dealJitter(b.id) - exposurePen(b.id), b]).sort((a,z) => z[0]-a[0]);
   let deck = scored.slice(0, 24).map(x => x[1].id);
   if(S.mode === "foryou" && FRESH.length){
     // when the fresh pool is warm, a few clearly scoreable new books join the deal
-    const inject = FRESH.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && (b.tags || []).length && !deck.includes(b.id))
+    const kf2 = knownFps();
+    const inject = FRESH.filter(b => !known(b.id) && !kf2.has(fpOf(b)) && !isMuted(b) && !cooledOut(b.id) && (b.tags || []).length && !deck.includes(b.id))
       .map(b => [score(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 3).map(x => x[1].id);
     inject.forEach((id, i) => { const pos = [3, 9, 17][i]; if(pos < deck.length) deck.splice(pos, 0, id); });
   }
@@ -615,22 +671,24 @@ function shelfNeighbors(b){
   return rankAll().map(id => BY[id])
     .filter(x => x && x.id !== b.id && (x.tags || []).some(t => bt.has(t))).slice(0, 2);
 }
-function whyHtml(b, { hunch = false, surprise = false } = {}){
+function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
   rebuildProfile();
+  const enc = (S.encore || []).includes(b.id) ? `<b>Back on the counter</b> — it kept fitting you. ` : "";
+  const book = noBook ? "" : bookPart(b);   // the front already made the pitch: don't repeat it on the back
   if(readSet().has(b.id))
-    return `<b>#${overallRank(b.id)} on your shelf</b> — you've already made the call on this one. ${bookPart(b)}`;
+    return `${enc}<b>#${overallRank(b.id)} on your shelf</b> — you've already made the call on this one.${book ? " " + book : ""}`;
   if(hunch)
-    return `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you. ${bookPart(b)}`;
+    return `${enc}<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you.${book ? " " + book : ""}`;
   if(surprise)
-    return `<b>You asked to be surprised</b>, so this one's from the far shelves. ${bookPart(b)}`;
+    return `${enc}<b>You asked to be surprised</b>, so this one's from the far shelves.${book ? " " + book : ""}`;
   const seed = S.mode === "like" ? BY[S.likeId] : null;
   if(seed && seed.id !== b.id){
     const st = new Set(seed.tags || []);
     const t = (b.tags || []).find(x => st.has(x));
-    return `<b>You wanted more like ${esc(seed.title)}</b> — ${t ? `the same <b>${esc(t)}</b> thread runs through this one` : `this is its closest neighbor on our shelves`}. ${bookPart(b)}`;
+    return `${enc}<b>You wanted more like ${esc(seed.title)}</b> — ${t ? `the same <b>${esc(t)}</b> thread runs through this one` : `this is its closest neighbor on our shelves`}.${book ? " " + book : ""}`;
   }
   const tie = strongestTie(b);
-  return `${bookPart(b)}${tie ? " " + tie : ""}`;
+  return `${enc}${book}${book && tie ? " " : ""}${tie || ""}`;
 }
 /* One short line for the card FRONT — enough of the why to swipe on without flipping.
    Honest or absent: it only speaks when the shelf or the counter's notes really connect. */
@@ -657,7 +715,7 @@ function frontTeaser(b, { hunch = false } = {}){
 }
 function moodPicks(text){
   const kf = knownFps();
-  const cands = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b))
+  const cands = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !cooledOut(b.id))
     .map(b => [score(b), b]).sort((a,z) => z[0]-a[0]).slice(0, 44).map(x => x[1]);
   const words = text.toLowerCase().split(/\W+/).filter(w => w.length > 3);
   const hit = b => words.reduce((a,w) => a + ((b.tags||[]).join(" ").includes(w) || (b.hook||"").toLowerCase().includes(w) || (b.adjs||"").includes(w) ? 1 : 0), 0);
@@ -791,6 +849,16 @@ function normKey(t, a){
   const n = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   return n(t) + "|" + (n(a).split(" ").pop() || "");
 }
+/* New & notable is NEW: a rolling 12-month publication window, enforced per source.
+   A date we cannot parse keeps a book out — honestly — rather than letting a
+   perpetual seller pose as news. Year-only dates count as July 1 of that year. */
+const FRESH_WINDOW = 365 * 864e5;
+function pubTime(b){
+  if(b && b.pubDate){ const t = Date.parse(b.pubDate); if(!isNaN(t)) return t; }
+  if(b && +b.year) return Date.UTC(+b.year, 6, 1);
+  return NaN;
+}
+function inFreshWindow(b){ const t = pubTime(b); return !isNaN(t) && Date.now() - t < FRESH_WINDOW; }
 function titleCaseNYT(s){
   return String(s || "").toLowerCase().replace(/(^|[\s\-—:("'])([a-z])/g, (m, p, c) => p + c.toUpperCase());
 }
@@ -802,7 +870,7 @@ async function fetchOLTrending(){
     title: w.title, author: (w.author_name || [])[0] || "",
     year: w.first_publish_year || "", cover_i: w.cover_i || null,
     isbn13: null, tags: [], src: "ol-trend", _key: w.key || null,
-  })).filter(b => b.title && b.author);
+  })).filter(b => b.title && b.author && inFreshWindow(b));
   // enrich the top of the list with the work's subjects, so trending books carry
   // tags and can be scored (and injected into For-you) instead of sitting tagless
   await Promise.all(out.slice(0, 10).map(async b => {
@@ -834,7 +902,7 @@ function gbToBook(v){
   if(img) img = img.replace(/^http:/, "https:").replace(/&edge=curl/, "");
   if(!isbn13 && !img) return null;   // too thin to shelve
   return { title: vi.title, author: (vi.authors || [])[0] || "",
-    year: +String(vi.publishedDate || "").slice(0, 4) || "", isbn13, cover: img, tags,
+    year: +String(vi.publishedDate || "").slice(0, 4) || "", pubDate: vi.publishedDate || "", isbn13, cover: img, tags,
     rating: vi.averageRating || null, ratings_count: vi.ratingsCount || 0, src: "gb-new" };
 }
 const TAG2GB = { "sci-fi":'subject:"science fiction"', fantasy:"subject:fantasy", mystery:"subject:mystery",
@@ -853,7 +921,7 @@ async function fetchGoogleNew(){
       const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&orderBy=newest&printType=books&langRestrict=en&maxResults=20`);
       if(!r.ok) continue;
       const j = await r.json();
-      (j.items || []).forEach(v => { const b = gbToBook(v); if(b && b.title && b.author) out.push(b); });
+      (j.items || []).forEach(v => { const b = gbToBook(v); if(b && b.title && b.author && inFreshWindow(b)) out.push(b); });
     } catch(e){}
   }
   return out;
@@ -868,28 +936,56 @@ async function fetchNYT(){
   const out = [];
   (j.results?.lists || []).slice(0, 6).forEach(l => (l.books || []).slice(0, 5).forEach(bk => {
     if(!bk.title || !bk.author) return;
+    // the lists carry no publication date, so the honest recency credential is
+    // time on the list itself: a perennial that has charted for years stays out
+    if((+bk.weeks_on_list || 0) > 52) return;
     out.push({ title: titleCaseNYT(bk.title), author: bk.author,
-      year: new Date().getFullYear(), isbn13: bk.primary_isbn13 || null, cover: bk.book_image || null,
+      year: "", isbn13: bk.primary_isbn13 || null, cover: bk.book_image || null,
       tags: /nonfiction|advice/i.test(l.list_name || "") ? ["nonfiction"] : ["contemporary"],
       nyt: l.display_name || "bestseller", nytRank: bk.rank || 0, src: "nyt" });
   }));
   return out;
 }
 function mergeFresh(lists){
-  const seen = new Set();
-  CATALOG.forEach(c => { seen.add(normKey(c.title, c.author)); seen.add(fpOf(c)); if(c.isbn13) seen.add(c.isbn13); });
-  const out = [];
+  /* A live or editorial book that matches a catalog book keeps the catalog copy
+     (richer data, stable id) instead of being dropped — dropping them is what
+     used to empty this shelf, since the catalog carries recent bestsellers too. */
+  const seen = new Set(), out = [], cat = new Map();
+  CATALOG.forEach(c => { cat.set(normKey(c.title, c.author), c); cat.set(fpOf(c), c); if(c.isbn13) cat.set(c.isbn13, c); });
   for(const b of lists.flat()){
     if(!b || !b.title || !b.author) continue;
     const k = normKey(b.title, b.author), f = fpOf(b);
     if(seen.has(k) || seen.has(f) || (b.isbn13 && seen.has(b.isbn13))) continue;
     seen.add(k); seen.add(f); if(b.isbn13) seen.add(b.isbn13);
+    const twin = cat.get(k) || cat.get(f) || (b.isbn13 && cat.get(b.isbn13)) || null;
+    if(twin){
+      if((b.src === "editorial" || inFreshWindow(twin)) && !out.some(x => x.id === twin.id))
+        out.push({ ...twin, fresh: true, src: b.src, nyt: b.nyt, nytRank: b.nytRank, ed: b.ed });
+      continue;
+    }
     const axes = [0.5, 0.5, 0.5, 0.5];
     (b.tags || []).forEach(t => { const m = TAG2AX[t]; if(m) axes[m[0]] = Math.min(1, Math.max(0, axes[m[0]] + m[1])); });
-    out.push({ ...b, id: "lv" + hash32(b.isbn13 || k), live: true, axes });
-    if(out.length >= 60) break;
+    out.push({ ...b, id: "lv" + hash32(b.isbn13 || k), live: true, fresh: true, axes });
+    if(out.length >= 72) break;
   }
   return out;
+}
+/* editorial.json: real, attributed year-end and editor lists, shipped with the
+   app and refreshed at deploy time. An editor's pick of an older book is honest
+   novelty — the source line carries the weight — so it skips the 12-month rule. */
+let EDITORIAL = [], edTried = false;
+async function loadEditorial(){
+  if(edTried) return EDITORIAL;
+  edTried = true;
+  try {
+    const r = await fetch("editorial.json");
+    if(r.ok){
+      const j = await r.json();
+      if(Array.isArray(j)) EDITORIAL = j.filter(e => e && e.title && e.author && e.ed)
+        .map(e => ({ ...e, src: "editorial", tags: e.tags || [] }));
+    }
+  } catch(e){}
+  return EDITORIAL;
 }
 function loadFreshCache(){
   try {
@@ -905,8 +1001,8 @@ function ensureFresh(){
   if(FRESH.length && Date.now() - freshAt < FRESH_TTL) return Promise.resolve(FRESH);
   return freshP ??= (async () => {
     const settle = p => p.then(v => v).catch(() => []);
-    const [ny, gb, ol] = await Promise.all([settle(fetchNYT()), settle(fetchGoogleNew()), settle(fetchOLTrending())]);
-    const merged = mergeFresh([ny, gb, ol]);
+    const [ed, ny, gb, ol] = await Promise.all([settle(loadEditorial()), settle(fetchNYT()), settle(fetchGoogleNew()), settle(fetchOLTrending())]);
+    const merged = mergeFresh([ed, ny, gb, ol]);
     if(merged.length){
       FRESH = merged; freshAt = Date.now();
       FRESH.forEach(b => { BY[b.id] = b; });
@@ -926,7 +1022,8 @@ function keepLive(id){
   if(b && b.live && !S.extra[id]) S.extra[id] = b;
 }
 function srcNote(b){
-  if(!b || !b.live) return "";
+  if(!b || !(b.live || b.fresh || b.src)) return "";
+  if(b.src === "editorial") return b.ed && b.ed.label ? `${b.ed.label}.` : "";
   if(b.src === "nyt") return `On the NYT ${b.nyt} list this week${b.nytRank ? `, at #${b.nytRank}` : ""}.`;
   if(b.src === "ol-trend") return "Trending on Open Library today.";
   if(b.src === "gb-new") return b.year && b.year >= new Date().getFullYear() - 1
@@ -1468,7 +1565,7 @@ const TABS = {
         });
         return;
       }
-      if(!S.deck.length || S.deckPos >= S.deck.length || !S.deck.every(id => BY[id]?.live)) buildDeck();
+      if(!S.deck.length || S.deckPos >= S.deck.length || !S.deck.every(id => BY[id]?.live || BY[id]?.fresh)) buildDeck();
       drawDeck(area);
       return;
     }
@@ -1920,8 +2017,9 @@ function drawDeck(area){
   const paint = () => {
     deckEl.innerHTML = "";
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
+    if(next.length){ noteShown(next[0]); persist(); }
     if(!next.length){
-      deckEl.innerHTML = `<div class="empty">That's the stack for now.<br>Good browsing needs pauses — come back after tea.<br><br><button class="btn ghost" id="re">Deal again</button></div>`;
+      deckEl.innerHTML = `<div class="empty">You've seen everyone at the counter for now.<br>Check back later — or loosen the mode.<br><br><button class="btn ghost" id="re">Deal again</button></div>`;
       deckEl.querySelector("#re").onclick = () => { S.passes = S.passes.slice(-4); buildDeck(); paint(); };
       return;
     }
@@ -1949,7 +2047,7 @@ function drawDeck(area){
             toast("Noted — the shelves just rearranged for you.");
             out(paint);
           });
-          c.querySelector("[data-skip]").onclick = () => { S.askSeen.push(ask.id); S.deckPos++; persist(); out(paint); };
+          c.querySelector("[data-skip]").onclick = () => { S.askSeen.push(ask.id); S.deckPos++; extendDeck(); persist(); out(paint); };
         } else c.style.pointerEvents = "none";
         deckEl.appendChild(c);
         return;
@@ -1976,12 +2074,15 @@ function drawDeck(area){
                 <button class="chip readchip" data-read>I've read this</button>
               </div>
               <div class="rate" data-rate>${rateLineHtml(b)}</div>
-              <div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>
+              ${b.sell ? `<div class="hook optional">${esc(b.hook || "")}</div><div class="sell">${sellHtml(b.sell)}</div>`
+                       : `<div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>`}
               ${tease ? `<div class="tease">${tease}</div>` : ""}
-              <div class="fliphint">tap for the full why</div>
+              <div class="fliphint">tap for ratings &amp; more</div>
             </div>
           </div>
           <div class="cface cback">
+            <div class="backbar"><button class="chip backchip" data-unflip>\u2039 Cover</button></div>
+            <div class="backscroll">
             <div class="bt">${esc(b.title)}</div>
             <div class="ba">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
             <div class="brate" data-brate>${backRateHtml(b)}</div>
@@ -1996,6 +2097,7 @@ function drawDeck(area){
               <button class="chip achip" data-like>More like this</button>
             </div>
             <button class="morelink" data-more>more detail</button>
+            </div>
           </div>
         </div>`;
       if(top){
@@ -2026,15 +2128,25 @@ function drawDeck(area){
           const v = c.closest(".view"); if(v) paintTab(v);
         });
         c.querySelector("[data-more]").addEventListener("click", e => { e.stopPropagation(); openSheet(b); });
+        c.querySelector("[data-unflip]").addEventListener("click", e => { e.stopPropagation(); c.classList.remove("flipped"); });
+        const bs = c.querySelector(".backscroll"), cbk = c.querySelector(".cback");
+        const updFade = () => {
+          cbk.classList.toggle("more-above", bs.scrollTop > 6);
+          cbk.classList.toggle("more-below", bs.scrollTop + bs.clientHeight < bs.scrollHeight - 6);
+        };
+        bs.addEventListener("scroll", updFade, { passive: true });
         let whyAsked = false;
         c.addEventListener("click", () => {
-          if(!c.classList.contains("flipped") || whyAsked) return;
+          if(!c.classList.contains("flipped")){ return; }
+          if(whyAsked){ requestAnimationFrame(updFade); return; }
           whyAsked = true;
-          const why = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager });
+          const why = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager, noBook: !!b.sell });
           c.querySelector("[data-why]").innerHTML = why;
+          if(!why) c.querySelector(".whyk").style.display = "none";
           const ns = shelfNeighbors(b).filter(x => !why.includes(esc(x.title)));   // the why may already shelve it
           c.querySelector("[data-nbr]").innerHTML = ns.length
             ? `On your shelf it'd sit near <b>${esc(ns[0].title)}</b>${ns[1] ? ` and <b>${esc(ns[1].title)}</b>` : ""}.` : "";
+          requestAnimationFrame(updFade);
         });
       } else c.style.pointerEvents = "none";
       deckEl.appendChild(c);
@@ -2081,6 +2193,7 @@ function wireSwipe(c, b, repaint){
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
     S.deckPos++;
+    extendDeck();
     // every 4th swipe: the undealt deck re-sorts to what the swipes just taught us
     if(S.swipes % 4 === 0 && resortDeck()){
       refreshTasteTitle();
@@ -2252,6 +2365,9 @@ async function boot(){
     && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id))));
   if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
   S.mutedAuthors = Array.isArray(S.mutedAuthors) ? S.mutedAuthors.filter(x => typeof x === "string" && x) : [];
+  S.exposure = (S.exposure && typeof S.exposure === "object") ? S.exposure : {};
+  S.dealCount = +S.dealCount || 0;
+  S.encore = Array.isArray(S.encore) ? S.encore : [];
   if(!S.nsOrdered){ S.saved.reverse(); S.nsOrdered = true; }   // older saves stored append-order; the nightstand reads top-first
   if(S.mode === "like"){ S.mode = "foryou"; S.deck = []; S.deckPos = 0; }   // a seeded deck is a session mood, not a setting
   S.likeId = null;

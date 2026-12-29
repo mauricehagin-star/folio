@@ -150,30 +150,49 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .deck{position:relative; height:100%}
 .card{position:absolute; inset:0; margin:auto; max-width:330px; border-radius:20px;
   display:flex; flex-direction:column; touch-action:pan-y; user-select:none}
-.deckwrap .card{perspective:1400px; background:none; border:none; box-shadow:none; overflow:visible}
+.deckwrap .card{perspective:1400px; background:none; border:none; box-shadow:none; overflow:visible; container-type:size}
 .cardinner{position:relative; width:100%; height:100%; transform-style:preserve-3d;
   transition:transform .55s cubic-bezier(.3,.7,.25,1)}
 .card.flipped .cardinner{transform:rotateY(180deg)}
-.card.flipped .cfront{pointer-events:none}
+.card.flipped .cfront{pointer-events:none; visibility:hidden; transition:visibility 0s .22s}
 .card:not(.flipped) .cback{pointer-events:none}
 .cface{position:absolute; inset:0; backface-visibility:hidden; -webkit-backface-visibility:hidden;
   background:var(--shelf); border:1px solid var(--line); border-radius:20px; box-shadow:var(--shadow);
   display:flex; flex-direction:column; overflow:hidden}
-.card .cov{position:relative; flex:1; min-height:0; background:var(--wash)}
+.card .cov{position:relative; flex:1 1 auto; min-height:max(72px, 18cqh); max-height:42%; background:var(--wash)}
 .card .cov img{width:100%; height:100%; object-fit:cover; pointer-events:none}
-.card .cov{min-height:34%}
 .card .meta{padding:13px 16px 14px; display:flex; flex-direction:column; gap:5px}
 .card .meta .rate{font-size:13px; color:var(--ink2); font-variant-numeric:tabular-nums}
 .card .meta .rate:empty{display:none}
 .card .meta .rate b{color:var(--ink); font-weight:600}
-.card .meta .tease{font-size:13px; line-height:1.45; color:var(--ink2); display:-webkit-box;
-  -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.card .meta .tease{font-size:13px; line-height:1.45; color:var(--ink2)}
 .card .meta .tease b{color:var(--ink); font-weight:600}
 .card .meta .trow{display:flex; gap:10px; align-items:flex-start; justify-content:space-between}
 .card .meta .t{font-family:var(--disp); font-size:19px; font-weight:600; line-height:1.15}
 .card .meta .a{font-size:14px; color:var(--ink2); margin-top:2px}
-.card .meta .hook{font-family:var(--disp); font-size:15px; font-style:italic; line-height:1.4; display:-webkit-box;
-  -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.card .meta .hook{font-family:var(--disp); font-size:15px; font-style:italic; line-height:1.4}
+.card .meta .hook:empty{display:none}
+.card .meta .sell{font-size:13.5px; line-height:1.52; color:var(--ink)}
+.card .meta .sell b{font-weight:650}
+/* short cards shed gracefully, never mid-sentence: chips first, then the hook
+   (the sell is the pitch and always survives whole) */
+@container (max-height:600px){ .card .meta .hook.optional{display:none} }
+@container (max-height:500px){
+  .card .meta{gap:4px; padding:10px 14px 11px}
+  .card .meta .t{font-size:16px}
+  .card .meta .hook{font-size:13.5px}
+  .card .meta .sell{font-size:12.5px; line-height:1.45}
+  .card .meta .tease{font-size:12px; line-height:1.4}
+}
+@container (max-height:440px){
+  .card .cov{min-height:52px}
+  .card .meta .fliphint{display:none}
+  .card .meta{gap:3px; padding:9px 13px 10px}
+  .card .meta .sell{font-size:12px; line-height:1.42}
+}
+@container (max-height:375px){
+  .card .meta .tease{display:none}
+}
 .readchip{flex:none; font-size:12px; font-weight:600; padding:7px 11px; color:var(--ink2);
   border:1px solid var(--line); background:var(--paper); border-radius:999px}
 .card .badge{position:absolute; top:14px; padding:7px 14px; border-radius:10px; font-family:var(--body);
@@ -195,7 +214,20 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   text-align:center; padding:30px; color:var(--ink2); font-family:var(--disp); font-style:italic; font-size:17px}
 
 /* the card's back: the real detail surface */
-.cback{transform:rotateY(180deg); padding:22px 20px 16px; text-align:left; overflow-y:auto}
+.cback{transform:rotateY(180deg); padding:0; text-align:left; overflow:hidden; display:flex; flex-direction:column}
+.backbar{flex:none; display:flex; align-items:center; padding:10px 12px 4px; position:relative; z-index:3}
+.backchip{font-size:12px; font-weight:600; padding:8px 13px; color:var(--ink2); border:1px solid var(--line);
+  background:var(--paper); border-radius:999px; position:relative}
+.backchip::after{content:""; position:absolute; inset:-8px}
+.backscroll{flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
+  padding:4px 20px calc(20px + env(safe-area-inset-bottom))}
+.backscroll::-webkit-scrollbar{display:none}
+.cback::before,.cback::after{content:""; position:absolute; left:1px; right:1px; height:26px;
+  pointer-events:none; opacity:0; transition:opacity .25s; z-index:2}
+.cback::before{top:46px; background:linear-gradient(var(--shelf), transparent)}
+.cback::after{bottom:0; background:linear-gradient(transparent, var(--shelf)); border-radius:0 0 20px 20px}
+.cback.more-above::before{opacity:1}
+.cback.more-below::after{opacity:1}
 .cback .bt{font-family:var(--disp); font-size:20px; font-weight:600; line-height:1.15}
 .cback .ba{font-size:13.5px; color:var(--ink2); margin-top:3px}
 .cback .brate{font-size:13.5px; margin-top:10px; color:var(--ink2)}
@@ -385,7 +417,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   .tastebar{padding-bottom:8px}
   .card .meta{gap:4px; padding:11px 14px 12px}
   .card .meta .t{font-size:17px}
-  .card .meta .hook{-webkit-line-clamp:1}
   .splash .spines{height:56px; margin-bottom:12px}
 }
 

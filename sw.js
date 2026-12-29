@@ -1,9 +1,9 @@
 /* Gloaming service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "gloaming-shell-v4";
+const SHELL = "gloaming-shell-v5";
 const COVERS = "gloaming-covers-v1";
 const VENDOR = "gloaming-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
-const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "icon.svg", "manifest.webmanifest"];
+const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "editorial.json", "icon.svg", "manifest.webmanifest"];
 const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com",
   "books.google.com", "storage.googleapis.com"];   // thumbnails from the live sources too
 const LIVE_HOSTS = ["openlibrary.org", "www.googleapis.com", "api.nytimes.com"];   // APIs: never cached
