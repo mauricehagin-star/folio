@@ -275,7 +275,7 @@ function muteAuthor(b){
   S.hunches = S.hunches.filter(id => !isMuted(BY[id]));
   if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
   persist();
-  toast(`No more ${b.author} in your deck — change it in You.`);
+  toast(`No more ${b.author} in your deck — change it in Library.`);
 }
 function unmuteAuthor(name){
   S.mutedAuthors = (S.mutedAuthors || []).filter(a => a !== name);
@@ -587,7 +587,7 @@ function tieCandidates(b){
     if(!q || q.id === b.id) continue;
     const qt = (q.tags || []).find(t => bt.has(t) && (S.tagW[t] || 0) > .8);
     if(qt){ out.push({ kind:"queue",
-      html:`And it sits right beside <b>${esc(q.title)}</b> — top of your nightstand — in the same <b>${esc(qt)}</b> vein.` }); break; }
+      html:`And it sits right beside <b>${esc(q.title)}</b> — top of your saved list — in the same <b>${esc(qt)}</b> vein.` }); break; }
   }
   const shared = [...bt].filter(t => (S.tagW[t]||0) > .5).slice(0, 2);
   if(shared.length){
@@ -1379,8 +1379,8 @@ const VIEWS = {
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
       <nav class="tabbar" role="tablist">
         <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 18.5V7.5a2.5 2.5 0 0 1 2.5-2.5h2.6l2 2h5.9a2.5 2.5 0 0 1 2.5 2.5v9"/><path d="M4.5 18.5h15.5"/><path d="M12 9.6v5.2M9.4 12.2h5.2"/></svg>Discover</button>
-        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 19.5V9.8a1.3 1.3 0 0 1 1.3-1.3h11.4A1.3 1.3 0 0 1 19 9.8v9.7"/><path d="M4 19.5h16"/><path d="M8.2 8.5V6.6a1 1 0 0 1 1-1h5.6a1 1 0 0 1 1 1v1.9"/><path d="M12 12.1v3.2"/></svg>Nightstand</button>
-        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><circle cx="12" cy="8.2" r="3.4"/><path d="M5.5 19.5c1.2-3.4 3.6-5.1 6.5-5.1s5.3 1.7 6.5 5.1"/></svg>You</button>
+        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 19.5V9.8a1.3 1.3 0 0 1 1.3-1.3h11.4A1.3 1.3 0 0 1 19 9.8v9.7"/><path d="M4 19.5h16"/><path d="M8.2 8.5V6.6a1 1 0 0 1 1-1h5.6a1 1 0 0 1 1 1v1.9"/><path d="M12 12.1v3.2"/></svg>Saved</button>
+        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 19.5V5.6a1.1 1.1 0 0 1 1.1-1.1h2.6a1.1 1.1 0 0 1 1.1 1.1v13.9"/><path d="M9.3 19.5V7.4a1.1 1.1 0 0 1 1.1-1.1H13a1.1 1.1 0 0 1 1.1 1.1v12.1"/><path d="m14.9 7.9 2.5-.6a1.1 1.1 0 0 1 1.3.8l2.4 10.3-4 1.1Z"/><path d="M3.5 19.5h17"/></svg>Library</button>
       </nav>`;
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
     el.querySelector("#themeb").onclick = () => {
@@ -1482,8 +1482,8 @@ const TABS = {
   saved(w){
     const ids = S.saved;
     w.innerHTML = `<div class="pad" style="padding-bottom:8px">
-        <span class="kicker">Nightstand</span>
-        <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} on the nightstand` : "Nothing on your nightstand yet"}</h1>
+        <span class="kicker">Saved for later</span>
+        <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} saved` : "Nothing saved yet"}</h1>
         ${ids.length ? `<p class="muted" style="font-size:14.5px">Top one's next. Drag ≡ to reorder — the order tunes your recommendations. Swipe a row left to remove it.</p>` : ""}
       </div>
       <div class="scroll"><div class="rows nsrows" id="rows"></div></div>`;
@@ -1499,7 +1499,7 @@ const TABS = {
     const doRemove = b => {
       const sn = removeBook(b.id);
       repaint();
-      toastUndo("Off the nightstand", () => { restoreShelf(sn);
+      toastUndo("Off your saved list", () => { restoreShelf(sn);
         const v2 = document.querySelector(".view.main"); if(v2){ paintTab(v2); bumpBadge(); } });
     };
     ids.forEach(id => {
@@ -1537,7 +1537,7 @@ const TABS = {
     });
     const ground = document.createElement("p");
     ground.className = "groundline";
-    ground.textContent = "A nightstand is a promise to yourself. No due dates here.";
+    ground.textContent = "Every saved book is a promise to yourself. No due dates here.";
     rows.appendChild(ground);
   },
 
@@ -2076,7 +2076,7 @@ function wireSwipe(c, b, repaint){
     keepLive(b.id);
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
-      S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your nightstand"); bumpBadge(); }
+      S.passes = S.passes.filter(x => x !== b.id); toast("Saved — it's on your list"); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
@@ -2172,7 +2172,7 @@ function openSheet(b, { scrollBuy = false } = {}){
       <button class="chip achip" id="likeb">More like this</button>
     </div>
     <div class="quietacts">
-      ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from nightstand"}</button>` : ""}
+      ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
       ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
     </div>
   </div>`;
@@ -2205,7 +2205,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     close();
     const repaint = () => { const v = document.querySelector(".view.main"); if(v){ paintTab(v); bumpBadge(); } else render(); };
     repaint();
-    toastUndo(wasRead ? "Off your shelf" : "Off the nightstand", () => { restoreShelf(sn); repaint(); });
+    toastUndo(wasRead ? "Off your shelf" : "Off your saved list", () => { restoreShelf(sn); repaint(); });
   });
   d.querySelector("#likeb")?.addEventListener("click", () => {
     close();
@@ -2227,7 +2227,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     }
     if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.unshift(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
       S.passes = S.passes.filter(x => x !== b.id);
-      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your nightstand"); bumpBadge(); }
+      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your list"); bumpBadge(); }
   };
 }
 
