@@ -35,6 +35,11 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 ## Roadmap
 
+### Where marginalia is headed
+
+Marginalia is the long game: everyone records their thirty seconds for a selfish reason — your own recommendations get sharper — and nobody has to publish anything. In a future backend, those private notes aggregate across readers as themes with counts ("From 214 readers' private notes: the word that keeps coming up is *devastating*"), surfacing only past a k-threshold of independent notes (25+), and never quoting any individual reader to anyone else. If enough readers record, public reviews stop being necessary at all. This build is single-player by design and shows no aggregate numbers — inventing them would be staged data, and this app never does that; today your words come back only to you, verbatim, in your own whys.
+
+
 - Deeper ratings for the newest books (the backlist carries full Goodreads-quality star distributions; 2018+ books lean on Open Library's smaller crowd, honestly labeled). Hardcover's API is the likely upgrade once its commercial-use data policy settles.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
 - Smarter shelf-photo parsing (spine-orientation detection for sideways titles) and, where it earns its place, opt-in life-context integrations.

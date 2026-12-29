@@ -28,6 +28,8 @@ function freshState(){
     likeId:null,                                // seed of a "More like this" deck (session-only)
     exposure:{}, dealCount:0, encore:[],        // which books were shown when: repeat cooldowns
     nsOrdered:true,                             // nightstand list stored in display (queue) order
+    notes:{},                                   // id -> {text, d}: your marginalia, in your own words
+    noteAsked:{},                               // id -> true once the note card was offered (never twice)
   };
 }
 let S = freshState();
@@ -65,6 +67,18 @@ const NOTE_BRIDGE = [
   [/cook|food|garden/i, ["heartwarming","charming","contemporary"]],
   [/hik|camp|outdoor|mountain|nature/i, ["nature","adventure","science"]],
   [/kid|parent|family/i, ["family","motherhood","family-saga"]],
+];
+/* ---------- marginalia: what your own words about a book teach the profile ----------
+   Each rule reads a note and moves weight onto THAT book's specific tags (never invented
+   ones), plus a small axis nudge. Modest on purpose: your ranking stays the louder signal. */
+const MARGIN_RULES = [
+  [/couldn.?t put it down|one sitting|flew through|tore through|devoured|page.?turner/i, { tags:.4, ax:[3,-.05] }],
+  [/the sentences|the prose|beautifully written|gorgeous|the writing itself/i, { tags:.25, plus:["literary"], plusW:.5, ax:[2,.06] }],
+  [/learned so much|fascinat|mind.?blow|taught me|eye.?open/i, { tags:.4 }],
+  [/made me cry|devastat|wrecked|moved me|heartbreak|haunt/i, { tags:.3, ax:[0,.05] }],
+  [/funny|laughed|hilarious|witty/i, { tags:.2, plus:["funny"], plusW:.4 }],
+  [/slow burn|slow but worth|worth the patience/i, { ax:[3,.06] }],
+  [/dragged|too long|a slog|lost me/i, { fineOnly:true, tags:-.15, ax:[3,-.04] }],
 ];
 
 /* ---------- persistence ---------- */
@@ -328,6 +342,21 @@ function beginPlace(id, tier, retView){
   S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView };
   setView("place");
 }
+/* ---------- the note moment: thirty seconds in your own words, always skippable ----------
+   Offered once per book, only after Loved/Fine placements, and after a long ranking
+   session (3+ books in one queue run) not at all — the ask has to stay light. */
+let NOTE_CTX = null;      // {id, ret} while the note card is up (session-only)
+let queueRun = 0;         // placements finished in the current queue run
+function noteWanted(id){
+  return !!BY[id] && (S.tiers.loved.includes(id) || S.tiers.fine.includes(id))
+    && !(S.notes || {})[id] && !(S.noteAsked || {})[id];
+}
+function openNoteCard(id, ret, msg){
+  S.noteAsked[id] = true;
+  NOTE_CTX = { id, ret };
+  setView("note");
+  if(msg) toast(msg);
+}
 function afterPlace(id, retView){
   S.pending = null;
   delete S.seeded[id];
@@ -336,13 +365,74 @@ function afterPlace(id, retView){
   const msg = `${BY[id]?.title || "It"} lands at #${r} of ${n} on your shelf`;
   // render first, then toast — a render wipes the stage, toasts included
   if(retView === "queue"){
-    if(queueCount()){ runQueue(); toast(msg); }
-    else { S.view = "main"; render(); toast(`${msg} — your shelf is in order.`); }
+    queueRun++;
+    if(queueCount()){ runQueue(); toast(msg); return; }
+    const ranThrough = queueRun; queueRun = 0;
+    const done = `${msg} — your shelf is in order.`;
+    if(ranThrough < 3 && noteWanted(id)){ openNoteCard(id, "main", done); return; }
+    S.view = "main"; render(); toast(done);
     return;
   }
+  if(noteWanted(id)){ openNoteCard(id, retView === "build" ? "build" : "main", msg); return; }
   if(retView === "build") setView("build");
   else { S.view = "main"; render(); }
   toast(msg);
+}
+function saveNote(id, text){
+  text = String(text || "").trim().slice(0, 600);
+  if(!text) return false;
+  S.notes[id] = { text, d: Date.now() };
+  S.noteAsked[id] = true;
+  rebuildProfile(); refreshTasteTitle(); persist();
+  return true;
+}
+function deleteNote(id){ delete S.notes[id]; rebuildProfile(); persist(); }
+/* Voice first, honestly: the browser's own speech service, live transcript into the
+   field, text as the always-there fallback. No audio is kept — only your words. */
+function speechCtor(){ return window.SpeechRecognition || window.webkitSpeechRecognition || null; }
+function wireMic(root, field){
+  const btn = root.querySelector("[data-mic]");
+  if(!btn) return () => {};
+  const SRC = speechCtor();
+  if(!SRC){ btn.closest(".micarea")?.remove(); return () => {}; }
+  let rec = null, on = false, base = "";
+  const live = root.querySelector("[data-miclive]");
+  const stop = () => {
+    on = false; btn.classList.remove("rec"); if(live) live.hidden = true;
+    const r = rec; rec = null;
+    try { r && r.stop(); } catch(e){}
+  };
+  btn.onclick = () => {
+    if(on){ stop(); return; }
+    try { rec = new SRC(); } catch(e){ return; }
+    rec.lang = navigator.language || "en-US";
+    rec.interimResults = true;
+    rec.continuous = true;
+    base = field.value ? field.value.replace(/\s+$/, "") + " " : "";
+    rec.onresult = ev => {
+      let fin = "", inter = "";
+      for(let i = 0; i < ev.results.length; i++){
+        const r = ev.results[i];
+        if(r.isFinal) fin += r[0].transcript; else inter += r[0].transcript;
+      }
+      field.value = (base + fin + inter).replace(/\s+/g, " ").trimStart();
+      field.dispatchEvent(new Event("input"));
+    };
+    rec.onerror = stop;
+    rec.onend = stop;
+    try { rec.start(); on = true; btn.classList.add("rec"); if(live) live.hidden = false; }
+    catch(e){ stop(); }
+  };
+  return stop;
+}
+const MIC_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>`;
+function noteFieldHtml(val){
+  const sr = !!speechCtor();
+  return `<div class="notewrap">
+    ${sr ? `<div class="micarea"><button type="button" class="micbtn" data-mic aria-label="Record a voice note">${MIC_SVG}</button><span class="miclive" data-miclive hidden>listening\u2026</span></div>` : ""}
+    <textarea data-notetext rows="3" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
+    ${sr ? `<p class="micnote">Transcription runs through your browser\u2019s speech service.</p>` : ""}
+  </div>`;
 }
 
 /* ---------- taste engine ---------- */
@@ -370,6 +460,23 @@ function rebuildProfile(){
   if(S.lifeNote) NOTE_BRIDGE.forEach(([re, tags]) => { if(re.test(S.lifeNote)) tags.forEach(t => lw[t] = (lw[t]||0) + .7); });
   Object.entries(lw).forEach(([t,v]) => tw[t] = (tw[t]||0) + v);
   S.lifeAns.forEach(a => { if(a.ax) S.ax[a.ax[0]] = Math.min(1, Math.max(0, S.ax[a.ax[0]] + a.ax[1])); });
+  // marginalia: your own words about books you've read, read back into the profile
+  const noteAx = [0, 0, 0, 0];
+  Object.entries(S.notes || {}).forEach(([id, note]) => {
+    const nb = BY[id];
+    if(!nb || !note || !note.text) return;
+    const fineShelf = S.tiers.fine.includes(id);
+    let hits = 0;
+    for(const [re, r] of MARGIN_RULES){
+      if(hits >= 3 || !re.test(note.text)) continue;
+      if(r.fineOnly && !fineShelf) continue;
+      hits++;
+      if(r.tags) (nb.tags || []).filter(t => !GENERIC_TAGS.has(t)).forEach(t => tw[t] = (tw[t]||0) + r.tags);
+      if(r.plus) r.plus.forEach(t => tw[t] = (tw[t]||0) + (r.plusW || .4));
+      if(r.ax) noteAx[r.ax[0]] += r.ax[1];
+    }
+  });
+  noteAx.forEach((v, i) => { if(v) S.ax[i] = Math.min(1, Math.max(0, S.ax[i] + Math.max(-.12, Math.min(.12, v)))); });
   S.lifeW = lw; S.tagW = tw;
 }
 function score(b, {wild=false, mood=null, recency=false} = {}){
@@ -563,8 +670,49 @@ function nudgeTitle(){ S.sinceTitle++; if(S.sinceTitle >= 5){ S.sinceTitle = 0; 
 /* ---------- why you: the book first, then the tie ----------
    Variety guards: a compLog pair is cited at most once per deal, tie kinds rotate,
    and the same book-frame never runs on consecutive cards. */
-const whyState = { pairsUsed: new Set(), lastFrame: -1, lastTie: "" };
-function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; whyState.lastTie = ""; }
+const whyState = { pairsUsed: new Set(), lastFrame: -1, lastTie: "", noteCard: undefined };
+function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; whyState.lastTie = ""; whyState.noteCard = undefined; }
+/* ---------- quoting you back: the top evidence tier ----------
+   Your own words about a book you read, verbatim, on a candidate that shares the same
+   specific thread. At most ONE card per deal carries a self-quote (front and back of
+   that same card), decided once per deal so repaints don't shuffle it; rotates among
+   your noted books deal by deal. Never paraphrased, never invented. */
+function noteSnippet(text){
+  const clauses = String(text || "").split(/[.!?;,\u2014\u2013\n]+/).map(s => s.trim()).filter(s => s.length >= 8 && s.length <= 60);
+  const vivid = /gorgeous|beautiful|funny|hilarious|devastat|wreck|fascinat|gripping|wild|tender|smart|brilliant|couldn.?t put|haunt|cried|loved/i;
+  const pick = clauses.find(s => vivid.test(s)) || clauses[0];
+  if(pick) return pick;
+  const raw = String(text || "").trim();
+  if(!raw) return "";
+  if(raw.length <= 60) return raw;
+  const cut = raw.slice(0, 60);
+  return cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : 60).trimEnd() + "\u2026";
+}
+function noteQuoteFor(b){
+  const bt = new Set(specific(b.tags));
+  const noted = Object.entries(S.notes || {})
+    .map(([id, n]) => ({ nb: BY[id], n }))
+    .filter(x => x.nb && x.nb.id !== b.id && x.n && x.n.text &&
+      specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5));
+  if(!noted.length) return null;
+  const pick = noted[(S.dealCount || 0) % noted.length];
+  const snip = noteSnippet(pick.n.text);
+  if(!snip) return null;
+  return {
+    html:`<b>In your own words</b> — you said ${esc(shortT(pick.nb.title))} was \u201C${esc(snip)}\u201D, and <i>${esc(shortT(b.title))}</i> earns the same words.`,
+    tease:`You called <b>${esc(shortT(pick.nb.title))}</b> \u201C${esc(snip)}\u201D \u2014 same vein.`,
+  };
+}
+function noteQuoteCard(){
+  if(whyState.noteCard !== undefined) return whyState.noteCard;
+  whyState.noteCard = null;
+  for(const id of S.deck || []){
+    if(String(id).startsWith("ask:")) continue;
+    const c = BY[id];
+    if(c && !readSet().has(id) && noteQuoteFor(c)){ whyState.noteCard = id; break; }
+  }
+  return whyState.noteCard;
+}
 /* The hand-sell: two written sentences per catalog book — what it is, then why people
    press it into hands. Bolding comes from **markers** in the data, applied after
    escaping. Books without one (live/imported) fall back to the honest frames below. */
@@ -643,6 +791,10 @@ function duelBridge(W, L, C){
 function tieCandidates(b){
   const bt = new Set(b.tags || []);
   const out = [];
+  if(noteQuoteCard() === b.id){
+    const nq = noteQuoteFor(b);
+    if(nq) out.push({ kind:"note", html:nq.html });
+  }
   for(const [w, l] of S.compLog.slice(-10).reverse()){
     const W = BY[w], L = BY[l], key = w + "|" + l;
     if(!W || !L || w === b.id || l === b.id || whyState.pairsUsed.has(key)) continue;
@@ -717,6 +869,10 @@ function frontTeaser(b, { hunch = false } = {}){
     const t = specific(b.tags).find(x => st.has(x)) || null;
     return t ? `Shares the <b>${esc(t)}</b> thread with <b>${esc(shortT(seed.title))}</b>.`
              : `A close neighbor of <b>${esc(shortT(seed.title))}</b> on our shelves.`;
+  }
+  if(noteQuoteCard() === b.id){
+    const nq = noteQuoteFor(b);
+    if(nq) return nq.tease;
   }
   const bt = new Set(b.tags || []);
   const shared = specific([...bt]).filter(t => (S.tagW[t] || 0) > .5).slice(0, 2);
@@ -1486,6 +1642,37 @@ const VIEWS = {
     });
   },
 
+  /* the note moment: an interstitial after a placement, never required */
+  note(el){
+    const ctx = NOTE_CTX;
+    const b = ctx && BY[ctx.id];
+    if(!b){ NOTE_CTX = null; S.view = "main"; render(); return; }
+    const fineShelf = S.tiers.fine.includes(b.id);
+    el.classList.add("duel");
+    el.innerHTML = `
+      <span class="kicker">${esc(shortT(b.title))} is on the shelf</span>
+      <h1 class="h-display" style="font-size:24px;max-width:22ch">Thirty seconds, like you\u2019d tell a friend</h1>
+      <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">${fineShelf ? "What worked \u2014 and what didn\u2019t? Your words sharpen what we hand you next." : "What made it great? Your words sharpen what we hand you next."}</p>
+      ${noteFieldHtml("")}
+      <button class="btn" id="keepnote" disabled>Keep it</button>
+      <button class="btn quiet" id="skipnote">Skip</button>`;
+    const field = el.querySelector("[data-notetext]");
+    const keep = el.querySelector("#keepnote");
+    field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
+    const stopMic = wireMic(el, field);
+    const leave = () => {
+      stopMic(); NOTE_CTX = null; persist();
+      if(ctx.ret === "build") setView("build");
+      else { S.view = "main"; render(); }
+    };
+    keep.onclick = () => {
+      if(!saveNote(b.id, field.value)) return;
+      leave();
+      toast("Kept \u2014 we\u2019ll quote you on it.");
+    };
+    el.querySelector("#skipnote").onclick = leave;
+  },
+
   main(el){
     el.innerHTML = `
       <div class="topbar">
@@ -1667,6 +1854,7 @@ const TABS = {
     const all = rankAll();
     const four = all.slice(0,4);
     const qn = queueCount();
+    const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
     w.innerHTML = `
       <div class="scroll">
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
@@ -1696,6 +1884,13 @@ const TABS = {
               + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Every swipe nudges this. Duels move it most.</p>`
             : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
         </div>
+        ${notedList.length ? `
+        <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Your marginalia</span></div>
+        <div class="statcard" id="margcard" style="margin-top:0">
+          <p class="muted" style="font-size:13px;margin-bottom:9px">Your own words about books you\u2019ve read \u2014 they feed straight into what we hand you. Tap one to edit.</p>
+          ${notedList.map(([id, n]) => `<button class="margrow" data-note="${esc(id)}">
+            <b>${esc(shortT(BY[id].title))}</b><span>${esc(n.text.length > 110 ? n.text.slice(0, 109).trimEnd() + "\u2026" : n.text)}</span></button>`).join("")}
+        </div>` : ""}
         ${(S.mutedAuthors || []).length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Muted authors</span></div>
         <div class="statcard" id="mutedcard" style="margin-top:0">
@@ -1748,6 +1943,7 @@ const TABS = {
         });
       }
     }
+    w.querySelectorAll("[data-note]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.note]));
     w.querySelectorAll("[data-unmute]").forEach(x => x.onclick = () => {
       const name = S.mutedAuthors[+x.dataset.unmute];
       unmuteAuthor(name);
@@ -2240,6 +2436,42 @@ function sheetDistHtml(b){
     <div class="dist">${[5,4,3,2,1].map(i => { const v = dd[i-1];
       return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>`;
 }
+/* A small sheet to add, edit or delete the note on one book. */
+function noteSheet(b){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const cur = (S.notes || {})[b.id];
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet notesheet";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
+    <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(shortT(b.title))}</h3>
+    <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Like you\u2019d tell a friend. We quote you back \u2014 verbatim, never reworded.</p>
+    ${noteFieldHtml(cur ? cur.text : "")}
+    <div class="actions" style="margin-top:14px">
+      ${cur ? `<button class="btn ghost" data-delnote>Delete it</button>` : ""}
+      <button class="btn" data-keepnote ${cur ? "" : "disabled"}>Keep it</button>
+    </div>
+  </div>`;
+  const field = d.querySelector("[data-notetext]");
+  const keep = d.querySelector("[data-keepnote]");
+  field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
+  const stopMic = wireMic(d, field);
+  const repaintYou = () => { const v = document.querySelector(".view.main"); if(v && S.tab === "you") paintTab(v); };
+  const close = () => { stopMic(); veil.remove(); d.remove(); };
+  veil.onclick = close;
+  d.querySelector(".sheetx").onclick = close;
+  d.querySelector(".grab").onclick = close;
+  keep.onclick = () => {
+    if(!saveNote(b.id, field.value)) return;
+    close(); repaintYou();
+    toast("Kept \u2014 we\u2019ll quote you on it.");
+  };
+  d.querySelector("[data-delnote]")?.addEventListener("click", () => {
+    deleteNote(b.id); close(); repaintYou();
+    toast("Note gone \u2014 your ranking still counts.");
+  });
+  app.append(veil, d);
+}
+
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const read = readSet().has(b.id);
@@ -2282,6 +2514,7 @@ function openSheet(b, { scrollBuy = false } = {}){
       <button class="chip achip" id="likeb">More like this</button>
     </div>
     <div class="quietacts">
+      ${read ? `<button class="morelink" id="noteb">${(S.notes || {})[b.id] ? "Edit your note" : "Add a note"}</button>` : ""}
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
       ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
     </div>
@@ -2307,6 +2540,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     tierSheet(b, tier => { seedToTier(b.id, tier);
       toast(`On the shelf — rank it from your Reader file whenever.`);
       if(S.view === "build") setView("build"); else render(); }); });
+  d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b); });
   d.querySelector("#rerank")?.addEventListener("click", () => { close();
     tierSheet(b, tier => beginPlace(b.id, tier, "main")); });
   d.querySelector("#rmbook")?.addEventListener("click", () => {
