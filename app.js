@@ -588,8 +588,8 @@ function bookPart(b){
     return T[i];
   }
   if(b.hook) return esc(b.hook);
-  if(b.src === "nyt" && b.nyt)
-    return `Sitting on the <b>NYT ${esc(b.nyt)}</b> list right now${b.nytRank ? `, at <b>#${b.nytRank}</b>` : ""} — the shop can barely keep it on the shelf.`;
+  if(b.src === "apple")
+    return `Sitting on <b>Apple Books\u2019 top charts</b> right now${b.apRank ? `, at <b>#${b.apRank}</b>` : ""} — the shop can barely keep it on the shelf.`;
   const tags = (b.tags || []).slice(0, 2);
   let s = tags.length ? `A <b>${esc(tags.join(" / "))}</b> standout` : `A readers' favorite`;
   if(b.year) s += ` from ${esc(String(b.year))}`;
@@ -857,7 +857,7 @@ function migrateDupes(){
 }
 
 /* ---------- the fresh pool: what's new, from live sources ----------
-   Open Library trending + Google Books new releases, plus the NYT lists when the
+   Open Library trending + Google Books new releases + Apple Books top charts, with
    reader pastes their own free API key. Fetched client-side, merged, deduped
    against the catalog, cached 12h. One source down never empties the shelf. */
 const FRESH_TTL = 12 * 3600 * 1000;
@@ -876,9 +876,6 @@ function pubTime(b){
   return NaN;
 }
 function inFreshWindow(b){ const t = pubTime(b); return !isNaN(t) && Date.now() - t < FRESH_WINDOW; }
-function titleCaseNYT(s){
-  return String(s || "").toLowerCase().replace(/(^|[\s\-—:("'])([a-z])/g, (m, p, c) => p + c.toUpperCase());
-}
 async function fetchOLTrending(){
   const r = await fetch("https://openlibrary.org/trending/daily.json?limit=40");
   if(!r.ok) throw new Error("ol " + r.status);
@@ -943,24 +940,32 @@ async function fetchGoogleNew(){
   }
   return out;
 }
-function nytKey(){ try { return localStorage.getItem("nyt-key") || ""; } catch(e){ return ""; } }
-async function fetchNYT(){
-  const k = nytKey();
-  if(!k) return [];
-  const r = await fetch(`https://api.nytimes.com/svc/books/v3/lists/overview.json?api-key=${encodeURIComponent(k)}`);
-  if(!r.ok) throw new Error("nyt " + r.status);
+/* Apple Books top charts: free, keyless JSON feeds with real release dates.
+   (The NYT Books API closed to the public in Dec 2026; its keys die Jan 2027.) */
+const APPLE2TAG = { "Fiction & Literature":"contemporary", "Literary Fiction":"literary",
+  "Mysteries & Thrillers":"thriller", "Mystery":"mystery", "Sci-Fi & Fantasy":"fantasy",
+  "Science Fiction":"sci-fi", "Romance":"romance", "Biographies & Memoirs":"memoir",
+  "History":"history", "Nonfiction":"nonfiction", "Self-Development":"self-help",
+  "Business & Personal Finance":"business", "Health, Mind & Body":"self-help",
+  "Science & Nature":"science", "Historical Fiction":"historical", "Horror":"horror",
+  "Politics & Current Events":"politics", "True Crime":"true-crime" };
+async function fetchAppleCharts(){
+  const r = await fetch("https://rss.applemarketingtools.com/api/v2/us/books/top-paid/50/books.json");
+  if(!r.ok) throw new Error("apple " + r.status);
   const j = await r.json();
   const out = [];
-  (j.results?.lists || []).slice(0, 6).forEach(l => (l.books || []).slice(0, 5).forEach(bk => {
-    if(!bk.title || !bk.author) return;
-    // the lists carry no publication date, so the honest recency credential is
-    // time on the list itself: a perennial that has charted for years stays out
-    if((+bk.weeks_on_list || 0) > 52) return;
-    out.push({ title: titleCaseNYT(bk.title), author: bk.author,
-      year: "", isbn13: bk.primary_isbn13 || null, cover: bk.book_image || null,
-      tags: /nonfiction|advice/i.test(l.list_name || "") ? ["nonfiction"] : ["contemporary"],
-      nyt: l.display_name || "bestseller", nytRank: bk.rank || 0, src: "nyt" });
-  }));
+  for(const e of (j.feed?.results || [])){
+    if(!e || e.kind !== "books" || !e.name || !e.artistName) continue;
+    const d = Date.parse(e.releaseDate || "");
+    if(!d || Date.now() - d > 366 * 864e5) continue;   // the 12-month rule, on real dates
+    const tags = [...new Set((e.genres || []).map(g => APPLE2TAG[g.name]).filter(Boolean))];
+    out.push({ title: e.name, author: e.artistName,
+      year: new Date(d).getFullYear(), isbn13: null,
+      cover: e.artworkUrl100 ? e.artworkUrl100.replace(/100x100bb\.(jpg|png)$/, "600x0w.$1") : null,
+      tags: tags.length ? tags : ["contemporary"],
+      apRank: out.length + 1, src: "apple" });
+    if(out.length >= 30) break;
+  }
   return out;
 }
 function mergeFresh(lists){
@@ -977,7 +982,7 @@ function mergeFresh(lists){
     const twin = cat.get(k) || cat.get(f) || (b.isbn13 && cat.get(b.isbn13)) || null;
     if(twin){
       if((b.src === "editorial" || inFreshWindow(twin)) && !out.some(x => x.id === twin.id))
-        out.push({ ...twin, fresh: true, src: b.src, nyt: b.nyt, nytRank: b.nytRank, ed: b.ed });
+        out.push({ ...twin, fresh: true, src: b.src, apRank: b.apRank, ed: b.ed });
       continue;
     }
     const axes = [0.5, 0.5, 0.5, 0.5];
@@ -1018,8 +1023,8 @@ function ensureFresh(){
   if(FRESH.length && Date.now() - freshAt < FRESH_TTL) return Promise.resolve(FRESH);
   return freshP ??= (async () => {
     const settle = p => p.then(v => v).catch(() => []);
-    const [ed, ny, gb, ol] = await Promise.all([settle(loadEditorial()), settle(fetchNYT()), settle(fetchGoogleNew()), settle(fetchOLTrending())]);
-    const merged = mergeFresh([ed, ny, gb, ol]);
+    const [ed, ap, gb, ol] = await Promise.all([settle(loadEditorial()), settle(fetchAppleCharts()), settle(fetchGoogleNew()), settle(fetchOLTrending())]);
+    const merged = mergeFresh([ed, ap, gb, ol]);
     if(merged.length){
       FRESH = merged; freshAt = Date.now();
       FRESH.forEach(b => { BY[b.id] = b; });
@@ -1041,7 +1046,7 @@ function keepLive(id){
 function srcNote(b){
   if(!b || !(b.live || b.fresh || b.src)) return "";
   if(b.src === "editorial") return b.ed && b.ed.label ? `${b.ed.label}.` : "";
-  if(b.src === "nyt") return `On the NYT ${b.nyt} list this week${b.nytRank ? `, at #${b.nytRank}` : ""}.`;
+  if(b.src === "apple") return `On Apple Books\u2019 top charts this week${b.apRank ? `, at #${b.apRank}` : ""}.`;
   if(b.src === "ol-trend") return "Trending on Open Library today.";
   if(b.src === "gb-new") return b.year && b.year >= new Date().getFullYear() - 1
     ? "Newly published." : "From the new-releases shelf.";
@@ -1718,16 +1723,8 @@ const TABS = {
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
             <div class="introw">
-              <div class="ipn"><b>NYT bestsellers</b><small>${nytKey()
-                ? "Connected — this week's lists feed New &amp; notable."
-                : `Paste a free API key and this week's lists join New &amp; notable. Keys are free at developer.nytimes.com.`}</small></div>
-              <button class="chip achip" id="nytbtn" style="flex:none;font-size:12.5px">${nytKey() ? "Remove" : "Add key"}</button>
+              <div class="ipn"><b>Apple Books charts</b><small>This week's top sellers feed New &amp; notable automatically — no account needed. (The NYT retired its public lists API in Dec 2026.)</small></div>
             </div>
-            <form id="nytform" style="display:none;gap:8px;margin-top:8px">
-              <input type="password" autocomplete="off" placeholder="NYT Books API key"
-                style="flex:1;min-width:0;font:inherit;font-size:14px;padding:9px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)">
-              <button class="chip achip" style="flex:none">Save</button>
-            </form>
           </div>
         </div>
         <div style="height:24px"></div>
@@ -1781,32 +1778,6 @@ const TABS = {
     w.querySelector("#dropfile2").onchange = e => {
       const f = e.target.files[0]; if(!f) return;
       dropListFlow(f, () => paintTab(w.closest(".view")));
-    };
-    const nytBtn = w.querySelector("#nytbtn"), nytForm = w.querySelector("#nytform");
-    nytBtn.onclick = () => {
-      if(nytKey()){
-        try { localStorage.removeItem("nyt-key"); } catch(e){}
-        dropFreshCache();
-        toast("NYT key removed.");
-        paintTab(w.closest(".view"));
-        return;
-      }
-      nytForm.style.display = nytForm.style.display === "flex" ? "none" : "flex";
-      if(nytForm.style.display === "flex") nytForm.querySelector("input").focus();
-    };
-    nytForm.onsubmit = e => {
-      e.preventDefault();
-      const k = nytForm.querySelector("input").value.trim();
-      if(!k) return;
-      try { localStorage.setItem("nyt-key", k); } catch(err){}
-      dropFreshCache();
-      toast("Key saved — checking this week's lists…");
-      ensureFresh().then(() => {
-        toast(FRESH.some(b => b.src === "nyt")
-          ? "This week's NYT lists are on the New & notable shelf."
-          : "Key saved, but the NYT didn't answer — double-check the key.");
-      });
-      paintTab(w.closest(".view"));
     };
   },
 };
