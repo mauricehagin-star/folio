@@ -34,9 +34,10 @@ function freshState(){
     seeded:{},                                  // id -> true when placed without duels (yet)
     placeQueue:[],                              // [{id, tier}] waiting for their duels
     pending:null,                               // {id, tier, lo, hi, asked} mid-placement
-    compLog:[],                                 // [[winnerId, loserId]] every comparison ever made
+    compLog:[],                                 // [[winnerId, loserId, reason?]] every comparison ever made
     saved:[], passes:[], savedMeta:{},
-    lifeAns:[], lifeNote:"", askSeen:[],
+    dnf:[],                                     // couldn't finish: never ranked, never dealt, a strong signal
+    lifeAns:[], lifeNote:"", lifeNotes:[], askSeen:[],
     tagW:{}, lifeW:{}, ax:[0.5,0.5,0.5,0.5],
     mode:"foryou", genre:null, deck:[], deckPos:0, hunches:[],
     tasteTitle:"", sinceTitle:0, grImported:false, addFrom:null,
@@ -118,6 +119,8 @@ function restore(){
     if(!raw) return;
     const r = JSON.parse(raw);
     if(r && r.tiers) S = Object.assign(freshState(), r);
+    // the counter's notes grew from one line to many: carry the old single note over
+    if(S.lifeNote && !(S.lifeNotes || []).includes(S.lifeNote)){ S.lifeNotes = [...(S.lifeNotes || []), S.lifeNote]; S.lifeNote = ""; }
   } catch(e){}
 }
 
@@ -164,11 +167,12 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, seeded:{...S.seeded},
+    dnf:[...(S.dnf || [])],
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
-  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded;
+  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf;
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue;
   rebuildProfile(); refreshTasteTitle(); persist();
 }
@@ -176,12 +180,34 @@ function removeBook(id){
   const sn = snapshotShelf();
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
+  S.dnf = (S.dnf || []).filter(x => x !== id);
   delete S.savedMeta[id]; delete S.seeded[id];
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.pending?.id === id) S.pending = null;
   rebuildProfile(); refreshTasteTitle(); persist();
   return sn;
+}
+/* ---------- couldn't finish: the strongest quiet signal ----------
+   A DNF is not a rank. The book leaves every shelf and queue, never duels, never
+   deals again, and its tags take a hard negative. It keeps its own corner of the
+   Library, because abandoning a book is something the counter should remember. */
+function markDnf(id){
+  keepLive(id);
+  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
+  S.saved = S.saved.filter(x => x !== id);
+  S.passes = S.passes.filter(x => x !== id);
+  delete S.savedMeta[id]; delete S.seeded[id];
+  S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
+  S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
+  if(S.pending?.id === id) S.pending = null;
+  if(!(S.dnf || []).includes(id)) S.dnf = [...(S.dnf || []), id];
+  S.shelvedAt[id] = S.shelvedAt[id] || Date.now();
+  rebuildProfile(); refreshTasteTitle(); persist();
+}
+function unDnf(id){
+  S.dnf = (S.dnf || []).filter(x => x !== id);
+  rebuildProfile(); refreshTasteTitle(); persist();
 }
 const SPINE_COLORS = [
   ["#1F4A38","#143327"],["#6E2B26","#4E1D1A"],["#2C3A58","#1E2A42"],["#7A5A1E","#5C4315"],
@@ -304,11 +330,11 @@ function modeLabel(){
 }
 
 /* ---------- the stack rank ---------- */
-const TIER_LABEL = { loved:"Loved", fine:"Fine", nope:"Not for me" };
+const TIER_LABEL = { loved:"Loved", fine:"Fine", nope:"Not for me", dnf:"Couldn't finish" };
 function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope]; }
 function readSet(){ return new Set(rankAll()); }
 function overallRank(id){ return rankAll().indexOf(id) + 1; }
-function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id); }
+function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id) || (S.dnf || []).includes(id); }
 
 /* ---------- tonight's hand: five cards an evening ----------
    A ritual, not a leash: the For-you deal opens as a hand of five. After the fifth,
@@ -354,6 +380,7 @@ function unmuteAuthor(name){
 /* Batch-first flow: a tier pick just shelves the book (seeded). Duels run later,
    off the queue — during the rank interstitial or from the You tab. */
 function seedToTier(id, tier){
+  if(tier === "dnf"){ markDnf(id); return; }
   keepLive(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
@@ -373,8 +400,35 @@ function runQueue(){
   beginPlace(next.id, next.tier, "queue");
 }
 
+/* A duel is sometimes an unfair fight — two books loved for different reasons. The
+   strip after a pick lets the reader say so in one tap: the comparison then counts
+   at half weight and the reason itself feeds the profile. Tapping nothing is the
+   default, costs nothing, and the next pair never waits. */
+let REASON_T = null;
+function showReasonStrip(entry){
+  const w = BY[entry[0]];
+  if(!w || entry[2]) return;
+  document.querySelectorAll(".reasonstrip").forEach(x => x.remove());
+  clearTimeout(REASON_T);
+  const d = document.createElement("div");
+  d.className = "reasonstrip";
+  d.innerHTML = `<button class="rs-x" aria-label="Dismiss">×</button>
+    <span class="rs-q">Picked <b>${esc(shortT(w.title))}</b> — different reasons?</span>
+    <span class="rs-chips">${[["story","the story"],["characters","the characters"],["writing","the writing"],["taught","what it taught me"]]
+      .map(([k, t]) => `<button class="chip" data-r="${k}">${t}</button>`).join("")}</span>`;
+  d.querySelector(".rs-x").onclick = () => d.remove();
+  d.querySelectorAll("[data-r]").forEach(c => c.onclick = () => {
+    entry[2] = c.dataset.r;
+    rebuildProfile(); persist();
+    d.remove();
+  });
+  app.appendChild(d);
+  REASON_T = setTimeout(() => { if(d.isConnected) d.remove(); }, 6500);
+}
+
 /* Place a book in its tier with pairwise duels — binary insertion, log2(n) questions. */
 function beginPlace(id, tier, retView){
+  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted — couldn't finish. It won't be dealt again."); return; }
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
   delete S.seeded[id];
@@ -385,13 +439,14 @@ function beginPlace(id, tier, retView){
   setView("place");
 }
 /* ---------- the note moment: thirty seconds in your own words, always skippable ----------
-   Offered once per book, only after Loved/Fine placements, and after a long ranking
-   session (3+ books in one queue run) not at all — the ask has to stay light. */
+   Offered once per book, only after Loved/Fine placements. A long ranking session
+   (3+ books in one queue run) gets ONE ask at the end, for its highest-placed book. */
 let NOTE_CTX = null;      // {id, ret} while the note card is up (session-only)
 let queueRun = 0;         // placements finished in the current queue run
+let queueRunIds = [];     // which books that run placed (for the one end-of-run ask)
 function noteWanted(id){
   return !!BY[id] && (S.tiers.loved.includes(id) || S.tiers.fine.includes(id))
-    && !(S.notes || {})[id] && !(S.noteAsked || {})[id];
+    && !(S.dnf || []).includes(id) && !(S.notes || {})[id] && !(S.noteAsked || {})[id];
 }
 function openNoteCard(id, ret, msg){
   S.noteAsked[id] = true;
@@ -408,10 +463,18 @@ function afterPlace(id, retView){
   // render first, then toast — a render wipes the stage, toasts included
   if(retView === "queue"){
     queueRun++;
+    queueRunIds.push(id);
     if(queueCount()){ runQueue(); toast(msg); return; }
-    const ranThrough = queueRun; queueRun = 0;
+    const ranThrough = queueRun, ranIds = queueRunIds;
+    queueRun = 0; queueRunIds = [];
     const done = `${msg} — your shelf is in order.`;
     if(ranThrough < 3 && noteWanted(id)){ openNoteCard(id, "main", done); return; }
+    // a long ranking session still earns ONE ask — for the book it placed highest,
+    // so the session ends on the book most worth thirty seconds, never a gauntlet
+    if(ranThrough >= 3){
+      const best = ranIds.filter(noteWanted).sort((a, z) => overallRank(a) - overallRank(z))[0];
+      if(best){ openNoteCard(best, "main", done); return; }
+    }
     S.view = "main"; render(); toast(done);
     return;
   }
@@ -490,7 +553,12 @@ function rebuildProfile(){
   weigh(S.tiers.loved, 1.7, 1.0, .7);
   weigh(S.tiers.fine, 0.6, 0.2, .25);
   weigh(S.tiers.nope, -0.7, -1.1, 0);
-  S.compLog.slice(-12).forEach(([w,l]) => { add(BY[w], .35, .3); add(BY[l], -.1, 0); });
+  // couldn't-finish: a hard, flat negative on the book's specific tags — stronger than
+  // a nope, no axis pull. Abandoning a book outranks disliking one you finished.
+  (S.dnf || []).forEach(id => { const b = BY[id]; if(!b) return;
+    (b.tags || []).filter(t => !GENERIC_TAGS.has(t)).forEach(t => tw[t] = (tw[t]||0) - 1.2); });
+  // a duel flagged "different reasons" moves the needle at half weight
+  S.compLog.slice(-12).forEach(([w,l,r]) => { const f = r ? .5 : 1; add(BY[w], .35*f, .3*f); add(BY[l], -.1*f, 0); });
   S.saved.forEach(id => add(BY[id], .9, .5));
   // the top of the nightstand is intent: a queue-position boost, stronger than a plain
   // save, weaker than a Loved book, fading by position (totals ≈ 1.35 / 1.2 / 1.08)
@@ -499,7 +567,7 @@ function rebuildProfile(){
   S.ax = n ? ax.map(v => Math.min(1, Math.max(0, v/n))) : [0.5,0.5,0.5,0.5];
   const lw = {};
   S.lifeAns.forEach(a => a.tags.forEach(t => lw[t] = (lw[t]||0) + .7));
-  if(S.lifeNote) NOTE_BRIDGE.forEach(([re, tags]) => { if(re.test(S.lifeNote)) tags.forEach(t => lw[t] = (lw[t]||0) + .7); });
+  (S.lifeNotes || []).forEach(n => NOTE_BRIDGE.forEach(([re, tags]) => { if(re.test(n)) tags.forEach(t => lw[t] = (lw[t]||0) + .7); }));
   Object.entries(lw).forEach(([t,v]) => tw[t] = (tw[t]||0) + v);
   S.lifeAns.forEach(a => { if(a.ax) S.ax[a.ax[0]] = Math.min(1, Math.max(0, S.ax[a.ax[0]] + a.ax[1])); });
   // marginalia: your own words about books you've read, read back into the profile
@@ -519,6 +587,17 @@ function rebuildProfile(){
     }
   });
   noteAx.forEach((v, i) => { if(v) S.ax[i] = Math.min(1, Math.max(0, S.ax[i] + Math.max(-.12, Math.min(.12, v)))); });
+  // duel reasons: "I picked it for the story / the writing" tilts the prose axis a
+  // touch; "the characters / what it taught me" leans gently on the winner's own tags
+  const rAx = [0, 0, 0, 0];
+  S.compLog.slice(-20).forEach(([w, , r]) => {
+    if(!r) return;
+    if(r === "story") rAx[2] -= .02;
+    else if(r === "writing") rAx[2] += .02;
+    else { const b = BY[w]; if(b) (b.tags || []).filter(t => !GENERIC_TAGS.has(t)).slice(0, 4)
+      .forEach(t => tw[t] = (tw[t]||0) + .2); }
+  });
+  rAx.forEach((v, i) => { if(v) S.ax[i] = Math.min(1, Math.max(0, S.ax[i] + Math.max(-.08, Math.min(.08, v)))); });
   S.lifeW = lw; S.tagW = tw;
 }
 function score(b, {wild=false, mood=null, recency=false} = {}){
@@ -710,7 +789,7 @@ function localTasteTitle(){
     historical:"time-slip", funny:"dry-wit", quiet:"hushed", surreal:"dream-logic", adventure:"expedition",
     "big-ideas":"big-ideas", science:"lab-notes", psychology:"inner-weather"};
   const fl = tags.map(t => FLAV[t]).find(Boolean) || "left-field";
-  return `${adj} ${noun} with a ${fl} streak`;
+  return `${adj} ${noun} with ${/^[aeiou]/i.test(fl) ? "an" : "a"} ${fl} streak`;
 }
 function refreshTasteTitle(){
   rebuildProfile();
@@ -875,8 +954,11 @@ function tieCandidates(b){
   }
   const lifeTie = S.lifeAns.find(a => (a.tags || []).some(t => bt.has(t)));
   if(lifeTie) out.push({ kind:"life", html:`And it fits the life around the reading — <b>${esc(lifeTie.line)}</b>.` });
-  else if(S.lifeNote && (b.tags || []).some(t => (S.lifeW[t]||0) > 0))
-    out.push({ kind:"life", html:`And it squares with what you told us: “${esc(S.lifeNote.slice(0, 48))}”.` });
+  else if((S.lifeNotes || []).length && (b.tags || []).some(t => (S.lifeW[t]||0) > 0)){
+    // quote the counter's note whose bridge actually reaches this book's tags
+    const match = S.lifeNotes.find(n => NOTE_BRIDGE.some(([re, tags]) => re.test(n) && tags.some(t => bt.has(t)))) || S.lifeNotes[0];
+    out.push({ kind:"life", html:`And it squares with what you told us: “${esc(match.slice(0, 48))}”.` });
+  }
   return out;
 }
 function strongestTie(b){
@@ -1588,7 +1670,7 @@ async function scanFlow(){
           close();
           toast("Got it — looking it up…");
           const res = await olSearch("isbn:" + isbn, { limit: 3, rank: false });
-          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { seedToTier(id, t); toast(`${BY[id].title} is on your shelf`); if(S.view === "build") setView("build"); }); }
+          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { seedToTier(id, t); toast(t === "dnf" ? `${BY[id].title} — noted, couldn't finish. It won't be dealt again.` : `${BY[id].title} is on your shelf`); if(S.view === "build") setView("build"); }); }
           else toast("Found the barcode but not the book — try typing the title.");
           return;
         }
@@ -1687,8 +1769,8 @@ const VIEWS = {
           const btn = row.querySelector("button");
           if(!known(bb.id)) btn.onclick = () => tierSheet(bb, tier => {
             seedToTier(bb.id, tier);
-            btn.textContent = "On your shelf ✓"; btn.onclick = null;
-            toast(`${bb.title} — on the shelf. Ranking comes next.`);
+            btn.textContent = tier === "dnf" ? "Couldn't finish ✓" : "On your shelf ✓"; btn.onclick = null;
+            toast(tier === "dnf" ? `${bb.title} — noted, couldn't finish. It won't be dealt again.` : `${bb.title} — on the shelf. Ranking comes next.`);
             bump();
           });
           row.querySelector(".ri").onclick = () => openSheet(bb);
@@ -1790,12 +1872,15 @@ const VIEWS = {
     el.querySelectorAll(".card2").forEach(btn => btn.onclick = () => {
       if(picked) return; picked = true;
       const a = btn.dataset.pick === "A";
-      S.compLog.push(a ? [p.id, arr[mid]] : [arr[mid], p.id]);
+      const entry = a ? [p.id, arr[mid]] : [arr[mid], p.id];
+      S.compLog.push(entry);
       if(a) p.hi = mid; else p.lo = mid + 1;
       p.asked++;
       btn.classList.add("won");
       el.querySelector(`.card2[data-pick="${a ? "B" : "A"}"]`).classList.add("lost");
       setTimeout(render, 550);
+      // an optional afterthought, never a gate: the next pair is already on its way
+      if(S.compLog.length > 2) setTimeout(() => showReasonStrip(entry), 700);
     });
     el.querySelector("#skip").onclick = () => { if(picked) return; picked = true;
       arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView); };
@@ -1913,6 +1998,7 @@ function tierSheet(b, after){
       <button class="btn" data-t="loved">Loved it</button>
       <button class="btn ghost" data-t="fine">It was fine</button>
       <button class="btn quiet" data-t="nope" style="box-shadow:inset 0 0 0 1.5px var(--line);border-radius:999px">Not for me</button>
+      <button class="btn quiet" data-t="dnf" style="font-size:13.5px;opacity:.8">Couldn't finish it</button>
     </div></div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
@@ -2019,7 +2105,7 @@ const TABS = {
         </div>`;
       row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
         tierSheet(b, tier => { seedToTier(b.id, tier);
-          toast(`On the shelf — rank it from your Reader file whenever.`);
+          toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On the shelf — rank it from your Reader file whenever.`);
           repaint(); }); };
       row.querySelector('[data-a="buy"]').onclick = e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); };
       row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation(); doRemove(b); };
@@ -2040,6 +2126,7 @@ const TABS = {
     const four = plateFour();
     const qn = queueCount();
     const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
+    const dn = (S.dnf || []).filter(id => BY[id]);
     w.innerHTML = `
       <div class="scroll">
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
@@ -2059,6 +2146,9 @@ const TABS = {
           <b class="cardtitle">Your shelf is empty.</b>
           <p class="muted" style="font-size:14px;margin-top:4px">Add books you've read and rank them two at a time — that ranking is what teaches us your taste.</p>
           <button class="chip achip" id="addb" style="margin-top:10px">Add books</button></div></div>`}
+        ${dn.length ? `
+        <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker" style="color:var(--ink2)">Couldn't finish · ${dn.length}</span></div>
+        <div class="rows" id="dnfrows" style="padding-top:2px"></div>` : ""}
         <div class="pad" style="padding-top:8px;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:baseline">
           <span class="kicker">Taste profile</span>
           ${four.length ? `<button class="chip achip" id="plateb" style="font-size:13px">Share your bookplate</button>` : ""}
@@ -2069,13 +2159,14 @@ const TABS = {
               + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Every swipe nudges this. Duels move it most.</p>`
             : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
         </div>
-        ${notedList.length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Your marginalia</span></div>
         <div class="statcard" id="margcard" style="margin-top:0">
+          ${notedList.length ? `
           <p class="muted" style="font-size:13px;margin-bottom:9px">Your own words about books you\u2019ve read \u2014 they feed straight into what we hand you. Tap one to edit.</p>
           ${notedList.map(([id, n]) => `<button class="margrow" data-note="${esc(id)}">
-            <b>${esc(shortT(BY[id].title))}</b><span>${esc(n.text.length > 110 ? n.text.slice(0, 109).trimEnd() + "\u2026" : n.text)}</span></button>`).join("")}
-        </div>` : ""}
+            <b>${esc(shortT(BY[id].title))}</b><span>${esc(n.text.length > 110 ? n.text.slice(0, 109).trimEnd() + "\u2026" : n.text)}</span></button>`).join("")}`
+          : `<p class="muted" style="font-size:13.5px">Your own words about books you\u2019ve shelved \u2014 open any book and tap \u201cAdd a note\u201d. We quote you back, verbatim, when we hand you something similar.</p>`}
+        </div>
         ${(S.mutedAuthors || []).length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Muted authors</span></div>
         <div class="statcard" id="mutedcard" style="margin-top:0">
@@ -2086,12 +2177,13 @@ const TABS = {
         <div class="statcard" id="lifecard" style="margin-top:0">
           <p class="muted" style="font-size:14px;margin-bottom:10px">What you've told us, beyond the shelf. The richer this gets, the better we hand-sell.</p>
           ${S.lifeAns.length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeAns.map(a => `<span class="tag" style="font-size:13px">${esc(a.label)}</span>`).join("")}</div>` : ""}
+          ${(S.lifeNotes || []).length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeNotes.map((n, i) =>
+            `<button class="chip" data-ln="${i}" aria-label="Remove note: ${esc(n)}" style="font-size:13px">${esc(n)} <span style="opacity:.7">×</span></button>`).join("")}</div>` : ""}
           <form id="lnote" style="display:flex;gap:8px">
-            <input type="text" autocomplete="off" value="${esc(S.lifeNote)}" placeholder="e.g. &#8220;I do triathlons&#8221;"
+            <input type="text" autocomplete="off" value="" placeholder="e.g. &#8220;I do triathlons&#8221;"
               style="flex:1;min-width:0;font:inherit;font-size:14.5px;padding:10px 13px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)">
             <button class="chip achip" style="flex:none">Keep it</button>
           </form>
-          <div id="lnoted" class="muted" style="font-size:13px;font-style:italic;margin-top:6px;${S.lifeNote ? "" : "display:none"}">Kept. It'll shape what we hand you.</div>
           <div class="intros" style="margin-top:14px">
             <div class="introw">
               <div class="ipn"><b>Goodreads</b><small>Bring your library over in one go — stars seed the ranks.</small>
@@ -2119,20 +2211,52 @@ const TABS = {
         S.tiers[t].forEach(id => {
           const b = BY[id]; if(!b) return;
           const fav = (S.faves || []).includes(id);
-          const row = document.createElement("div"); row.className = "rowb rank";
-          row.innerHTML = `<span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
+          const row = document.createElement("div"); row.className = "rowb rank ns";
+          row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
+            <div class="rowslide"><span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
               <div class="t">${esc(b.title)}</div>
               <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
             </div>
-            <button class="favpin${fav ? " on" : ""}" aria-label="${fav ? "Unpin from" : "Pin to"} bookplate" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>`;
-          row.onclick = () => openSheet(b);
+            <button class="favpin${fav ? " on" : ""}" aria-label="${fav ? "Unpin from" : "Pin to"} bookplate" aria-pressed="${fav}">${fav ? "★" : "☆"}</button></div>`;
+          const doRemove = b2 => {
+            const sn = removeBook(b2.id);
+            paintTab(w.closest(".view"));
+            toastUndo("Off your shelf", () => { restoreShelf(sn);
+              const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2); });
+          };
+          row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doRemove(b); };
           row.querySelector(".favpin").onclick = e => {
             e.stopPropagation();
             if(toggleFave(id)) paintTab(w.closest(".view"));
           };
+          wireNsRow(row, b, doRemove, rank, () => paintTab(w.closest(".view")));
           rank.appendChild(row);
         });
       }
+    }
+    const dnrows = w.querySelector("#dnfrows");
+    if(dnrows){
+      (S.dnf || []).filter(id => BY[id]).forEach(id => {
+        const b = BY[id];
+        const row = document.createElement("div"); row.className = "rowb rank ns";
+        row.innerHTML = `<button class="rowrm" aria-label="Forget that you set ${esc(b.title)} down">Forget</button>
+          <div class="rowslide">${cover(b)}<div class="ri">
+            <div class="t">${esc(b.title)}</div>
+            <div class="sub nw">${esc(b.author)} · <i>set down unfinished</i></div>
+          </div></div>`;
+        const doForget = b2 => {
+          unDnf(b2.id);
+          paintTab(w.closest(".view"));
+          toastUndo("Forgotten — it can be dealt again", () => {
+            if(!(S.dnf || []).includes(b2.id)) S.dnf.push(b2.id);
+            rebuildProfile(); refreshTasteTitle(); persist();
+            const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2);
+          });
+        };
+        row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doForget(b); };
+        wireNsRow(row, b, doForget, dnrows, () => paintTab(w.closest(".view")));
+        dnrows.appendChild(row);
+      });
     }
     w.querySelectorAll("[data-note]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.note]));
     w.querySelectorAll("[data-unmute]").forEach(x => x.onclick = () => {
@@ -2149,12 +2273,23 @@ const TABS = {
     const lf = w.querySelector("#lnote");
     lf.onsubmit = e => {
       e.preventDefault();
-      const v = lf.querySelector("input").value.trim();
-      S.lifeNote = v;
-      w.querySelector("#lnoted").style.display = v ? "" : "none";
-      if(v){ rebuildProfile(); refreshTasteTitle(); toast("Noted — the counter remembers."); }
-      persist();
+      const input = lf.querySelector("input");
+      const v = input.value.trim();
+      if(!v) return;
+      S.lifeNotes = S.lifeNotes || [];
+      if(S.lifeNotes.length >= 8){ toast("The counter's notes are full — remove one to add another."); return; }
+      if(S.lifeNotes.some(n => n.toLowerCase() === v.toLowerCase())){ input.value = ""; toast("Already in the notes."); return; }
+      S.lifeNotes.push(v);
+      input.value = "";
+      rebuildProfile(); refreshTasteTitle(); persist();
+      paintTab(w.closest(".view"));
+      toast("Noted — the counter remembers.");
     };
+    w.querySelectorAll("[data-ln]").forEach(x => x.onclick = () => {
+      S.lifeNotes.splice(+x.dataset.ln, 1);
+      rebuildProfile(); refreshTasteTitle(); persist();
+      paintTab(w.closest(".view"));
+    });
     const gf = w.querySelector("#grfile2");
     gf.onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
@@ -2223,7 +2358,8 @@ function wireNsRow(row, b, doRemove, rows, repaint){
     if(row.classList.contains("open")){ settle(0); return; }
     openSheet(b);
   });
-  // --- the handle: drag to a new queue slot ---
+  // --- the handle: drag to a new queue slot (rows without one just swipe) ---
+  if(!handle) return;
   handle.addEventListener("pointerdown", e => {
     e.preventDefault(); e.stopPropagation();
     handle.setPointerCapture(e.pointerId);
@@ -2354,8 +2490,8 @@ async function plateBlob(four){
   four = (four && four.length ? four : plateFour()).filter(id => BY[id]);
   const css = getComputedStyle(document.documentElement);
   const C = (n, fb) => (css.getPropertyValue(n) || "").trim() || fb;
-  const paper = C("--paper", "#141209"), ink = C("--ink", "#F2E9D3"), ink2 = C("--ink2", "#AFA37E"),
-        brass = C("--brass", "#E0AC5E"), soft = C("--brass-soft", "#CDA54E"), line = C("--line", "#39331F");
+  const paper = C("--paper", "#0E1410"), ink = C("--ink", "#F2E9D3"), ink2 = C("--ink2", "#A3B2A0"),
+        brass = C("--brass", "#E0AC5E"), soft = C("--brass-soft", "#CDA54E"), line = C("--line", "#2B3C30");
   const disp = `"Source Serif 4",Georgia,serif`, body = `"Figtree",system-ui,sans-serif`;
   try { await document.fonts.ready; } catch(e){}
   const W = 1080, H = 1350;
@@ -2564,7 +2700,7 @@ function pickJacket(b){
 function jacketInner(b, sub){
   const jac = pickJacket(b);
   if(jac) return `<span class="jlabel">${sub ? "from the jacket" : "From the jacket"}</span>${
-    sub ? esc(jac) : `<span class="jtxt">${esc(jac)}</span>`}`;
+    sub ? `<span class="jclamp">${esc(jac)}</span>` : `<span class="jtxt">${esc(jac)}</span>`}`;
   if(b.desc === undefined && sub) return "";   // copy may still arrive: hold the slot
   return `<span class="hookline">${esc(b.hook || (b.tags || []).slice(0, 3).join(" · "))}</span>`;
 }
@@ -2703,7 +2839,7 @@ function drawDeck(area){
             seedToTier(b.id, tier);
             dropCurrent(b.id);
             handTick();
-            toast(`On your shelf — duel it in from your Reader file.`);
+            toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On your shelf — duel it in from your Reader file.`);
             paint();
           });
         };
@@ -2899,6 +3035,8 @@ function openSheet(b, { scrollBuy = false } = {}){
         <span data-shrate>${sheetRateHtml(b)}</span>
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
+        ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished — it won't be dealt again.</div>` : ""}
+        ${read ? `<button class="chip achip" id="noteb2" style="margin-top:9px;font-size:12.5px">${(S.notes || {})[b.id] ? "✎ Edit your note" : "✎ Add a note"}</button>` : ""}
       </div>
     </div>
 
@@ -2930,6 +3068,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <div class="quietacts">
       ${read ? `<button class="morelink" id="noteb">${(S.notes || {})[b.id] ? "Edit your note" : "Add a note"}</button>` : ""}
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
+      ${(S.dnf || []).includes(b.id) ? `<button class="morelink" id="undnfb">Forget that I set it down</button>` : ""}
       ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
     </div>
   </div>`;
@@ -2956,9 +3095,15 @@ function openSheet(b, { scrollBuy = false } = {}){
   });
   d.querySelector("#readb")?.addEventListener("click", () => { close();
     tierSheet(b, tier => { seedToTier(b.id, tier);
-      toast(`On the shelf — rank it from your Reader file whenever.`);
+      toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On the shelf — rank it from your Reader file whenever.`);
       if(S.view === "build") setView("build"); else render(); }); });
   d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b); });
+  d.querySelector("#noteb2")?.addEventListener("click", () => { close(); noteSheet(b); });
+  d.querySelector("#undnfb")?.addEventListener("click", () => {
+    unDnf(b.id); close();
+    const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2);
+    toast("Forgotten — it can be dealt again.");
+  });
   d.querySelector("#rerank")?.addEventListener("click", () => { close();
     tierSheet(b, tier => beginPlace(b.id, tier, "main")); });
   d.querySelector("#rmbook")?.addEventListener("click", () => {

@@ -1,6 +1,6 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v2";
+const SHELL = "handed-shell-v3";
 const COVERS = "handed-covers-v1";
 const VENDOR = "handed-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "catalog2.json", "editorial.json", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "manifest.webmanifest"];
