@@ -8,7 +8,8 @@
 - **Swipe the shelves.** A Tinder-style deck of recommendations — swipe right to save, left to pass. The card front carries enough to decide: real rating + reader count, the hook, and a one-line why-teaser tied to your shelf. Flip for the full "why you, specifically" — and when it cites a duel ("you put X above Y"), it names the taste that choice revealed and how this book fits it.
 - **Add from anywhere.** The **+ Add** button in the top bar (and on the You and Saved tabs) opens the add flow from any screen; Done returns you exactly where you were. Remove anything from Saved or the ranked shelf with one tap — with Undo — and the taste engine forgets its duels too.
 - **The counter asks.** Now and then one question is dealt into the deck ("When you're not reading, where would we find you?"). Answers, plus a free-text note ("I do triathlons"), feed a life-context channel that visibly re-deals the shelves.
-- **Your reader file.** The full stack rank, taste axes, a living taste label, and a shareable bookplate.
+- **Tonight's hand.** Each day the "For you" deal opens as a hand of five — the card corner reads *Hand 2 of 5 · tonight* — and after the fifth a closing card says so plainly, with **Keep browsing** as a first-class way to continue. Honest on purpose: no streaks, no guilt, and a missed night is simply never mentioned; tomorrow deals a new hand. Box sets, omnibuses and study bibles are held off the deck entirely (their inflated averages otherwise crowd out real books); they stay searchable.
+- **Your reader file.** The full stack rank, taste axes, a living taste label — and a shareable bookplate: pin any four favorites (☆ on shelf rows), then **Share the card** renders a real PNG (drawn on canvas, cover art where licensing allows and painted spines where it doesn't) through the system share sheet.
 
 ## What's real
 
@@ -40,6 +41,7 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 Marginalia is the long game: everyone records their thirty seconds for a selfish reason — your own recommendations get sharper — and nobody has to publish anything. In a future backend, those private notes aggregate across readers as themes with counts ("From 214 readers' private notes: the word that keeps coming up is *devastating*"), surfacing only past a k-threshold of independent notes (25+), and never quoting any individual reader to anyone else. If enough readers record, public reviews stop being necessary at all. This build is single-player by design and shows no aggregate numbers — inventing them would be staged data, and this app never does that; today your words come back only to you, verbatim, in your own whys.
 
 
+- A year in books. The data layer is ready for it now: every shelf placement (`shelvedAt`), save (`savedMeta`), marginalia note and comparison carries a timestamp, so December can replay the year — what you shelved, what you loved, your own words about it — without any new recording. The review itself ships when a year's worth of readers have a year to look back on.
 - Deeper ratings for the newest books (the backlist carries full Goodreads-quality star distributions; 2018+ books lean on Open Library's smaller crowd, honestly labeled). Hardcover's API is the likely upgrade once its commercial-use data policy settles.
 - LLM-written hand-sells (the template engine is designed to be swapped for a model call).
 - Smarter shelf-photo parsing (spine-orientation detection for sideways titles) and, where it earns its place, opt-in life-context integrations.

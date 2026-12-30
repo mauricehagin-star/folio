@@ -47,6 +47,9 @@ function freshState(){
     nsOrdered:true,                             // nightstand list stored in display (queue) order
     notes:{},                                   // id -> {text, d}: your marginalia, in your own words
     noteAsked:{},                               // id -> true once the note card was offered (never twice)
+    hand:null,                                  // tonight's hand: {d:"YYYY-MM-DD", n, free}
+    faves:[],                                   // pinned bookplate favorites, in pin order (max 4)
+    shelvedAt:{},                               // id -> when it first landed on the shelf
   };
 }
 let S = freshState();
@@ -143,6 +146,7 @@ function undoSwipe(){
   if(dir < 0 && !wasPassed){ S.passes = S.passes.filter(x => x !== id); if(S.exposure) delete S.exposure[id]; }
   S.deckPos = Math.max(0, S.deckPos - 1);
   S.swipes = Math.max(0, (S.swipes || 0) - 1);
+  handBack();
   rebuildProfile(); bumpBadge(); persist(); render();
   toast("Back on top.");
 }
@@ -306,6 +310,25 @@ function readSet(){ return new Set(rankAll()); }
 function overallRank(id){ return rankAll().indexOf(id) + 1; }
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id); }
 
+/* ---------- tonight's hand: five cards an evening ----------
+   A ritual, not a leash: the For-you deal opens as a hand of five. After the fifth,
+   a closing card says so — and "Keep browsing" is a first-class way out, not a wall.
+   A missed night simply isn't mentioned; tomorrow deals a new hand. No streaks kept. */
+const HAND_SIZE = 5;
+function todayKey(){
+  const d = new Date();   // local date on purpose: "tonight" is the reader's night
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function handState(){
+  const t = todayKey();
+  if(!S.hand || S.hand.d !== t) S.hand = { d: t, n: 0, free: false };
+  return S.hand;
+}
+function inHand(){ const h = handState(); return S.mode === "foryou" && !h.free && h.n < HAND_SIZE; }
+function handDone(){ const h = handState(); return S.mode === "foryou" && !h.free && h.n >= HAND_SIZE; }
+function handTick(){ const h = handState(); if(S.mode === "foryou" && !h.free && h.n < HAND_SIZE){ h.n++; persist(); } }
+function handBack(){ const h = S.hand; if(S.mode === "foryou" && h && h.d === todayKey() && !h.free && h.n > 0) h.n--; }
+
 /* Author mute: "loved Sapiens, done with the later stuff." Muting only stops an author
    being DEALT — books already shelved or saved are untouched, and nothing is removed. */
 function isMuted(b){
@@ -336,6 +359,7 @@ function seedToTier(id, tier){
   S.saved = S.saved.filter(x => x !== id);
   S.passes = S.passes.filter(x => x !== id);
   S.tiers[tier].push(id);
+  S.shelvedAt[id] = S.shelvedAt[id] || Date.now();   // when it landed: the year review reads this
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.tiers[tier].length > 1){ S.seeded[id] = true; S.placeQueue.push({ id, tier }); }
   else delete S.seeded[id];
@@ -546,10 +570,20 @@ function pruneExposure(){
   if(es.length > 500) es = es.sort((a, z) => z[1].t - a[1].t).slice(0, 500);
   S.exposure = Object.fromEntries(es);
 }
+/* Box sets, omnibuses and study bibles ride inflated averages through any rating prior.
+   They stay searchable and addable — the counter just never deals them. Conservative on
+   purpose: a plain "Complete"/"Trilogy" in a real title (The Complete Maus) doesn't match. */
+const COMPILATION_RE = new RegExp([
+  String.raw`\bbox(?:ed)? ?set\b`, String.raw`\bomnibus\b`, String.raw`\bstudy bible\b`,
+  String.raw`#\s?\d+\s?[-–—]\s?\d+`,                       // series ranges: (#1-3), #1–64
+  String.raw`\bbooks?\s+\d+\s*[-–—&]\s*\d+\b`,             // "Books 1-13"
+  String.raw`\bcomplete\s+(?:series|collection|set|novels|boxed)\b`,
+].join("|"), "i");
+function isCompilation(b){ return COMPILATION_RE.test(b?.title || ""); }
 function poolForMode(){
   const kf = knownFps();
   let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
-    .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b));
+    .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !isCompilation(b));
   if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
   return pool;
 }
@@ -880,8 +914,11 @@ function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
 }
 /* One short line for the card FRONT — enough of the why to swipe on without flipping.
    Honest or absent: it only speaks when the shelf or the counter's notes really connect. */
-/* umbrella tags say nothing in a tie line — a bridge must name a specific thread */
-const GENERIC_TAGS = new Set(["nonfiction", "fiction", "classic", "classics", "contemporary"]);
+/* umbrella tags say nothing in a tie line — a bridge must name a specific thread.
+   "Same memoir vein as X" sells nothing and is wrong often enough to cost trust
+   (shelf-derived tags call a commencement speech a memoir); the broad genre
+   umbrellas joined the list when the second shelf made that failure common. */
+const GENERIC_TAGS = new Set(["nonfiction", "fiction", "classic", "classics", "contemporary", "memoir", "biography"]);
 const specific = tags => (tags || []).filter(t => !GENERIC_TAGS.has(t));
 function frontTeaser(b, { hunch = false } = {}){
   if(hunch) return `<b>A sideways bet</b> — not your usual lane, on purpose.`;
@@ -896,16 +933,50 @@ function frontTeaser(b, { hunch = false } = {}){
     const nq = noteQuoteFor(b);
     if(nq) return nq.tease;
   }
+  // an author you loved is the most specific tie there is
+  const lovedSame = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && b.author && normT(x.author) === normT(b.author));
+  if(lovedSame) return `More ${esc(b.author)} — <b>${esc(shortT(lovedSame.title))}</b> sits on your Loved shelf.`;
   const bt = new Set(b.tags || []);
   const shared = specific([...bt]).filter(t => (S.tagW[t] || 0) > .5).slice(0, 2);
   if(shared.length){
-    const neighbor = S.tiers.loved.map(id => BY[id]).find(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]));
-    return neighbor
-      ? `Same <b>${esc(shared[0])}</b> vein as <b>${esc(neighbor.title)}</b> on your shelf.`
-      : `Runs in the <b>${esc(shared.join(", "))}</b> vein your shelf leans into.`;
+    // a named neighbor makes the vein line evidence; the templates rotate by book
+    // so a deck of second-shelf cards doesn't read like a mail merge
+    const neighbor = [...S.tiers.loved.map(id => BY[id]), ...S.saved.slice(0, 3).map(id => BY[id])]
+      .find(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]));
+    if(neighbor){
+      const T = [
+        (t, n) => `Same <b>${t}</b> vein as <b>${n}</b> on your shelf.`,
+        (t, n) => `You shelved <b>${n}</b> — this is the same <b>${t}</b> shelf, one spine over.`,
+        (t, n) => `If <b>${n}</b> earned its place with you, the <b>${t}</b> running through this one will too.`,
+        (t, n) => `Cut from the same <b>${t}</b> cloth as <b>${n}</b>.`,
+      ];
+      return T[hash32(b.id) % T.length](esc(shared[0]), esc(shortT(neighbor.title)));
+    }
+    // second-shelf cards have no pitch of ours to lean on: without a named neighbor
+    // the vein line is filler, and filler reads worse than silence
+    if(b.sell) return `Runs in the <b>${esc(shared.join(", "))}</b> vein your shelf leans into.`;
   }
   const lifeTie = S.lifeAns.find(a => (a.tags || []).some(t => bt.has(t)));
   if(lifeTie) return `Fits that <b>${esc(lifeTie.line)}</b>.`;
+  // a clear axes story still speaks like a bookseller: only when the reader has a real
+  // lean (polarized axis) and the book sits on the same end — never from a cold profile
+  if(!b.sell){
+    const ax = b.axes || [.5, .5, .5, .5];
+    const WORDS = [["lighter", "darker"], ["grounded", "stranger"], ["plot-driven", "prose-forward"], ["quick", "slow-burning"]];
+    const leans = [];
+    for(let i = 0; i < 4; i++){
+      if(S.ax[i] <= .35 && ax[i] <= .4) leans.push(WORDS[i][0]);
+      else if(S.ax[i] >= .65 && ax[i] >= .6) leans.push(WORDS[i][1]);
+    }
+    if(leans.length >= 2){
+      const T2 = [
+        l => `On the <b>${l[0]}, ${l[1]}</b> end of your shelf — right where you keep landing.`,
+        l => `Sits in your <b>${l[0]}, ${l[1]}</b> corner of the shelves.`,
+        l => `Your lean is <b>${l[0]}</b> and <b>${l[1]}</b>; so is this one's.`,
+      ];
+      return T2[hash32(b.id) % T2.length](leans.map(esc));
+    }
+  }
   return "";
 }
 function moodPicks(text){
@@ -1331,7 +1402,7 @@ function importGoodreads(text){
   });
   for(const t of Object.keys(seedsByTier)){
     seedsByTier[t].sort((a,z) => z.my - a.my || z.avg - a.avg)
-      .forEach(s => { S.tiers[t].push(s.id); S.seeded[s.id] = true; });
+      .forEach(s => { S.tiers[t].push(s.id); S.seeded[s.id] = true; S.shelvedAt[s.id] = S.shelvedAt[s.id] || Date.now(); });
   }
   S.grImported = true;
   rebuildProfile(); refreshTasteTitle(); persist();
@@ -1966,7 +2037,7 @@ const TABS = {
     const [d,s,l,p] = S.ax;
     const axes = [["Light","Dark",d],["Grounded","Strange",s],["Plot-first","Prose-first",l],["Quick","Slow burn",p]];
     const all = rankAll();
-    const four = all.slice(0,4);
+    const four = plateFour();
     const qn = queueCount();
     const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
     w.innerHTML = `
@@ -2047,12 +2118,18 @@ const TABS = {
         rank.appendChild(hd);
         S.tiers[t].forEach(id => {
           const b = BY[id]; if(!b) return;
+          const fav = (S.faves || []).includes(id);
           const row = document.createElement("div"); row.className = "rowb rank";
           row.innerHTML = `<span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
               <div class="t">${esc(b.title)}</div>
               <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
-            </div>`;
+            </div>
+            <button class="favpin${fav ? " on" : ""}" aria-label="${fav ? "Unpin from" : "Pin to"} bookplate" aria-pressed="${fav}">${fav ? "★" : "☆"}</button>`;
           row.onclick = () => openSheet(b);
+          row.querySelector(".favpin").onclick = e => {
+            e.stopPropagation();
+            if(toggleFave(id)) paintTab(w.closest(".view"));
+          };
           rank.appendChild(row);
         });
       }
@@ -2233,10 +2310,135 @@ function sharpen(w){
   app.append(veil, d);
 }
 
-/* ---------- bookplate ---------- */
+/* ---------- bookplate: four favorites, typeset, genuinely shareable ----------
+   The four are the reader's pinned favorites (☆ on Library rows), topped up from the
+   rank. The share is a real PNG drawn on canvas — covers are tried with CORS and fall
+   back to painted spines (the Goodreads CDN sends no CORS headers), so the canvas
+   never taints and export always works. */
+function plateFour(){
+  const picks = (S.faves || []).filter(id => BY[id] && readSet().has(id)).slice(0, 4);
+  for(const id of rankAll()){ if(picks.length >= 4) break; if(!picks.includes(id)) picks.push(id); }
+  return picks.slice(0, 4);
+}
+function toggleFave(id){
+  S.faves = (S.faves || []).filter(x => BY[x]);
+  const i = S.faves.indexOf(id);
+  if(i >= 0) S.faves.splice(i, 1);
+  else if(S.faves.length >= 4){ toast("Four favorites is the bookplate — unpin one first."); return false; }
+  else S.faves.push(id);
+  persist(); return true;
+}
+function plateImg(srcs){
+  return new Promise(res => {
+    if(!srcs || !srcs.length) return res(null);
+    let done = false;
+    const settle = v => { if(!done){ done = true; res(v); } };
+    const i = new Image(); i.crossOrigin = "anonymous";
+    i.onload = () => settle(i);
+    i.onerror = () => settle(plateImg(srcs.slice(1)));
+    setTimeout(() => settle(null), 6000);
+    i.src = srcs[0];
+  });
+}
+function plateWrap(x, text, maxW, maxLines = 3){
+  const words = String(text).split(/\s+/), lines = [];
+  let cur = "";
+  for(const w of words){
+    const t = cur ? cur + " " + w : w;
+    if(x.measureText(t).width > maxW && cur){ lines.push(cur); cur = w; } else cur = t;
+  }
+  if(cur) lines.push(cur);
+  return lines.slice(0, maxLines);
+}
+async function plateBlob(four){
+  four = (four && four.length ? four : plateFour()).filter(id => BY[id]);
+  const css = getComputedStyle(document.documentElement);
+  const C = (n, fb) => (css.getPropertyValue(n) || "").trim() || fb;
+  const paper = C("--paper", "#141209"), ink = C("--ink", "#F2E9D3"), ink2 = C("--ink2", "#AFA37E"),
+        brass = C("--brass", "#E0AC5E"), soft = C("--brass-soft", "#CDA54E"), line = C("--line", "#39331F");
+  const disp = `"Source Serif 4",Georgia,serif`, body = `"Figtree",system-ui,sans-serif`;
+  try { await document.fonts.ready; } catch(e){}
+  const W = 1080, H = 1350;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const x = cv.getContext("2d");
+  x.fillStyle = paper; x.fillRect(0, 0, W, H);
+  x.strokeStyle = soft; x.lineWidth = 3; x.strokeRect(46, 46, W - 92, H - 92);
+  x.lineWidth = 1.25; x.strokeRect(64, 64, W - 128, H - 128);
+  x.textAlign = "center"; x.textBaseline = "alphabetic";
+  x.fillStyle = brass; x.font = `600 25px ${body}`;
+  x.fillText("H A N D E D  ·  R E A D E R   F I L E".toUpperCase(), W / 2, 178);
+  const title = S.tasteTitle || localTasteTitle() || "a reader, read closely";
+  x.fillStyle = ink; x.font = `italic 600 56px ${disp}`;
+  const tl = plateWrap(x, title, 760);
+  tl.forEach((l, i) => x.fillText(l, W / 2, 282 + i * 72));
+  // the four, centered: covers where CORS allows, painted spines where it doesn't
+  const cw = 176, ch = 264, gap = 28;
+  const total = four.length * cw + (four.length - 1) * gap;
+  let cx0 = (W - total) / 2;
+  const y0 = 282 + tl.length * 72 + 56;
+  for(const id of four){
+    const b = BY[id];
+    const img = await plateImg(coverCandidates(b));
+    x.save();
+    if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.clip(); }
+    if(img){
+      const s = Math.max(cw / img.width, ch / img.height);
+      x.drawImage(img, cx0 + (cw - img.width * s) / 2, y0 + (ch - img.height * s) / 2, img.width * s, img.height * s);
+    } else {
+      const [c1, c2] = SPINE_COLORS[hash32(b.id) % SPINE_COLORS.length];
+      const g = x.createLinearGradient(cx0, y0, cx0 + cw, y0 + ch);
+      g.addColorStop(0, c1); g.addColorStop(1, c2);
+      x.fillStyle = g; x.fillRect(cx0, y0, cw, ch);
+      x.fillStyle = "#F6EDD8"; x.font = `600 19px ${disp}`;
+      plateWrap(x, b.title, cw - 28, 4).forEach((l, i) => x.fillText(l, cx0 + cw / 2, y0 + 92 + i * 25));
+      x.font = `italic 15px ${disp}`; x.globalAlpha = .85;
+      x.fillText(plateWrap(x, b.author, cw - 28, 1)[0] || "", cx0 + cw / 2, y0 + ch - 42);
+      x.globalAlpha = 1;
+    }
+    x.restore();
+    x.strokeStyle = line; x.lineWidth = 1;
+    if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.stroke(); } else x.strokeRect(cx0, y0, cw, ch);
+    cx0 += cw + gap;
+  }
+  const top = BY[four[0]];
+  x.fillStyle = ink2; x.font = `26px ${body}`;
+  if(top) x.fillText(plateWrap(x, "Top of the shelf: " + top.title, 820, 1)[0], W / 2, y0 + ch + 74);
+  // foot: rule, wordmark, tagline, date
+  const fy = H - 180;
+  x.strokeStyle = line; x.lineWidth = 1;
+  x.beginPath(); x.moveTo(140, fy); x.lineTo(W - 140, fy); x.stroke();
+  x.fillStyle = ink; x.font = `700 30px ${body}`;
+  x.fillText("H A N D E D", W / 2, fy + 58);
+  x.fillStyle = brass; x.beginPath(); x.arc(W / 2 + 118, fy + 50, 4.5, 0, 7); x.fill();
+  x.fillStyle = ink2; x.font = `italic 24px ${disp}`;
+  x.fillText("Like a friend would.", W / 2, fy + 96);
+  x.font = `20px ${body}`;
+  x.fillText(new Date().toLocaleDateString(undefined, { month: "long", year: "numeric" }), W / 2, fy + 132);
+  return await new Promise(r => cv.toBlob(r, "image/png"));
+}
+async function sharePlate(btn, four){
+  const old = btn.textContent;
+  btn.textContent = "Setting the type…"; btn.disabled = true;
+  try {
+    const blob = await plateBlob(four);
+    if(!blob) throw new Error("no blob");
+    const file = new File([blob], "handed-bookplate.png", { type: "image/png" });
+    if(navigator.canShare && navigator.canShare({ files: [file] })){
+      await navigator.share({ files: [file] });
+      btn.textContent = "Shared ✓";
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = "handed-bookplate.png";
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      btn.textContent = "Saved ✓";
+    }
+  } catch(e){ btn.textContent = e && e.name === "AbortError" ? old : "Couldn't render — screenshot instead"; }
+  btn.disabled = false;
+}
 function bookplate(four){
   const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "10%";
+  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "8%";
   const title = S.tasteTitle || localTasteTitle();
   const date = new Date().toLocaleDateString(undefined, {month:"long", year:"numeric"});
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
@@ -2246,16 +2448,21 @@ function bookplate(four){
         <div class="plate-title">${esc(title)}</div>
         <div class="plate-four">${four.map(id => BY[id] ? `<span>${cover(BY[id])}</span>` : "").join("")}</div>
         <div class="plate-trait">Top of the shelf: ${esc(BY[four[0]]?.title || "")}</div>
-        <div class="plate-foot"><span class="wordmark" style="font-size:17px">${APP}<span class="dot"></span></span><span class="muted" style="font-size:12px">${esc(date)}</span></div>
+        <div class="plate-foot">
+          <span><span class="wordmark" style="font-size:17px">${APP}<span class="dot"></span></span><span class="tagline-s" style="display:block;margin-top:2px">Like a friend would.</span></span>
+          <span class="muted" style="font-size:12px">${esc(date)}</span>
+        </div>
       </div>
     </div>
-    <div class="actions" style="margin-top:16px">
+    <div class="actions" style="margin-top:16px;display:flex;gap:10px">
+      <button class="btn" id="shareplate" style="flex:1">Share the card</button>
       <button class="btn ghost" id="copyplate">Copy as text</button>
     </div>
-    <p class="demonote">Screenshot it, send it — your taste, typeset.</p>
+    <p class="demonote">Pin favorites from your shelf (☆) to choose the four.</p>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
+  d.querySelector("#shareplate").onclick = e => sharePlate(e.target, four);
   d.querySelector("#copyplate").onclick = async e => {
     const txt = `My ${APP} reader file: ${title}\nTop of my shelf: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
     try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied ✓"; }
@@ -2305,6 +2512,67 @@ function moodFlow(w){
 }
 
 /* ---------- swipe deck ---------- */
+/* Second-shelf card fronts. Hierarchy: the PERSONAL line (the why-engine speaking to
+   this reader) leads in the pitch slot; the jacket's words sit under it, smaller and
+   labeled — input, not the pitch. Only when the engine has nothing specific to say
+   does the jacket excerpt take the lead, still labeled. Tags are the last resort. */
+const AX_LEX = [
+  [0, +1, /\b(grief|war|death|dying|loss|haunted?|murder|brutal|ghost|tragedy|darkness)\b/i],
+  [0, -1, /\b(charming?|warm(?:th)?|funny|hilarious|joy|delight(?:ful)?|hope(?:ful)?|heartwarming)\b/i],
+  [1, +1, /\b(magic(?:al)?|impossible|dreams?|surreal|uncanny|myth(?:ology)?|otherworldly|strange|fantastical)\b/i],
+  [1, -1, /\b(true story|real[- ]life|history|historian|reporter|investigation|account|document(?:s|ed)?)\b/i],
+  [2, -1, /\b(heist|race|conspiracy|twists?|hunt(?:ed)?|chase|secrets?|escape)\b/i],
+  [2, +1, /\b(lyrical|language|voice|meditation|prose|poetic|sentences)\b/i],
+  [3, +1, /\b(sweeping|saga|generations?|epic|decades|lifetime)\b/i],
+];
+const TAG_LEX = {
+  "love-story": /\b(love|romance|marriage|heart|affair)\b/i,
+  "sci-fi": /\b(space|planets?|galaxy|future|robots?|starship|aliens?)\b/i,
+  "historical": /\b(century|king|queen|empire|wartime|revolution|1[0-9]{3}s?)\b/i,
+  "survival": /\b(surviv\w+|wilderness|ocean|mountains?|stranded|expedition)\b/i,
+  "family-saga": /\b(family|mother|father|sisters?|brothers?|sons?|daughters?)\b/i,
+  "psychology": /\b(mind|memory|obsession|madness|identity)\b/i,
+  "war": /\b(war|soldiers?|battle|army)\b/i,
+  "mystery": /\b(murder|detective|clues?|disappear\w*|vanish\w*)\b/i,
+  "big-ideas": /\b(humankind|civilization|economy|science|revolutions?)\b/i,
+  "funny": /\b(funny|hilarious|comic|wit|absurd)\b/i,
+  "nature": /\b(forest|river|wild|birds?|trees?|landscape)\b/i,
+  "adventure": /\b(journey|voyage|quest|expedition|adventure)\b/i,
+};
+function trimWord(t, n){ return !t || t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, "") + "…"; }
+/* The excerpt is chosen FOR this reader: each sentence of the jacket copy is scored
+   against the taste axes and tag weights, the best one or two (original order) make
+   the card. Deterministic and local; with no signal it reads as printed. */
+function pickJacket(b){
+  const d = b.desc;
+  if(!d) return null;
+  const sents = d.split(/(?<=[.!?…])\s+/).filter(s => s.length > 25);
+  if(sents.length < 2) return trimWord(d, 260);
+  const axW = (i, dir) => dir > 0 ? Math.max(0, S.ax[i] - .5) * 2 : Math.max(0, .5 - S.ax[i]) * 2;
+  const scoreS = s => {
+    let sc = 0;
+    for(const [i, dir, re] of AX_LEX) if(re.test(s)) sc += axW(i, dir);
+    for(const t in TAG_LEX) if((S.tagW[t] || 0) > .5 && TAG_LEX[t].test(s)) sc += Math.min(1.2, S.tagW[t]) * .8;
+    return sc;
+  };
+  const ranked = sents.map((s, i) => ({ s, i, sc: scoreS(s) })).sort((a, z) => z.sc - a.sc || a.i - z.i);
+  if(ranked[0].sc <= 0) return trimWord(d, 260);
+  const chosen = [ranked[0]];
+  if(ranked[1] && ranked[1].sc > 0 && ranked[0].s.length + ranked[1].s.length + 1 <= 260) chosen.push(ranked[1]);
+  return chosen.sort((a, z) => a.i - z.i).map(x => x.s).join(" ");
+}
+function jacketInner(b, sub){
+  const jac = pickJacket(b);
+  if(jac) return `<span class="jlabel">${sub ? "from the jacket" : "From the jacket"}</span>${
+    sub ? esc(jac) : `<span class="jtxt">${esc(jac)}</span>`}`;
+  if(b.desc === undefined && sub) return "";   // copy may still arrive: hold the slot
+  return `<span class="hookline">${esc(b.hook || (b.tags || []).slice(0, 3).join(" · "))}</span>`;
+}
+function t2Block(b, lead){
+  return lead
+    ? `<div class="sell t2lead">${lead}</div><div class="jsub" data-jacket>${jacketInner(b, true)}</div>`
+    : `<div class="sell t2" data-jacket>${jacketInner(b, false)}</div>`;
+}
 function drawDeck(area){
   area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck");
@@ -2321,6 +2589,24 @@ function drawDeck(area){
       rw.innerHTML = "&#10554;";
       rw.onclick = undoSwipe;
       area.querySelector(".deckwrap").appendChild(rw);
+    }
+    /* a second-shelf card with nothing to say — no personal line AND verifiably no
+       jacket copy — steps back in line; it only faces when nothing worded is left */
+    const cur0 = BY[S.deck[S.deckPos]];
+    if(cur0 && !cur0.sell && cur0.desc === null && !frontTeaser(cur0, { hunch: S.hunches.includes(cur0.id) })){
+      const j = S.deck.findIndex((id, i) => i > S.deckPos && !String(id).startsWith("ask:")
+        && BY[id] && (BY[id].sell || BY[id].desc !== null));
+      if(j > 0){ const [lift] = S.deck.splice(j, 1); S.deck.splice(S.deckPos, 0, lift); persist(); }
+    }
+    if(handDone()){
+      deckEl.innerHTML = `<div class="empty handclose">
+        <span class="kicker">Tonight's hand</span>
+        <div class="hc-title h-display">That's the hand for tonight.</div>
+        <p class="hc-line">Five books, picked for you. Come back tomorrow for five more — or keep going, the shelves don't close.</p>
+        <button class="btn ghost" id="keepb">Keep browsing</button>
+      </div>`;
+      deckEl.querySelector("#keepb").onclick = () => { handState().free = true; persist(); paint(); };
+      return;
     }
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
     if(next.length){ noteShown(next[0]); persist(); }
@@ -2364,11 +2650,12 @@ function drawDeck(area){
       c.dataset.bid = b.id;
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
       const tease = frontTeaser(b, { hunch: wager });
+      const mark = top && inHand() ? `Hand ${handState().n + 1} of ${HAND_SIZE}<span class="ht"> · tonight</span>` : "";
       c.innerHTML = `
         <div class="cardinner">
           <div class="cface cfront">
             <span class="badge fold">Save</span><span class="badge pass">Pass</span>
-            <div class="ritual"><span class="htyou">Handed to you</span>${wager ? `<span class="seal2">a hunch</span>` : ""}</div>
+            <div class="ritual"><span class="htyou">Handed to you</span><span class="ritr">${wager ? `<span class="seal2">a hunch</span>` : ""}${mark ? `<span class="handmark">${mark}</span>` : ""}</span></div>
             <div class="top">
               <div class="cov">${cover(b)}</div>
               <div class="tcol">
@@ -2377,9 +2664,8 @@ function drawDeck(area){
                 <div class="rate" data-rate>${rateLineHtml(b)}</div>
               </div>
             </div>
-            ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>`
-                     : `<div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>`}
-            ${tease ? `<div class="tease">${tease}</div>` : ""}
+            ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>` : t2Block(b, tease)}
+            ${b.sell && tease ? `<div class="tease">${tease}</div>` : ""}
             <div class="fliphint">tap for ratings &amp; more</div>
             <div class="acts">
               <button class="actpass" data-flyleft>← Pass</button>
@@ -2416,6 +2702,7 @@ function drawDeck(area){
           tierSheet(b, tier => {
             seedToTier(b.id, tier);
             dropCurrent(b.id);
+            handTick();
             toast(`On your shelf — duel it in from your Reader file.`);
             paint();
           });
@@ -2454,6 +2741,18 @@ function drawDeck(area){
         });
       } else c.style.pointerEvents = "none";
       deckEl.appendChild(c);
+    });
+    // jacket copy: prefetch for the next few second-shelf cards, and when it lands
+    // for a card already up, set the words into the reserved slot in place
+    S.deck.slice(S.deckPos, S.deckPos + 4).forEach(id => {
+      const b2 = BY[id];
+      if(!b2 || b2.sell || b2.desc !== undefined) return;
+      jacketLine(b2).then(() => {
+        if(!deckEl.isConnected) return;
+        const slot = deckEl.querySelector(`.card[data-bid="${CSS.escape(b2.id)}"] [data-jacket]`);
+        if(slot && b2.desc) slot.innerHTML = jacketInner(b2, slot.classList.contains("jsub"));
+        else if(b2.desc === null && S.deck[S.deckPos] === b2.id) paint();   // facing, wordless: let a worded card step up
+      });
     });
     // live-rated books (post-snapshot catalog): fetch Open Library numbers for cards
     // in or near view, then fill the rating lines in place if the card is still up
@@ -2499,6 +2798,7 @@ function wireSwipe(c, b, repaint){
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
     S.deckPos++;
+    handTick();
     extendDeck();
     // every 4th swipe: the undealt deck re-sorts to what the swipes just taught us
     if(S.swipes % 4 === 0 && resortDeck()){
@@ -2755,6 +3055,10 @@ async function loadCatalog2(){
   } catch(e){}
   if(added) migrateDupes();   // an imported edition may now have its catalog twin on the big shelf
   pruneGhosts();              // only now is "not in BY" proof that an id is truly stale
+  if(added){
+    const held = CATALOG.reduce((a, b) => a + (isCompilation(b) ? 1 : 0), 0);
+    if(held) console.info(`[handed] ${held} box sets & compilations held off the deck (still searchable)`);
+  }
   if(added && !SWIPED_SESSION && !String(S.view).startsWith("intro")){
     buildDeck();
     const v = document.querySelector(".view.main");
