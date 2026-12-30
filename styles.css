@@ -1,27 +1,19 @@
-/* Inkling — one phone-shaped stage, stacked full-height views, covers carry the color; chrome stays quiet.
+/* Handed — one phone-shaped stage, stacked full-height views; after-hours warm black, brass the accent.
    Type: Figtree for the app's voice (simple, warm), Source Serif 4 where the books speak. */
+/* After hours is the brand: warm black, brass the only accent. Cream remains as the light theme. */
 :root{
-  /* warm, lamplit cream — bookshop at dusk, not reading room */
+  --paper:#141209; --shelf:#201C0F; --ink:#F2E9D3; --ink2:#AFA37E;
+  --bottle:#30493A; --oxblood:#C4755A; --brass:#E0AC5E; --brass-soft:#CDA54E;
+  --line:#39331F; --wash:#1E1A10; --on-accent:#F6EDD8; --link:#E0AC5E; --btn-border:rgba(224,172,94,.28);
+  --disp:"Source Serif 4",Georgia,serif; --body:"Figtree",system-ui,-apple-system,sans-serif;
+  --r:14px; --shadow:0 14px 40px rgba(0,0,0,.55); color-scheme:dark;
+}
+:root[data-theme="light"]{
+  /* warm, lamplit cream — bookshop by day */
   --paper:#F7EFDE; --shelf:#FFFBF0; --ink:#2A281D; --ink2:#6B6350;
   --bottle:#235040; --oxblood:#8A3A2B; --brass:#7A5A1E; --brass-soft:#CDA54E;
   --line:#E8DDC2; --wash:#F0E6CD; --on-accent:#FFFBF0; --link:#235040; --btn-border:transparent;
-  --disp:"Source Serif 4",Georgia,serif; --body:"Figtree",system-ui,-apple-system,sans-serif;
-  --r:14px; --shadow:0 8px 26px rgba(96,70,28,.13);
-}
-@media (prefers-color-scheme: dark){
-  :root:not([data-theme="light"]){
-    /* after hours, candlelit */
-    --paper:#1C1A12; --shelf:#2A2417; --ink:#F2E9D3; --ink2:#B2A685;
-    --bottle:#30493A; --oxblood:#C4755A; --brass:#E0AC5E; --brass-soft:#CDA54E;
-    --line:#3F3822; --wash:#242013; --on-accent:#F6EDD8; --link:#E0AC5E; --btn-border:rgba(222,207,168,.3);
-    --shadow:0 10px 30px rgba(0,0,0,.5); color-scheme:dark;
-  }
-}
-:root[data-theme="dark"]{
-  --paper:#1C1A12; --shelf:#2A2417; --ink:#F2E9D3; --ink2:#B2A685;
-  --bottle:#30493A; --oxblood:#C4755A; --brass:#E0AC5E; --brass-soft:#CDA54E;
-  --line:#3F3822; --wash:#242013; --on-accent:#F6EDD8; --link:#E0AC5E; --btn-border:rgba(222,207,168,.3);
-  --shadow:0 10px 30px rgba(0,0,0,.5); color-scheme:dark;
+  --shadow:0 8px 26px rgba(96,70,28,.13); color-scheme:light;
 }
 *{box-sizing:border-box; margin:0}
 html,body{height:100%}
@@ -51,9 +43,10 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 }
 
 /* ---------- shared bits ---------- */
-.wordmark{font-family:var(--disp); font-weight:650; letter-spacing:-.018em}
-.dot{display:inline-block; width:.13em; height:.13em; border-radius:50%; background:var(--oxblood);
-  margin-left:.07em; transform:translateY(-.02em)}
+.wordmark{font-family:var(--body); font-weight:700; letter-spacing:.4em; text-transform:uppercase}
+.dot{display:inline-block; width:.16em; height:.16em; border-radius:50%; background:var(--brass);
+  margin-left:-.18em; transform:translateY(-.02em)}
+.tagline-s{font-family:var(--disp); font-style:italic; font-size:12.5px; color:var(--ink2)}
 .btn{display:inline-flex; align-items:center; justify-content:center; gap:8px;
   background:var(--bottle); color:var(--on-accent); font-family:var(--body); font-weight:600;
   font-size:14px; letter-spacing:.04em;
@@ -127,19 +120,37 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rankline{font-family:var(--disp); font-style:italic; font-size:16px; color:var(--oxblood); animation:linein .4s ease-out}
 @keyframes linein{from{opacity:0; transform:translateY(10px)}}
 
+
+/* ---------- the after-hours spine wall (Discover backdrop, dark brand only) ---------- */
+.spinewall{position:absolute; inset:-30px; z-index:0; display:grid; grid-template-columns:repeat(4,1fr);
+  gap:14px; padding:10px; filter:blur(1.5px) saturate(.9); opacity:.55; transform:rotate(-4deg) scale(1.12);
+  pointer-events:none}
+.spinewall .sp{border-radius:6px; display:flex; align-items:center; justify-content:center; text-align:center;
+  padding:10px; font-family:var(--disp); font-size:11px; line-height:1.3; color:rgba(242,233,211,.7);
+  text-transform:uppercase; letter-spacing:.04em; overflow:hidden}
+.wallveil{position:absolute; inset:0; z-index:0; pointer-events:none;
+  background:linear-gradient(180deg, rgba(20,18,9,.34) 0%, rgba(20,18,9,.76) 26%, rgba(20,18,9,.95) 50%, var(--paper) 70%)}
+:root[data-theme="light"] .spinewall, :root[data-theme="light"] .wallveil{display:none}
+.view{isolation:isolate}
+.view > :not(.spinewall):not(.wallveil){position:relative; z-index:1}
+
 /* ---------- main app chrome ---------- */
 .topbar{display:flex; align-items:center; justify-content:space-between; padding:14px 20px 8px}
-.topbar .wordmark{font-size:25px}
+.topbar .wordmark{font-size:14.5px; padding-top:3px}
+.topbar .brandcol{display:flex; flex-direction:column; gap:3px; min-width:0}
 .tabbar{display:flex; border-top:1px solid var(--line); background:var(--paper)}
 .tabbar button{flex:1; padding:11px 0 calc(11px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:3px;
   align-items:center; font-size:11px; letter-spacing:.09em; text-transform:uppercase; font-weight:600; color:var(--ink2); position:relative}
-.tabbar button[aria-selected="true"]{color:var(--oxblood)}
+.tabbar button[aria-selected="true"]{color:var(--link)}
 .tabbar svg{width:23px; height:23px; stroke:currentColor; fill:none; stroke-width:1.8}
 .modes{display:flex; gap:8px; overflow-x:auto; padding:8px 20px 12px; scrollbar-width:none;
   mask-image:linear-gradient(to right, black calc(100% - 26px), transparent);
   -webkit-mask-image:linear-gradient(to right, black calc(100% - 26px), transparent)}
 .modes::-webkit-scrollbar{display:none}
-.modes .chip{flex:none}
+.modes .chip{flex:none; background:none; border:none; padding:4px 2px 7px; border-radius:0; font-size:12px;
+  font-weight:700; letter-spacing:.13em; text-transform:uppercase; color:var(--ink2); border-bottom:2px solid transparent}
+.modes .chip[aria-pressed="true"]{background:none; color:var(--ink); border-bottom-color:var(--brass)}
+.modes{gap:20px}
 .tastebar{padding:0 20px 12px; display:flex; flex-direction:column; gap:2px}
 .tastebar em{color:var(--ink); transition:opacity .26s; font-family:var(--disp); font-style:italic; font-size:15.5px; line-height:1.3}
 
@@ -159,48 +170,80 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .cface{position:absolute; inset:0; backface-visibility:hidden; -webkit-backface-visibility:hidden;
   background:var(--shelf); border:1px solid var(--line); border-radius:20px; box-shadow:var(--shadow);
   display:flex; flex-direction:column; overflow:hidden}
-.card .cov{position:relative; flex:1 1 auto; min-height:max(72px, 18cqh); max-height:65%; background:var(--wash); overflow:hidden}
+/* front face: brass-ringed panel; the pitch is the hero, the cover a small plate beside the title */
+.cfront{padding:16px 18px 14px}
+.deckwrap .cface{box-shadow:0 26px 54px rgba(0,0,0,.45), 0 0 0 1px rgba(224,172,94,.18)}
+:root[data-theme="light"] .deckwrap .cface{box-shadow:var(--shadow)}
+.card .ritual{display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:14px}
+.card .htyou{font-size:9.5px; font-weight:700; letter-spacing:.2em; text-transform:uppercase; color:var(--brass);
+  border:1px solid color-mix(in srgb, var(--brass) 40%, transparent); padding:5px 10px; border-radius:999px; white-space:nowrap}
+.card .seal2{font-family:var(--disp); font-style:italic; font-size:12px; color:var(--brass)}
+.card .top{display:flex; gap:14px; align-items:flex-start}
+.card .cov{position:relative; flex:none; width:92px; aspect-ratio:2/3; border-radius:5px; background:var(--wash);
+  overflow:hidden; box-shadow:0 10px 24px rgba(0,0,0,.35)}
 .card .cov img{width:100%; height:100%; object-fit:cover; pointer-events:none}
-/* the deck card shows the whole cover (title art intact) over a soft blur of itself,
-   and the cover flexes to absorb whatever height the pitch text leaves free */
-.covw .covbg{display:none}
 .card .cov .covw .covbg{display:block; object-fit:cover; filter:blur(16px) saturate(1.06); transform:scale(1.18); opacity:.6}
 .card .cov .covw img:not(.covbg){object-fit:contain}
-.card .meta{padding:13px 16px 14px; display:flex; flex-direction:column; gap:5px}
-.card .meta .rate{font-size:13px; color:var(--ink2); font-variant-numeric:tabular-nums}
-.card .meta .rate:empty{display:none}
-.card .meta .rate b{color:var(--ink); font-weight:600}
-.card .meta .tease{font-size:13px; line-height:1.45; color:var(--ink2)}
-.card .meta .tease b{color:var(--ink); font-weight:600}
-.card .meta .trow{display:flex; gap:10px; align-items:flex-start; justify-content:space-between}
-.card .meta .t{font-family:var(--disp); font-size:19px; font-weight:600; line-height:1.15}
-.card .meta .a{font-size:14px; color:var(--ink2); margin-top:2px}
-.card .meta .hook{font-family:var(--disp); font-size:15px; font-style:italic; line-height:1.4}
-.card .meta .hook:empty{display:none}
-.card .meta .sell{font-size:13.5px; line-height:1.52; color:var(--ink)}
-.card .meta .sell b{font-weight:650}
-/* short cards shed gracefully, never mid-sentence: chips first, then the hook
-   (the sell is the pitch and always survives whole) */
-@container (max-height:600px){ .card .meta .hook.optional{display:none} }
-@container (max-height:500px){
-  .card .meta{gap:4px; padding:10px 14px 11px}
-  .card .meta .t{font-size:16px}
-  .card .meta .hook{font-size:13.5px}
-  .card .meta .sell{font-size:12.5px; line-height:1.45}
-  .card .meta .tease{font-size:12px; line-height:1.4}
+.card .tcol{flex:1; min-width:0; padding-top:2px; display:flex; flex-direction:column; gap:4px}
+.card .tcol .t{font-family:var(--disp); font-size:18px; font-weight:600; line-height:1.18; letter-spacing:-.01em}
+.card .tcol .a{font-size:12.5px; color:var(--ink2)}
+.card .tcol .rate{font-size:12.5px; color:var(--ink2); font-variant-numeric:tabular-nums}
+.card .tcol .rate:empty{display:none}
+.card .tcol .rate b{color:var(--ink); font-weight:600}
+.card .readchip{align-self:flex-start; margin-top:4px; font-size:12px; padding:6px 11px; color:var(--ink2);
+  background:none; border:1px solid var(--line)}
+/* C's voice: the hand-sell is the largest text on the card */
+.card .sell{margin-top:16px; font-family:var(--disp); font-size:19.5px; line-height:1.54; color:var(--ink);
+  letter-spacing:.1px}
+.card .sell b{font-weight:600; color:color-mix(in srgb, var(--ink) 86%, #fff)}
+:root[data-theme="light"] .card .sell b{color:var(--ink); font-weight:650}
+.card .hook{margin-top:16px; font-family:var(--disp); font-size:16px; font-style:italic; line-height:1.5; color:var(--ink)}
+.card .hook:empty{display:none}
+.card .tease{margin-top:13px; padding-top:12px; border-top:1px solid var(--line); font-size:12.5px; line-height:1.5; color:var(--ink2)}
+.card .tease b{color:var(--brass); font-weight:600}
+:root[data-theme="light"] .card .tease b{color:var(--ink)}
+.card .fliphint{margin-top:auto; padding-top:8px; text-align:center; font-size:10.5px; letter-spacing:.08em;
+  text-transform:uppercase; color:var(--ink2); opacity:.65}
+.card .acts{display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:9px}
+.card .actpass{font-size:13.5px; font-weight:500; color:var(--ink2); padding:6px 2px}
+.card .actsave{font-size:14px; font-weight:600; color:var(--brass); padding:6px 2px}
+:root[data-theme="light"] .card .actsave{color:var(--bottle)}
+
+/* degradation ladder, re-derived for the pitch-first geometry — type tightens, nothing truncates.
+   card height tracks the deck: ~540 on a tall phone, ~385 at 390x660, ~285 at 375x550 */
+@container (max-height:480px){
+  .card .sell{font-size:17px; line-height:1.5; margin-top:12px}
+  .card .hook{font-size:15px}
+  .card .tcol .t{font-size:16px}
+  .card .cov{width:76px}
+  .card .ritual{margin-bottom:10px}
+  .cfront{padding:14px 16px 12px}
 }
-@container (max-height:440px){
-  .card .cov{min-height:52px}
-  .card .meta .fliphint{display:none}
-  .card .meta{gap:3px; padding:9px 13px 10px}
-  .card .meta .sell{font-size:12px; line-height:1.42}
+@container (max-height:420px){
+  .card .fliphint{display:none}
+  .card .acts{margin-top:auto}
+  .card .sell{font-size:14.5px; line-height:1.46; margin-top:10px}
+  .card .hook{font-size:13.5px; margin-top:10px}
+  .card .cov{width:62px}
+  .card .tcol{gap:3px}
+  .card .tcol .t{font-size:14.5px}
+  .card .tcol .a, .card .tcol .rate{font-size:11.5px}
+  .card .tease{font-size:11.5px; margin-top:8px; padding-top:7px}
+  .card .ritual{margin-bottom:8px}
+  .card .htyou{font-size:8.5px; padding:4px 8px}
+  .card .readchip{font-size:11.5px; padding:5px 9px}
 }
-@container (max-height:375px){
-  .card .meta .tease{display:none}
+@container (max-height:330px){
+  .card .ritual{display:none}
+  .card .tease{display:none}
+  .card .sell{font-size:13px; line-height:1.4; margin-top:8px}
+  .card .tcol .t{font-size:13px}
+  .card .cov{width:50px}
+  .cfront{padding:11px 13px 10px}
+  .card .acts{padding-top:6px}
+  .card .readchip{font-size:11px; padding:4px 8px}
 }
-.readchip{flex:none; font-size:12px; font-weight:600; padding:7px 11px; color:var(--ink2);
-  border:1px solid var(--line); background:var(--paper); border-radius:999px}
-.card .badge{position:absolute; top:14px; padding:7px 14px; border-radius:10px; font-family:var(--body);
+.card .badge{position:absolute; top:14px; z-index:3; padding:7px 14px; border-radius:10px; font-family:var(--body);
   font-size:15px; font-weight:700; letter-spacing:.04em; opacity:0; transform:rotate(-8deg); transition:opacity .1s; pointer-events:none}
 /* Save sits LEFT (card moves right, label stays in view); Pass sits RIGHT. */
 .card .badge.fold{left:14px; color:var(--on-accent); background:var(--oxblood)}
@@ -213,11 +256,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   padding:6px 13px 6px 7px; font-size:11.5px; letter-spacing:.1em; text-transform:uppercase; font-weight:600}
 .seal i{width:18px; height:18px; border-radius:50%; background:var(--oxblood);
   box-shadow:inset 0 0 0 2.5px color-mix(in srgb, var(--oxblood) 60%, #000 12%), inset 2px 2px 3px rgba(255,255,255,.22)}
-.deckhint{position:absolute; left:50%; bottom:12px; transform:translateX(-50%); background:rgba(13,17,14,.78);
-  color:#F0E8D6; font-size:13px; padding:7px 15px; border-radius:999px; white-space:nowrap; pointer-events:none}
-.empty{flex:1; display:flex; flex-direction:column; gap:12px; align-items:center; justify-content:center;
-  text-align:center; padding:30px; color:var(--ink2); font-family:var(--disp); font-style:italic; font-size:17px}
-
 /* the card's back: the real detail surface */
 .cback{transform:rotateY(180deg); padding:0; text-align:left; overflow:hidden; display:flex; flex-direction:column}
 .backbar{flex:none; display:flex; align-items:center; padding:10px 12px 4px; position:relative; z-index:3}
@@ -420,8 +458,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   .topbar{padding-top:8px}
   .modes{padding-bottom:8px}
   .tastebar{padding-bottom:8px}
-  .card .meta{gap:4px; padding:11px 14px 12px}
-  .card .meta .t{font-size:17px}
+  .cfront{padding:13px 15px 12px}
   .splash .spines{height:56px; margin-bottom:12px}
 }
 

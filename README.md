@@ -1,6 +1,6 @@
-# Gloaming
+# Handed
 
-**The gloaming is the hour you finally pick up your book.** A book-taste app: rank everything you've read two at a time — like you'd argue it out with a friend — and get hand-sell recommendations that cite *your* behavior, not an algorithm's shrug.
+**Handed is the hand-sell, digitized** — the moment a bookseller who knows you presses the right book into your hands. Rank everything you've read two at a time — like you'd argue it out with a friend — and get recommendations that cite *your* behavior, not an algorithm's shrug. Tagline: *Like a friend would.* The look is the after-hours bookshop: warm black, brass, one book pulled into the light.
 
 ## How it works
 

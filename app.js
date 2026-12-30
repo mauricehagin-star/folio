@@ -1,10 +1,10 @@
-/* Gloaming — a real, installable book-taste app. Plain JS, no build step.
+/* Handed — a real, installable book-taste app. Plain JS, no build step.
    Real: Open Library search + covers, Goodreads CSV import, pairwise stack-ranking,
    localStorage persistence. Recommendations draw on a curated catalog with real
    Goodreads rating distributions plus anything you add. */
 "use strict";
 
-const APP = "Gloaming";
+const APP = "Handed";
 const app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let CATALOG = [], BY = {};
@@ -261,7 +261,7 @@ function backRateHtml(b){
 
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
    direct product page. AFF holds affiliate tags — fill in later, links work without. */
-const AFF = { amazon: "" };   // e.g. "gloaming0a-20" once the affiliate account exists
+const AFF = { amazon: "" };   // e.g. "handed0a-20" once the affiliate account exists
 function isbn10of(b){
   if(b.isbn10) return b.isbn10;
   const s = b.isbn13;
@@ -515,8 +515,12 @@ function score(b, {wild=false, mood=null, recency=false} = {}){
     const age = new Date().getFullYear() - +b.year;
     if(age >= 0 && age <= 3) rec = 0.12 * (1 - age / 4);
   }
-  return wild ? sim*1.45 - Math.max(0,tagScore)*1.1 + prior + lifeScore*0.5
-              : sim*1.0 + tagScore*0.85 + prior + lifeScore + rec;
+  // counter stock: hand-sold books carry a pitch, the thing the app exists for.
+  // A small constant lean keeps them ahead of rating-inflated long-tail entries
+  // (box sets, study bibles) on cold decks, while any real taste signal still outranks it.
+  const counter = b.sell ? 0.15 : 0;
+  return wild ? sim*1.45 - Math.max(0,tagScore)*1.1 + prior + lifeScore*0.5 + counter
+              : sim*1.0 + tagScore*0.85 + prior + lifeScore + rec + counter;
 }
 function deckOpts(){ return { wild: S.mode === "surprise", recency: S.mode === "foryou" }; }
 /* ---------- exposure memory: how soon a book may come back to the counter ---------- */
@@ -1548,8 +1552,8 @@ const VIEWS = {
       .map(([c,h],i) => `<i class="spine" style="background:${c};height:${h}px;animation-delay:${i*70}ms"></i>`).join("");
     el.innerHTML = `
       <div class="spines" aria-hidden="true">${spines}</div>
-      <div class="wordmark" style="font-size:54px">${APP}<span class="dot"></span></div>
-      <p class="tagline">Handed to you, like a friend would.</p>
+      <div class="wordmark" style="font-size:30px">${APP}<span class="dot"></span></div>
+      <p class="tagline">Like a friend would.</p>
       <button class="btn" id="go">Build my shelf</button>
       <button class="btn quiet alt" id="skip">Just show me books</button>`;
     el.querySelector("#go").onclick = () => setView("build");
@@ -1769,7 +1773,7 @@ const VIEWS = {
   main(el){
     el.innerHTML = `
       <div class="topbar">
-        <span class="wordmark">${APP}<span class="dot"></span></span>
+        <span class="brandcol"><span class="wordmark">${APP}<span class="dot"></span></span><span class="tagline-s">Like a friend would.</span></span>
         <span style="display:flex;gap:2px;align-items:center">
           <button class="btn quiet" id="addbk" style="padding:6px 10px;font-weight:600">+ Add</button>
           <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 10px">◐</button>
@@ -1784,16 +1788,33 @@ const VIEWS = {
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
     el.querySelector("#themeb").onclick = () => {
       const r = document.documentElement;
-      const cur = r.getAttribute("data-theme");
-      const dark = matchMedia("(prefers-color-scheme: dark)").matches;
-      r.setAttribute("data-theme", (cur ? cur === "dark" : dark) ? "light" : "dark");
+      const next = r.getAttribute("data-theme") === "light" ? "dark" : "light";
+      if(next === "dark") r.removeAttribute("data-theme"); else r.setAttribute("data-theme", "light");
+      try{ localStorage.setItem("handed-theme", next); }catch(e){}
     };
     el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { S.tab = t.dataset.tab; paintTab(el); });
     paintTab(el);
     if(S.saved.length) bumpBadge();
   },
 };
+const SPINE_HUES = ["#273F56","#5B2B22","#2E4A3C","#4C3A58","#6E5212","#35494F","#56262F","#24523F",
+  "#473B2A","#2C3A5E","#5F4A1C","#3E2D4C","#315247","#5B3326","#28415C","#51442B"];
+function spineWall(view){
+  view.querySelectorAll(".spinewall,.wallveil").forEach(x => x.remove());
+  if(S.tab !== "discover") return;
+  const titles = [];
+  for(const id of [...S.deck.slice(S.deckPos + 1), ...S.saved, ...rankAll()]){
+    const t = BY[id]?.title; if(t && !titles.includes(t)) titles.push(t);
+    if(titles.length >= 16) break;
+  }
+  while(titles.length < 16) titles.push("");
+  const wall = document.createElement("div"); wall.className = "spinewall"; wall.setAttribute("aria-hidden", "true");
+  wall.innerHTML = titles.map((t, i) => `<div class="sp" style="background:${SPINE_HUES[i % SPINE_HUES.length]}">${esc(shortT(t))}</div>`).join("");
+  const veil = document.createElement("div"); veil.className = "wallveil"; veil.setAttribute("aria-hidden", "true");
+  view.prepend(veil); view.prepend(wall);
+}
 function paintTab(el){
+  spineWall(el);
   el.querySelectorAll("[role=tab]").forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === S.tab)));
   const w = el.querySelector("#tabwrap"); w.innerHTML = "";
   TABS[S.tab](w);
@@ -2346,23 +2367,24 @@ function drawDeck(area){
       c.innerHTML = `
         <div class="cardinner">
           <div class="cface cfront">
-            <div class="cov">${cover(b)}
-              ${wager ? `<span class="seal"><i></i>a hunch</span>` : ""}
-              <span class="badge fold">Save</span><span class="badge pass">Pass</span>
-            </div>
-            <div class="meta">
-              <div class="trow">
-                <div style="min-width:0">
-                  <div class="t">${esc(b.title)}</div>
-                  <div class="a">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
-                </div>
-                <button class="chip readchip" data-read>I've read this</button>
+            <span class="badge fold">Save</span><span class="badge pass">Pass</span>
+            <div class="ritual"><span class="htyou">Handed to you</span>${wager ? `<span class="seal2">a hunch</span>` : ""}</div>
+            <div class="top">
+              <div class="cov">${cover(b)}</div>
+              <div class="tcol">
+                <div class="t">${esc(b.title)}</div>
+                <div class="a">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+                <div class="rate" data-rate>${rateLineHtml(b)}</div>
               </div>
-              <div class="rate" data-rate>${rateLineHtml(b)}</div>
-              ${b.sell ? `<div class="hook optional">${esc(b.hook || "")}</div><div class="sell">${sellHtml(b.sell)}</div>`
-                       : `<div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>`}
-              ${tease ? `<div class="tease">${tease}</div>` : ""}
-              <div class="fliphint">tap for ratings &amp; more</div>
+            </div>
+            ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>`
+                     : `<div class="hook">${esc(b.hook || (b.tags||[]).slice(0,3).join(" · "))}</div>`}
+            ${tease ? `<div class="tease">${tease}</div>` : ""}
+            <div class="fliphint">tap for ratings &amp; more</div>
+            <div class="acts">
+              <button class="actpass" data-flyleft>← Pass</button>
+              <button class="chip readchip" data-read>I've read this</button>
+              <button class="actsave" data-flyright>Save →</button>
             </div>
           </div>
           <div class="cface cback">
@@ -2386,12 +2408,9 @@ function drawDeck(area){
           </div>
         </div>`;
       if(top){
-        if(S.saved.length + S.passes.length === 0){
-          const hint = document.createElement("div"); hint.className = "deckhint";
-          hint.textContent = "← pass · save →";
-          c.querySelector(".cfront .cov").appendChild(hint);
-        }
         wireSwipe(c, b, paint);
+        c.querySelector("[data-flyleft]").addEventListener("click", e => { e.stopPropagation(); c._fly(-1); });
+        c.querySelector("[data-flyright]").addEventListener("click", e => { e.stopPropagation(); c._fly(1); });
         const readIt = e => {
           e.stopPropagation();
           tierSheet(b, tier => {
