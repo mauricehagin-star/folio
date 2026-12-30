@@ -8,6 +8,23 @@ const APP = "Gloaming";
 const app = document.getElementById("app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let CATALOG = [], BY = {};
+/* Fast lookups over the whole shelf (10k books): fingerprint → book and isbn13 → book,
+   maintained by registerCatalog so adopt/merge never scan the array. */
+const CAT_FP = new Map(), CAT_ISBN = new Map();
+function registerCatalog(list){
+  let added = 0;
+  for(const b of list){
+    if(!b || !b.id || BY[b.id]) continue;
+    delete b.prices;
+    const fp = fpOf(b);
+    if(CAT_FP.has(fp)) continue;             // the premium copy stays the only copy
+    CATALOG.push(b); BY[b.id] = b;
+    CAT_FP.set(fp, b);
+    if(b.isbn13 && !CAT_ISBN.has(b.isbn13)) CAT_ISBN.set(b.isbn13, b);
+    added++;
+  }
+  return added;
+}
 
 /* ---------- state ---------- */
 function freshState(){
@@ -108,7 +125,7 @@ function hash32(s){ let h = 7; for(const c of String(s)) h = (Math.imul(h, 31) +
    every layer (adopt, deck, fresh merge, boot migration) decides two records are one book. */
 function normT(s){ return String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
 function stripTitle(t){ return normT(String(t ?? "").split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")); }
-function fpOf(b){ return stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || ""); }
+function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || "")); }
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
 function fmtCount(n){ return n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
 function toast(msg){
@@ -118,6 +135,7 @@ function toast(msg){
 }
 /* one-level rewind for a wrong swipe: session-only, cleared on a fresh deal */
 let LAST_SWIPE = null;
+let SWIPED_SESSION = false;   // once the reader starts playing a hand, the big shelf won't rebuild it
 function undoSwipe(){
   if(!LAST_SWIPE) return;
   const { id, dir, wasSaved, wasPassed, meta } = LAST_SWIPE; LAST_SWIPE = null;
@@ -892,12 +910,16 @@ function moodPicks(text){
     .map(b => [score(b), b]).sort((a,z) => z[0]-a[0]).slice(0, 44).map(x => x[1]);
   const words = text.toLowerCase().split(/\W+/).filter(w => w.length > 3);
   const hit = b => words.reduce((a,w) => a + ((b.tags||[]).join(" ").includes(w) || (b.hook||"").toLowerCase().includes(w) || (b.adjs||"").includes(w) ? 1 : 0), 0);
+  // tier-2 books carry no written adjectives: each frame has a complete adjs-free form
   const CLAUSES = [
-    b => `${(b.adjs||"the right kind of").split(" · ")[0]} and ${(b.adjs||"· true").split(" · ")[1]} — the shelf we'd walk you to for that.`,
-    b => `Our first instinct for tonight: ${(b.adjs||"this").split(" · ")[0]}, no second-guessing.`,
+    b => { const [x, y] = (b.adjs || "").split(" · ");
+      return x && y ? `${x} and ${y} — the shelf we'd walk you to for that.` : `The shelf we'd walk you to for exactly that.`; },
+    b => { const [x] = (b.adjs || "").split(" · ");
+      return x ? `Our first instinct for tonight: ${x}, no second-guessing.` : `Our first instinct for tonight, no second-guessing.`; },
     b => `Less obvious, but it fits your words.`,
     b => `If tonight goes the way you described, this is the one still in your hands at 1am.`,
-    b => `A ${(b.adjs||"fitting").split(" · ")[0]} answer to exactly what you asked.`,
+    b => { const [x] = (b.adjs || "").split(" · ");
+      return x ? `A ${x} answer to exactly what you asked.` : `A straight answer to exactly what you asked.`; },
   ];
   // claim a fit only when the words actually hit; otherwise say so honestly
   const SOFT = [
@@ -946,6 +968,59 @@ function rankResults(books, q){
   };
   return books.map(b => [sc(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 8).map(x => x[1]);
 }
+/* The shelf we already hold answers first — instantly, offline included; Open Library
+   then appends the editions we don't carry. */
+function localSearch(q){
+  const ql = normT(q);
+  if(ql.length < 3) return [];
+  const hits = [];
+  for(const b of CATALOG){
+    const t = normT(b.title);
+    const m = t === ql ? 5 : t.startsWith(ql) ? 4 : t.includes(ql) ? 2
+            : normT(b.author).includes(ql) ? 1.2 : 0;
+    if(m) hits.push([m + Math.log10((b.ratings_count || 0) + 1) * 0.25, b]);
+  }
+  return hits.sort((a, z) => z[0] - a[0]).slice(0, 6).map(x => x[1]);
+}
+/* ---------- jacket copy (Open Library) ----------
+   The 233 premium books carry a written hand-sell; the second shelf doesn't, so a
+   book's detail sheet lazily asks Open Library for its real description — the
+   jacket's own words, trimmed to a taste, cached in localStorage, silently absent
+   when the shelves don't have it. */
+const DESC_KEY = "old-desc-v1", DESC_CAP = 150;
+function descOf(j){ const d = j && j.description; return d ? (typeof d === "string" ? d : d.value) : null; }
+async function jacketLine(b){
+  if(b.desc !== undefined) return b.desc;
+  const key = b.isbn13 ? "i" + b.isbn13 : b.olid ? "w" + b.olid : null;
+  if(!key) return null;
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem(DESC_KEY)) || {}; } catch(e){}
+  if(key in cache) return (b.desc = cache[key]);
+  let txt = null;
+  try {
+    let work = b.olid ? "/works/" + b.olid : null;
+    if(!work){
+      const ed = await (await fetch(`https://openlibrary.org/isbn/${b.isbn13}.json`)).json();
+      txt = descOf(ed);
+      work = ed.works && ed.works[0] && ed.works[0].key;
+    }
+    if(!txt && work) txt = descOf(await (await fetch(`https://openlibrary.org${work}.json`)).json());
+  } catch(e){ return null; }   // offline or OL down: don't cache the miss, try another day
+  if(txt){
+    txt = txt.split(/\n----|\n\n[A-Z ]+:|(?:^|\n)Source:/)[0]           // OL footers and source notes
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[\d+\]/g, "")  // markdown links, footnote refs
+      .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
+      .replace(/\s+/g, " ").trim();
+    if(txt.length > 300) txt = txt.slice(0, 300).replace(/\s+\S*$/, "") + "…";
+    if(txt.length < 40) txt = null;   // a stub ("1st ed.") isn't jacket copy
+  }
+  b.desc = txt || null;
+  const keys = Object.keys(cache);
+  if(keys.length >= DESC_CAP) keys.slice(0, keys.length - DESC_CAP + 1).forEach(k => delete cache[k]);
+  cache[key] = b.desc;
+  try { localStorage.setItem(DESC_KEY, JSON.stringify(cache)); } catch(e){}
+  return b.desc;
+}
 let searchCtl = null;
 async function olSearch(q, {limit = 20, rank = true} = {}){
   if(searchCtl) searchCtl.abort();
@@ -961,10 +1036,13 @@ function adopt(b){
   // prefer our catalog copy when it's the same book (richer data) — editions differ in
   // ISBN and carry subtitles, so match on fingerprint, then on stripped-title prefix
   const fp = fpOf(b), st = stripTitle(b.title), sn = normT(b.author).split(" ").pop() || "";
-  const hitC = CATALOG.find(c => {
-    if(b.isbn13 && c.isbn13 === b.isbn13) return true;
-    if(fpOf(c) === fp) return true;
-    if(!sn || normT(c.author).split(" ").pop() !== sn) return false;
+  // an isbn join must also look like the same book: isbn columns in the wild are noisy
+  // enough to hand one work another's number (seen in the snapshot data itself)
+  const iHit = b.isbn13 && CAT_ISBN.get(b.isbn13);
+  const iOk = iHit && (fpOf(iHit) === fp ||
+    (stripTitle(iHit.title).startsWith(st) || st.startsWith(stripTitle(iHit.title))) && st.length >= 4);
+  const hitC = (iOk ? iHit : null) || CAT_FP.get(fp) || CATALOG.find(c => {
+    if(!sn || (c._sn ?? (c._sn = normT(c.author).split(" ").pop() || "")) !== sn) return false;
     const cs = stripTitle(c.title);
     return cs.length >= 4 && st.length >= 4 && (cs.startsWith(st) || st.startsWith(cs));
   });
@@ -1523,31 +1601,46 @@ const VIEWS = {
       const v = q.value.trim();
       if(v.length < 3){ res.innerHTML = ""; return; }
       t = setTimeout(async () => {
-        res.innerHTML = `<div class="empty" style="padding:14px;font-size:14.5px">Searching the stacks…</div>`;
+        const rowFor = bb => {
+          const row = document.createElement("div"); row.className = "rowb";
+          row.innerHTML = `${cover(bb)}<div class="ri">
+              <div class="t">${esc(bb.title)}</div>
+              <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
+              <div class="sub nw">${bb.rating ? `${stars(bb.rating)} ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
+            </div>
+            <button class="chip achip" style="flex:none">${known(bb.id) ? "On your shelf ✓" : "I read it"}</button>`;
+          const btn = row.querySelector("button");
+          if(!known(bb.id)) btn.onclick = () => tierSheet(bb, tier => {
+            seedToTier(bb.id, tier);
+            btn.textContent = "On your shelf ✓"; btn.onclick = null;
+            toast(`${bb.title} — on the shelf. Ranking comes next.`);
+            bump();
+          });
+          row.querySelector(".ri").onclick = () => openSheet(bb);
+          return row;
+        };
+        // our own shelves answer first, instantly; Open Library appends what we don't carry
+        const shown = new Set();
+        res.innerHTML = "";
+        localSearch(v).forEach(bb => { shown.add(fpOf(bb)); res.appendChild(rowFor(bb)); });
+        const wait = document.createElement("div");
+        wait.className = "empty"; wait.style.cssText = "padding:14px;font-size:14.5px";
+        wait.textContent = shown.size ? "Checking the wider stacks…" : "Searching the stacks…";
+        res.appendChild(wait);
         try {
           const books = await olSearch(v);
-          res.innerHTML = "";
+          wait.remove();
           books.forEach(b => {
-            const id0 = adopt(b), bb = BY[id0];
-            const row = document.createElement("div"); row.className = "rowb";
-            row.innerHTML = `${cover(bb)}<div class="ri">
-                <div class="t">${esc(bb.title)}</div>
-                <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
-                <div class="sub nw">${bb.rating ? `${stars(bb.rating)} ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
-              </div>
-              <button class="chip achip" style="flex:none">${known(id0) ? "On your shelf ✓" : "I read it"}</button>`;
-            const btn = row.querySelector("button");
-            if(!known(id0)) btn.onclick = () => tierSheet(bb, tier => {
-              seedToTier(id0, tier);
-              btn.textContent = "On your shelf ✓"; btn.onclick = null;
-              toast(`${bb.title} — on the shelf. Ranking comes next.`);
-              bump();
-            });
-            row.querySelector(".ri").onclick = () => openSheet(bb);
-            res.appendChild(row);
+            const bb = BY[adopt(b)];
+            if(shown.has(fpOf(bb))) return;
+            shown.add(fpOf(bb)); res.appendChild(rowFor(bb));
           });
-          if(!books.length) res.innerHTML = `<div class="empty" style="padding:14px">Nothing by that name — try the author?</div>`;
-        } catch(e){ if(e.name !== "AbortError") res.innerHTML = `<div class="empty" style="padding:14px">The stacks aren't answering. Check your connection and try again.</div>`; }
+          if(!res.children.length) res.innerHTML = `<div class="empty" style="padding:14px">Nothing by that name — try the author?</div>`;
+        } catch(e){
+          if(e.name === "AbortError") return;
+          wait.remove();
+          if(!res.children.length) res.innerHTML = `<div class="empty" style="padding:14px">The stacks aren't answering. Check your connection and try again.</div>`;
+        }
       }, 350);
     };
     el.querySelector("#scanb")?.addEventListener("click", scanFlow);
@@ -2378,6 +2471,7 @@ function wireSwipe(c, b, repaint){
     c.style.transform = `translate(${dir*560}px,${dy*0.3 - 30}px) rotate(${dir*14}deg)`;
     c.style.opacity = "0";
     keepLive(b.id);
+    SWIPED_SESSION = true;
     LAST_SWIPE = { id: b.id, dir, wasSaved: S.saved.includes(b.id), wasPassed: S.passes.includes(b.id), meta: S.savedMeta[b.id] };
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
@@ -2492,6 +2586,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <h3>Why you, specifically</h3>
     <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
 
+    <div data-jacket></div>
     <div data-shdist>${sheetDistHtml(b)}</div>
 
     <h3 id="buy">Get a copy</h3>
@@ -2531,6 +2626,10 @@ function openSheet(b, { scrollBuy = false } = {}){
     if(!ok || !d.isConnected) return;
     d.querySelector("[data-shrate]").innerHTML = sheetRateHtml(b);
     d.querySelector("[data-shdist]").innerHTML = sheetDistHtml(b);
+  });
+  if(!b.sell) jacketLine(b).then(txt => {
+    const slot = d.isConnected && txt ? d.querySelector("[data-jacket]") : null;
+    if(slot) slot.innerHTML = `<h3>From the jacket</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(txt)}</div>`;
   });
   if(scrollBuy) requestAnimationFrame(() => {
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
@@ -2579,19 +2678,17 @@ function openSheet(b, { scrollBuy = false } = {}){
 async function boot(){
   try {
     const r = await fetch("books.json");
-    CATALOG = await r.json();
+    registerCatalog(await r.json());
   } catch(e){
     app.innerHTML = `<div class="empty">The shelf wobbled. Give us a second, then reload.</div>`;
     return;
   }
-  CATALOG.forEach(b => { delete b.prices; BY[b.id] = b; });
   loadFreshCache();   // re-register cached live books before persisted state is filtered against BY
   restore();
   Object.values(S.extra || {}).forEach(b => { if(b && b.id) BY[b.id] = b; });
   migrateDupes();   // imported editions that duplicate a catalog book collapse onto it
-  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
-  for(const k of ["saved","passes"]) S[k] = (S[k]||[]).filter(id => BY[id]);
-  S.placeQueue = (S.placeQueue || []).filter(e => e && BY[e.id] && readSet().has(e.id));
+  // NOTE: shelves/saved/queue are NOT pruned against BY here — ids that live on the
+  // lazy second shelf aren't registered yet. pruneGhosts() runs once catalog2 settles.
   S.deck = (S.deck||[]).filter(id => BY[id] || (typeof id === "string" && id.startsWith("ask:")
     && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id))));
   if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
@@ -2620,5 +2717,36 @@ async function boot(){
       hadSW = true;
     });
   }
+  loadCatalog2();
+}
+/* ---------- the second shelf: the goodbooks-10k snapshot, lazy-loaded ----------
+   books.json (233 hand-sold books) boots the app instantly; catalog2.json (~9.6k more,
+   same real Goodreads distributions) streams in behind it. If the fetch fails the app
+   simply runs on the first shelf — no error, no wait. The deck is rebuilt over the
+   full pool only when the reader hasn't swiped yet this session, so a hand mid-play
+   is never yanked away. */
+async function loadCatalog2(){
+  let added = 0;
+  try {
+    const r = await fetch("catalog2.json");
+    if(r.ok){
+      const more = await r.json();
+      if(Array.isArray(more)) added = registerCatalog(more);
+    }
+  } catch(e){}
+  if(added) migrateDupes();   // an imported edition may now have its catalog twin on the big shelf
+  pruneGhosts();              // only now is "not in BY" proof that an id is truly stale
+  if(added && !SWIPED_SESSION && !String(S.view).startsWith("intro")){
+    buildDeck();
+    const v = document.querySelector(".view.main");
+    if(v && S.tab === "discover") paintTab(v);
+  }
+}
+/* Persisted ids are pruned only after the whole catalog has had its chance to load:
+   pruning at boot would eat every shelf entry that lives in catalog2.json. */
+function pruneGhosts(){
+  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
+  for(const k of ["saved","passes"]) S[k] = (S[k]||[]).filter(id => BY[id]);
+  S.placeQueue = (S.placeQueue || []).filter(e => e && BY[e.id] && readSet().has(e.id));
 }
 boot();
