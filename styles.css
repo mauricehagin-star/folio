@@ -211,6 +211,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 /* second-shelf fronts. The personal line (.t2lead) leads at full pitch size; the
    jacket's words sit under it, smaller and labeled. With no personal line the
    jacket excerpt takes the pitch slot (.sell.t2) — still labeled, never ours. */
+.card .t2wrap{display:contents}
 .card .sell.t2{font-size:17px; line-height:1.52}
 .card .jlabel{display:block; font-family:var(--body); font-style:normal; font-size:9.5px; font-weight:700;
   letter-spacing:.18em; text-transform:uppercase; color:var(--brass); margin-bottom:6px}
@@ -275,7 +276,8 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   .card .sell{font-size:13px; line-height:1.4; margin-top:8px}
   .card .sell.t2{font-size:12.5px}
   .card .jtxt{-webkit-line-clamp:4}
-  .card .jsub{display:none}
+  .card .jsub{font-size:12px; line-height:1.4; margin-top:7px}
+  .card .jsub .jclamp{-webkit-line-clamp:3}
   .card .tcol .t{font-size:13px}
   .card .cov{width:50px}
   .cfront{padding:11px 13px 10px}
