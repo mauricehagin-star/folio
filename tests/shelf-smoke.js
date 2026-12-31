@@ -121,9 +121,11 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
 
   /* ---------- 4. where owned shows ---------- */
   await put({ loved: ['Emma'], saved: ['Dune', '1984', 'Beloved'], owned: ['Dune', '1984', 'Beloved'], s: { tab: 'saved' } });
-  check('Saved rows wear a quiet tag', await page.$$eval('.nsrows .owntag', x => x.length === 3 && x.every(e => e.textContent === 'On your shelf')));
+  // once a row: the quiet tag, or the line on the top book when being at home is why it's there
+  const homes = () => page.evaluate(() => [...document.querySelectorAll('.nsrows .rowb')].map(r => [BY[r.dataset.id].title, [...r.querySelectorAll('.owntag, .pilewhy')].map(e => e.textContent.trim()).filter(t => /^On your shelf( at home, ready when you are\.)?$/.test(t)).length]));
+  let hm = await homes(); check('Saved rows wear a quiet tag', hm.length === 3 && hm.every(x => x[1] === 1) && await page.$$eval('.nsrows .owntag', x => x.length) >= 2, JSON.stringify(hm));
   await page.evaluate(() => { delete S.owned[id('Dune')]; render(); });
-  check('and only the owned ones do', await page.$$eval('.nsrows .owntag', x => x.length) === 2);
+  hm = await homes(); check('and only the owned ones do', hm.length === 3 && hm.every(x => x[1] === (x[0] === 'Dune' ? 0 : 1)), JSON.stringify(hm));
   const mood = await page.evaluate(() => { S.owned[id('Dune')] = 1; const w = moodRead('something like Dune Messiah').picks, all = moodRead('a desert planet').picks.concat(moodRead('sand and spice').picks, moodRead('dystopia').picks, moodRead('classic science fiction').picks);
     return { own: all.filter(p => ownedUnread(p.b.id)).map(p => p.b.title + ': ' + p.why), rest: all.filter(p => !ownedUnread(p.b.id)).some(p => /at home/.test(p.why)) }; });
   mood.own.forEach(x => copy.add(x));
@@ -152,7 +154,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   let f = await fm();
   check('a saved book: Paper, Ebook and Audio, each in its own aisle', good(f, 'paper,ebook,audio') && AISLES.paper.test(f[0][1]) && await page.isVisible('.sheet #buy') && !await page.$('#againb'), JSON.stringify(f));
   await page.evaluate(() => document.querySelectorAll('.sheet,.sheetveil').forEach(x => x.remove()));
-  await page.locator('.nsrows .buychip').nth(1).click(); await sleep(200);
+  await page.locator('.nsrows .rowb:not(:has(.owntag, .pilewhy svg)) .buychip').click(); await sleep(200);
   check('the Saved row\'s bag opens the same three', good(await fm(), 'paper,ebook,audio'));
   await open('Circe'); f = await fm(); const lead = await page.evaluate(() => [document.querySelector('.sheet .prow.hero small').textContent, getComputedStyle(document.querySelector('[data-fmt="paper"]')).color !== getComputedStyle(document.querySelector('[data-fmt="audio"]')).color]); await keep();
   check('owned on paper: Audio leads, Paper steps back', good(f, 'audio,ebook,paper') && lead[0] === 'you have the paper copy' && lead[1], JSON.stringify([f, lead]));

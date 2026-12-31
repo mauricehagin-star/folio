@@ -286,10 +286,11 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   const many = (await plate()).n; await page.click('.pickall'); check('D4 a big shelf opens in two steps', many <= 24 && (await plate()).n === 68, many);
 
   /* ---------- D5 saved, C27 pill + theme ---------- */
-  await reset({ saved: ['piranesi', 'never-let-me-go'], savedMeta: { piranesi: { d: 1, m: 'For you' } }, tab: 'saved' });
-  const sv = await page.evaluate(() => ({ subs: [...document.querySelectorAll('.nsrows .ri')].map(r => [...r.querySelectorAll('.t,.sub:not(.actions2)')].map(x => x.textContent.trim()).join('/')), txt: document.querySelector('.pad').innerText }));
+  await reset({ saved: ['piranesi', 'never-let-me-go'], savedMeta: { piranesi: { d: 1, m: 'For you' } }, pins: { piranesi: 0 }, tab: 'saved' });
+  const sv = await page.evaluate(() => ({ subs: [...document.querySelectorAll('.nsrows .ri')].map(r => [...r.querySelectorAll('.t,.sub:not(.actions2)')].map(x => x.textContent.trim()).join('/')), txt: document.querySelector('.pad').innerText.trim() + ' / ' + document.querySelector('.pileline').innerText.replace(/\s+/g, ' ').trim() }));
+  await reset({ saved: ['piranesi', 'never-let-me-go'], tab: 'saved' }); sv.txt2 = await page.evaluate(() => document.querySelector('.pileline').innerText.trim());
   check('D5 a saved row is title and author, nothing else', sv.subs.join() === 'Piranesi/Susanna Clarke,Never Let Me Go/Kazuo Ishiguro', sv.subs.join());
-  check('E3 Saved says it once', /^2 books saved\s+Top one's next\. Drag to reorder\.$/.test(sv.txt.trim()), sv.txt);
+  check('E3 Saved says it once', sv.txt === '2 books saved / Pinned books stay put. Let Handed order it' && sv.txt2 === 'In our order. Drag to change it.', sv.txt + ' | ' + sv.txt2);
   await size(320, 568); await reset({ tab: 'you', placeQueue: [{ id: 'circe', tier: 'loved' }, { id: 'stoner', tier: 'loved' }] });
   check('C27 the pill reads as one line of text', await page.evaluate(() => getComputedStyle(document.querySelector('#runq')).display === 'block' && document.querySelector('#runq').offsetHeight < 80));
   const tc = () => page.evaluate(() => document.querySelector('meta[name="theme-color"]').content);

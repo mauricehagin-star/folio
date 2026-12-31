@@ -101,20 +101,21 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
   });
   await page.click('[data-tab="saved"]'); await page.waitForTimeout(500);
   check('nightstand heading', /book(s)? saved/i.test(await page.textContent('.view.main h1')));
-  check('rows render in queue order (top = The Shining)',
-    /The Shining/.test(await page.locator('#rows .rowb.ns .t').first().textContent()));
+  check('rows render in our order: the best score on top, the rest behind it', await page.evaluate(() => {
+    const on = [...document.querySelectorAll('#rows .rowb.ns')].map(r => r.dataset.id), sc = on.map(pileScore);
+    return on.length === 3 && on.join() === S.saved.join() && sc[0] > sc[1] && sc[1] > sc[2]; }));
   check('drag handles present', (await page.$$eval('.nshandle', h => h.length)) === 3);
   await shot('lib-nightstand');
   // queue boost: top-of-queue tags outweigh bottom
   const boost = await page.evaluate(() => {
-    rebuildProfile(); const top = S.tagW['horror'] || 0;
-    S.saved = ['the-martian', 'stoner', 'the-shining']; rebuildProfile();
-    const bottom = S.tagW['horror'] || 0;
-    S.saved = ['the-shining', 'stoner', 'the-martian']; rebuildProfile(); persist();
-    return { top, bottom };
+    const w = pins => { S.pins = pins; rebuildProfile(); return S.tagW['horror'] || 0; };
+    const top = w({ 'the-shining': 0 }), bottom = w({ 'the-shining': 2 }), ours = w({}); persist();
+    return { top, bottom, ours };
   });
-  check('top-of-queue tags weigh more than bottom', boost.top > boost.bottom + 0.05);
-  // drag row 3 (The Martian) to the top, by mouse on the handle
+  check('a book put on top weighs more than one put at the bottom', boost.top > boost.bottom + 0.05);
+  check('and our own order adds nothing', boost.ours < boost.bottom - 0.02 && boost.ours > 0);
+  // drag row 3 to the top, by mouse on the handle
+  const was = await page.evaluate(() => [...S.saved]);
   const h3 = await page.locator('#rows .rowb.ns .nshandle').nth(2).boundingBox();
   const r1 = await page.locator('#rows .rowb.ns').first().boundingBox();
   await page.mouse.move(h3.x + h3.width/2, h3.y + h3.height/2);
@@ -122,9 +123,9 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
   await page.mouse.move(h3.x + h3.width/2, r1.y + 4, {steps: 10});
   await page.mouse.up(); await page.waitForTimeout(600);
   const order = await page.evaluate(() => S.saved.join(','));
-  check('drag-reorder moves The Martian to the top', order === 'the-martian,the-shining,stoner');
+  check('drag-reorder moves the third book to the top and pins it', order.split(',')[0] === was[2] && order.split(',').length === 3 && await page.evaluate(id => S.pins[id] === 0 && Object.keys(S.pins).length === 1, was[2]));
   await page.reload(); await page.waitForTimeout(900);
-  check('queue order survives reload', (await page.evaluate(() => S.saved.join(','))) === 'the-martian,the-shining,stoner');
+  check('queue order survives reload', (await page.evaluate(() => S.saved.join(','))) === order);
   // queue-vein why: candidate sharing the top book's strong tag cites the nightstand
   const qwhy = await page.evaluate(() => {
     S.saved = ['the-shining', 'stoner', 'the-martian'];   // horror on top

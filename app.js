@@ -35,7 +35,9 @@ function freshState(){
     placeQueue:[],                              // [{id, tier}] waiting for their duels
     pending:null,                               // {id, tier, lo, hi, asked} mid-placement
     compLog:[],                                 // [[winnerId, loserId, reason?]] every comparison ever made
-    saved:[], passes:[], savedMeta:{},
+    saved:[], passes:[], savedMeta:{},           // saved is kept in shown order: Up next, then each pile (orderPiles)
+    piles:[], pileOf:{}, pins:{},                // [{id, name}] the reader's own piles; book -> pile (none: Up next); book -> its hand-picked place in that pile
+    pileAt:"next",                               // the pile on screen
     dnf:[],                                     // couldn't finish: never ranked, never dealt, a strong signal
     lifeAns:[], lifeNote:"", lifeNotes:[], askSeen:[],
     tagW:{}, lifeW:{}, ax:[0.5,0.5,0.5,0.5],
@@ -259,6 +261,8 @@ function restore(){
     // the counter's notes grew from one line to many: carry the old single note over
     if(r && r.hintOver === undefined && (r.swipes || 0) >= HAND_SIZE) S.hintOver = true;   // long past their first hand
     if(r && r.noteTaught === undefined && Object.keys(S.notes || {}).length) S.noteTaught = true;
+    if(r && r.piles === undefined && r.nsOrdered === true) S.pins = handOrder(S.saved, S.savedMeta);
+    tidyPiles(S);
     if(!S.owned || typeof S.owned !== "object" || Array.isArray(S.owned)) S.owned = {};
     // an install from before visits were dated: its last hand is the best record of one
     if(r && r.lastVisit === undefined) S.lastVisit = (r.hand && r.hand.d) || todayKey();
@@ -338,7 +342,7 @@ let SWIPED_SESSION = false;   // once the reader starts playing a hand, the big 
 function undoSwipe(){
   if(!LAST_SWIPE) return;
   const { id, dir, wasSaved, wasPassed, meta } = LAST_SWIPE; LAST_SWIPE = null;
-  if(dir > 0 && !wasSaved){ S.saved = S.saved.filter(x => x !== id); delete S.savedMeta[id]; if(meta) S.savedMeta[id] = meta; }
+  if(dir > 0 && !wasSaved){ unpile(id); S.saved = S.saved.filter(x => x !== id); delete S.savedMeta[id]; if(meta) S.savedMeta[id] = meta; }
   if(dir < 0 && !wasPassed){ S.passes = S.passes.filter(x => x !== id); if(S.exposure) delete S.exposure[id]; }
   S.deckPos = Math.max(0, S.deckPos - 1); FACED = id;   // it was good enough to face once
   S.swipes = Math.max(0, (S.swipes || 0) - 1);
@@ -361,20 +365,20 @@ function toastUndo(msg, onUndo){
    never argues from a book that's been disowned. Undo restores all of it. */
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
-    saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, seeded:{...S.seeded},
+    saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, pileOf:{...S.pileOf}, pins:{...S.pins}, seeded:{...S.seeded},
     dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned},
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
-  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
+  S.savedMeta = sn.savedMeta; S.pileOf = sn.pileOf; S.pins = sn.pins; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
 function removeBook(id){
   const sn = snapshotShelf();
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
-  S.saved = S.saved.filter(x => x !== id);
+  unpile(id); S.saved = S.saved.filter(x => x !== id);
   S.dnf = (S.dnf || []).filter(x => x !== id);
   delete S.savedMeta[id]; delete S.seeded[id]; delete S.owned[id];
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
@@ -407,6 +411,7 @@ function unDnf(id){
 /* Saved, passed and set-down are all things said about a book you haven't finished.
    Finishing it overrules every one of them. */
 function leaveLists(id){
+  unpile(id);
   for(const k of ["saved", "passes", "dnf"]) S[k] = (S[k] || []).filter(x => x !== id);
   delete S.savedMeta[id];
   if(LAST_SWIPE?.id === id) LAST_SWIPE = null;   // that swipe is history now: nothing left to undo
@@ -1059,12 +1064,12 @@ function rebuildProfile(){
     (b.tags || []).filter(t => !GENERIC_TAGS.has(t)).forEach(t => tw[t] = (tw[t]||0) - 1.2); });
   // a duel flagged "different reasons" moves the needle at half weight
   S.compLog.slice(-12).forEach(([w,l,r]) => { const f = r ? .5 : 1; add(BY[w], .35*f, .3*f); add(BY[l], -.1*f, 0); });
-  // a saved book is one they haven't read: four or five say what one loved book does, the top
-  // of the list a touch louder. However many there are, together they never outweigh a third of
+  // a saved book is one they haven't read: four or five say what one loved book does, one
+  // dragged to the top of its pile a touch louder (our own order is no evidence of theirs). However many there are, together they never outweigh a third of
   // what's been read, so a whole shelf scanned in flavors the profile and doesn't replace it.
   const readMass = 1.35 * S.tiers.loved.length + .4 * S.tiers.fine.length;
   const mass = S.saved.length * SAVED_W + .3, hush = readMass ? Math.min(1, Math.max(1.2, readMass / 3) / mass) : 1;
-  S.saved.forEach((id, i) => { const w = (SAVED_W + ([.15, .1, .05][i] || 0)) * hush; add(BY[id], w, w * .6); });
+  S.saved.forEach(id => { const w = (SAVED_W + ([.15, .1, .05][S.pins[id]] || 0)) * hush; add(BY[id], w, w * .6); });
   S.passes.forEach(id => add(BY[id], -.5, 0));
   S.ax = n ? ax.map(v => Math.min(1, Math.max(0, v/n))) : [0.5,0.5,0.5,0.5];
   const lw = {}, shelfTop = Math.max(0, ...Object.values(tw)), shelved = rankAll().length + S.saved.length > 0;
@@ -1107,7 +1112,7 @@ function rebuildProfile(){
   });
   rAx.forEach((v, i) => { if(v) S.ax[i] = Math.min(1, Math.max(0, S.ax[i] + Math.max(-.08, Math.min(.08, v)))); });
   S.lifeW = lw; S.tagW = tw;
-  readAuthors();
+  readAuthors(); orderPiles();
 }
 function score(b, opts){ return tasteScore(b, opts) + authorBoost(b, !!opts?.wild); }
 function tasteScore(b, {wild=false, mood=null, recency=false} = {}){
@@ -2298,6 +2303,7 @@ function migrateDupes(){
   S.faves = map1(S.faves); S.dnf = map1(S.dnf);
   S.compLog = S.compLog.map(([w, l]) => [remap[w] || w, remap[l] || l]).filter(([w, l]) => w !== l);
   for(const [from, to] of Object.entries(remap)){
+    for(const k of ["pileOf", "pins"]) if(from in S[k]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
     if(S.seeded[from]){ S.seeded[to] = true; delete S.seeded[from]; }
     if(S.savedMeta[from]){ S.savedMeta[to] ??= S.savedMeta[from]; delete S.savedMeta[from]; }
     for(const k of ["notes", "noteAsked", "shelvedAt", "owned"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
@@ -2712,10 +2718,11 @@ function triageSheet(opts){
     const live = open().filter(it => !readSet().has(it.id)), read = live.filter(it => it.dest === "read"), want = live.filter(it => it.dest === "want");
     if(opts.stars) shelveByStars(read);
     else read.forEach(it => seedToTier(it.id, "fine"));
-    want.forEach(({ id }) => {
+    want.forEach(({ id, shelf }) => {
+      const now = shelf === "currently-reading";
       keepLive(id); dropFromDeck(id);
       if(S.saved.includes(id)) return;
-      leaveLists(id); S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: opts.from };
+      leaveLists(id); S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: opts.from, ...(now ? { now: 1 } : {}) };
     });
     items.forEach(it => { if(settled(it) || it.dest !== "skip") setOwned(it.id, it.own); });
     drop(items);
@@ -2759,6 +2766,163 @@ function triageSheet(opts){
 /* ---------- books on the reader's own shelf at home ---------- */
 function setOwned(id, on){ if(on) S.owned[id] = S.owned[id] || Date.now(); else delete S.owned[id]; }
 const ownedUnread = id => !!S.owned[id] && !readSet().has(id) && !S.passes.includes(id) && !(S.dnf || []).includes(id);
+
+/* ---------- piles: the saved list, sorted the way a bookshop would ----------
+   A book is in one pile: the one S.pileOf names, or Up next. We order each pile by what we
+   know of the reader; a book they drag is pinned at that place and we order the rest around it. */
+const NEXT = "next", OWN_NUDGE = .15;   // on the shelf at home: they could start it now
+const PIN_SVG = `<svg class="pinmark" viewBox="0 0 24 24" width="15" height="15" role="img" aria-label="Your call"><path d="M8.9 3.7c2.100-.3 4.300-.3 6.300.1l-.9 5.500c1.700.8 2.900 2 3.500 3.700-3.900.5-7.800.5-11.700-.1.600-1.700 1.800-2.900 3.500-3.600Z"/><path d="M12 13.300c.1 2.500 0 5-.4 7.500"/></svg>`;
+const piles = () => [{ id: NEXT, name: "Up next" }, ...S.piles];
+const pileFor = id => S.pileOf[id] || NEXT;
+const pileIds = p => S.saved.filter(id => pileFor(id) === p);
+const pinned = id => S.pins[id] !== undefined;
+const pileScore = id => score(BY[id]) + (ownedUnread(id) ? OWN_NUDGE : 0) + (S.savedMeta[id]?.now ? 10 : 0);   // halfway through goes first
+/* Only well-formed piles come in from storage or a backup. */
+function tidyPiles(st){
+  const plain = o => o && typeof o === "object" && !Array.isArray(o) ? o : {}, seen = new Set([NEXT]);
+  st.piles = (Array.isArray(st.piles) ? st.piles : []).filter(p => p && typeof p.id === "string" && typeof p.name === "string" && p.name.trim() && !seen.has(p.id) && seen.add(p.id));
+  st.pileOf = Object.fromEntries(Object.entries(plain(st.pileOf)).filter(([, p]) => p !== NEXT && seen.has(p)));
+  st.pins = Object.fromEntries(Object.entries(plain(st.pins)).filter(([, n]) => Number.isInteger(n) && n >= 0));
+  if(!seen.has(st.pileAt)) st.pileAt = NEXT;
+}
+/* Before piles, a drag left no record, but it shows: a swipe or the shop put a book on top and
+   an import put it at the bottom, so a book out of its place by date was moved by hand. Then
+   the whole order is theirs, and every place in it is kept. */
+const NIGHTSTAND_AT = Date.UTC(2026, 11, 30);   // saves older than the draggable list went on in another order
+function handOrder(ids, meta){
+  const at = ids.map(id => (meta || {})[id]).map(m => m && +m.d ? { d: +m.d, top: m.m === "the shop" || DEALT_FROM.test(m.m || "") } : null);
+  const moved = at.some((a, i) => a && at.some((b, j) => {   // a sits above b
+    if(!b || j <= i || Math.abs(a.d - b.d) < 1000 || Math.max(a.d, b.d) < NIGHTSTAND_AT) return false;
+    return a.d > b.d ? !a.top : b.top;
+  }));
+  return moved ? Object.fromEntries(ids.map((id, i) => [id, i])) : {};
+}
+/* Every pile in its order, pins first come first placed, and S.saved as the reader sees it. */
+function orderPiles(){
+  const on = new Set(S.saved), have = new Set(S.piles.map(p => p.id));
+  for(const id of Object.keys(S.pins)) if(!on.has(id)) delete S.pins[id];
+  for(const id of Object.keys(S.pileOf)) if(!on.has(id) || !have.has(S.pileOf[id])) delete S.pileOf[id];
+  S.saved = piles().flatMap(p => {
+    const ids = pileIds(p.id), held = ids.filter(pinned).sort((a, z) => S.pins[a] - S.pins[z]);
+    // a book whose shelf hasn't loaded yet can't be weighed: it waits at the end
+    const rest = ids.filter(id => !pinned(id)).map(id => [BY[id] ? pileScore(id) : -Infinity, id]).sort((a, z) => z[0] - a[0] || 0).map(x => x[1]);
+    return ids.map((_, i) => held.length && (S.pins[held[0]] <= i || !rest.length) ? held.shift() : rest.shift());
+  });
+}
+/* A book leaves its pile, and the pins under it close up. */
+function unpile(id){
+  if(S.saved.includes(id)){
+    const ids = pileIds(pileFor(id)), i = ids.indexOf(id);
+    ids.forEach((x, j) => { if(j > i && S.pins[x] > 0) S.pins[x]--; });
+  }
+  delete S.pins[id]; delete S.pileOf[id];
+}
+function moveToPile(id, p){
+  unpile(id);
+  if(p !== NEXT) S.pileOf[id] = p;
+  rebuildProfile(); persist();
+}
+/* Dropped on another book's place: the pile is as they see it, and this one stays put. */
+function pinAt(id, onto){
+  const ids = pileIds(pileFor(id)), to = ids.indexOf(onto);
+  ids.splice(ids.indexOf(id), 1); ids.splice(to, 0, id);
+  ids.forEach((x, i) => { if(x === id || pinned(x)) S.pins[x] = i; });
+  rebuildProfile(); refreshTasteTitle(); persist();
+}
+/* Why the top book is on top, from whatever really put it there, or nothing. A book the reader
+   put there needs no reason from us. */
+function pileWhy(ids){
+  const b = BY[ids[0]];
+  if(!b || pinned(b.id)) return null;
+  if(S.savedMeta[b.id]?.now) return { say: "You're partway through this one." };
+  const next = ids.slice(1).find(id => BY[id] && !pinned(id)), own = ownedUnread(b.id);
+  const home = own ? { own, say: "On your shelf at home, ready when you are." } : null;
+  if(home && (!next || pileScore(b.id) - OWN_NUDGE < pileScore(next))) return home;
+  const say = next && tasteWhy(b, BY[next], ids);
+  return say ? { say } : home;
+}
+function tasteWhy(b, next, ids){
+  // their books, not their life answers or a good rating, have to be what set it ahead
+  const pull = x => Math.tanh((x.tags || []).reduce((a, t) => a + shelfW(t), 0) / 3) * .85 + authorBoost(x);
+  if(isGrave(b) || pull(b) <= Math.max(.1, pull(next))) return "";
+  const by = authorBoost(b) > .1 && authorKin(b)[0];
+  if(by) return `By the author of ${esc(fullT(by.title))}, which you loved.`;
+  const loved = S.tiers.loved.map(id => BY[id]).filter(x => x && !isGrave(x));
+  const near = x => loved.reduce((a, l) => a + (l.id === x.id ? 0 : kinship(x, l)), 0);
+  const kin = loved.map(x => ({ x, k: kinship(b, x), on: specific(b.tags).filter(t => (x.tags || []).includes(t) && shelfW(t) > .5) }))
+    .filter(k => k.k > 0 && k.on.some(t => !TONE_TAGS.has(t))).sort((a, z) => z.k - a.k);
+  if(!kin.length) return "";
+  const mine = near(b);
+  if(ids.every(id => id === b.id || !BY[id] || near(BY[id]) < mine)){
+    const two = kin.slice(0, 2).map(k => k.x);   // one line of it: a second title only when both are short
+    return `Closest to what you loved in ${titlesOf(two.map(x => fullT(x.title)).join("").length > 24 ? [two[0]] : two, 2)}.`;
+  }
+  return `You loved ${esc(fullT(kin[0].x.title))}. This has the same ${esc(tagName(leadTag(kin[0].on)))} streak.`;
+}
+function paintSaved(fromTop){
+  const v = document.querySelector(".view.main"); if(!v) return;
+  if(fromTop) v.querySelector("#tabwrap").dataset.showing = "";
+  paintTab(v); bumpBadge();
+}
+function smallSheet(cls, html){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet " + cls; d.style.top = "auto";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">${html}</div>`;
+  const close = () => { veil.remove(); d.remove(); };
+  veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = close;
+  app.append(veil, d);
+  return { d, close };
+}
+/* Name a new pile, or rename or clear away an old one. done(id) once a new one exists. */
+function pileSheet(p, done){
+  const { d, close } = smallSheet("pilesheet", `<h2 class="h-display">${p ? "Edit this pile" : "New pile"}</h2>
+    <input class="searchin" data-pilename maxlength="24" placeholder="Name the pile" aria-label="Name the pile" autocomplete="off" enterkeyhint="done" value="${esc(p ? p.name : "")}">
+    <p class="muted pilesay" aria-live="polite"></p>
+    <button class="btn" data-keeppile>${p ? "Save the name" : "Start the pile"}</button>
+    ${p ? `<div class="quietacts"><button class="morelink" data-delpile>Delete this pile</button></div>` : ""}`);
+  const field = d.querySelector("[data-pilename]"), keep = d.querySelector("[data-keeppile]"), say = d.querySelector(".pilesay");
+  const name = () => field.value.replace(/\s+/g, " ").trim();
+  const sync = () => {
+    const twin = piles().find(x => x.id !== p?.id && x.name.toLowerCase() === name().toLowerCase());
+    say.textContent = twin ? `There's already a pile called ${twin.name}.` : "";
+    keep.disabled = !name() || !!twin;
+  };
+  field.oninput = sync; sync();
+  field.onkeydown = e => { if(e.key === "Enter" && !e.isComposing && !keep.disabled) keep.click(); };
+  keep.onclick = () => {
+    close();
+    if(p){ S.piles.find(x => x.id === p.id).name = name(); persist(); paintSaved(); return; }
+    const id = "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    S.piles.push({ id, name: name() }); persist(); done(id);
+  };
+  d.querySelector("[data-delpile]")?.addEventListener("click", () => {
+    const n = pileIds(p.id).length;
+    d.querySelector(".inner").innerHTML = `<h2 class="h-display">Delete ${esc(p.name)}?</h2>
+      <p class="muted">${n ? `Its ${n === 1 ? "book goes" : n + " books go"} back to Up next.` : "It's empty, so nothing else changes."}</p>
+      <div class="actions"><button class="btn ghost" data-no>Keep it</button><button class="btn" data-yes>Delete it</button></div>`;
+    d.querySelector("[data-no]").onclick = close;
+    d.querySelector("[data-yes]").onclick = () => {
+      close(); pileIds(p.id).forEach(id => { delete S.pins[id]; delete S.pileOf[id]; });
+      S.piles = S.piles.filter(x => x.id !== p.id); S.pileAt = NEXT;
+      rebuildProfile(); persist(); paintSaved(true);
+      toast(n ? `${p.name} is gone. Its ${n === 1 ? "book is" : "books are"} in Up next.` : `${p.name} is gone.`);
+    };
+  });
+  field.focus({ preventScroll: true });
+}
+function moveSheet(b){
+  const at = pileFor(b.id);
+  const { d, close } = smallSheet("movesheet", `<h2 class="h-display">Move ${esc(fullT(b.title))}</h2>
+    <div class="pilelist">${piles().map(p => `<button data-to="${esc(p.id)}" ${p.id === at ? "disabled" : ""}><b>${esc(p.name)}</b><small>${p.id === at ? "It's here now" : ""}</small></button>`).join("")}
+      <button class="newpile" data-to="">+ New pile</button></div>`);
+  const go = p => {
+    const sn = snapshotShelf();
+    moveToPile(b.id, p); paintSaved();
+    toastUndo(`Moved to ${piles().find(x => x.id === p).name}.`, () => { restoreShelf(sn); paintSaved(); });
+  };
+  d.querySelectorAll("[data-to]").forEach(x => x.onclick = () => { close(); x.dataset.to ? go(x.dataset.to) : pileSheet(null, go); });
+}
 
 function goodreadsFlow(text, afterApply){
   const items = readGoodreads(text), n = items.length;
@@ -3749,46 +3913,75 @@ const TABS = {
     drawDeck(area);
   },
 
-  /* The Nightstand (the saved list, in reading-queue order: top = next read).
-     iOS-grammar rows: swipe left to remove, drag the handle to reorder, one tap to buy. */
+  /* Saved, one pile at a time. iOS-grammar rows: swipe left to remove, drag the handle to
+     pin a place, one tap to buy or to move to another pile. */
   saved(w){
-    const ids = S.saved;
-    w.innerHTML = `<div class="pad" style="padding-bottom:8px">
-        <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} saved` : "Nothing saved yet"}</h1>
-        ${ids.length ? `<p class="muted" style="font-size:14.5px">Top one's next. Drag to reorder.</p>` : ""}
+    orderPiles();
+    const all = S.saved, at = piles().find(p => p.id === S.pileAt) || piles()[0], ids = pileIds(at.id).filter(id => BY[id]);
+    const bare = !all.length && !S.piles.length, held = ids.some(pinned);
+    w.innerHTML = `<div class="pad savedhead">
+        <h1 class="h-display" style="font-size:26px">${all.length ? `${all.length} book${all.length>1?"s":""} saved` : "Nothing saved yet"}</h1>
       </div>
-      <div class="scroll"><div class="rows nsrows" id="rows"></div></div>`;
+      ${bare ? "" : `<div class="piles" role="group" aria-label="Your piles">${piles().map(p => { const n = pileIds(p.id).length;
+        return `<button data-pile="${esc(p.id)}" aria-pressed="${p.id === at.id}" aria-label="${esc(p.name)}, ${n || "no"} book${n === 1 ? "" : "s"}">${esc(p.name)}${n ? `<small>${n}</small>` : ""}</button>`; }).join("")}
+        <button class="newpile" id="newpile">+ New pile</button></div>`}
+      <div class="scroll">
+        ${ids.length > 1 || held || at.id !== NEXT ? `<div class="pileline">
+          ${held ? `<span>Pinned books stay put.</span>` : ids.length > 1 ? `<span>In our order. Drag to change it.</span>` : ""}
+          ${held ? `<button class="morelink" id="unpinall">Let Handed order it</button>` : ""}
+          ${at.id !== NEXT ? `<button class="morelink" id="editpile">Edit pile</button>` : ""}</div>` : ""}
+        <div class="rows nsrows" id="rows"></div></div>`;
     const rows = w.querySelector("#rows");
     const repaint = () => { const v = w.closest(".view"); if(v){ paintTab(v); bumpBadge(); } };
-    if(!ids.length){
+    const strip = w.querySelector(".piles"), show = id => { S.pileAt = id; paintSaved(true); };
+    if(strip){
+      strip.querySelectorAll("[data-pile]").forEach(x => x.onclick = () => { dropToast(); show(x.dataset.pile); });
+      w.querySelector("#newpile").onclick = () => pileSheet(null, show);
+      const seat = () => { const on = strip.querySelector('[aria-pressed="true"]'); if(strip.isConnected) strip.scrollLeft = on.offsetLeft + on.offsetWidth / 2 - strip.clientWidth / 2; };
+      seat(); requestAnimationFrame(seat);
+    }
+    w.querySelector("#editpile")?.addEventListener("click", () => pileSheet(at));
+    w.querySelector("#unpinall")?.addEventListener("click", () => {
+      const sn = snapshotShelf();
+      pileIds(at.id).forEach(id => delete S.pins[id]); rebuildProfile(); persist(); paintSaved(true);
+      toastUndo("Back in our order.", () => { restoreShelf(sn); paintSaved(); });
+    });
+    if(bare){
       rows.innerHTML = `<div class="empty"><span style="font-size:34px" aria-hidden="true">⌂</span>
         Swipe right on anything you'd want handed to you.<br>It lands here.
         <button class="chip achip" id="addsv" style="font-style:normal;font-size:14px;margin-top:6px">+ Add books you've read</button></div>`;
       rows.querySelector("#addsv").onclick = () => { S.addFrom = "saved"; setView("build"); };
       return;
     }
+    if(!ids.length){
+      rows.innerHTML = `<div class="empty pileempty">${at.id === NEXT ? "All clear. The next book you save lands here." : "Room here for something good. Tap Move on any saved book to bring it over."}</div>`;
+      return;
+    }
+    const why = pileWhy(ids);
     const doRemove = b => {
       const sn = removeBook(b.id);
       repaint();
       toastUndo("Off your saved list", () => { restoreShelf(sn);
         const v2 = document.querySelector(".view.main"); if(v2){ paintTab(v2); bumpBadge(); } });
     };
-    ids.forEach(id => {
-      const b = BY[id]; if(!b) return;
+    ids.forEach((id, i) => {
+      const b = BY[id], lead = i ? null : why;
       const row = document.createElement("div"); row.className = "rowb ns"; row.dataset.id = id;
       row.innerHTML = `
         <button class="rowrm" data-a="rm" aria-label="Remove ${esc(b.title)}">Remove</button>
         <div class="rowslide">
           ${cover(b)}
           <div class="ri">
-            <div class="t">${esc(b.title)}</div>
+            <div class="t">${esc(b.title)}${pinned(id) ? PIN_SVG : ""}</div>
             <div class="sub nw">${esc(b.author)}</div>
-            ${S.owned[id] ? `<div class="owntag">${HOME_SVG}On your shelf</div>` : ""}
+            ${lead ? `<div class="pilewhy">${lead.own ? HOME_SVG : ""}<span>${lead.say}</span></div>` : ""}
+            ${S.owned[id] && !lead?.own ? `<div class="owntag">${HOME_SVG}On your shelf</div>` : ""}
             <div class="sub actions2">
               <button class="chip achip" data-a="read">I read it</button>
               <button class="chip achip buychip" data-a="buy" aria-label="Get a copy of ${esc(b.title)}">
                 <svg viewBox="0 0 24 24" width="15" height="15" style="stroke:currentColor;fill:none;stroke-width:1.9"><path d="M6 8.5h12l-1 10.2a1.6 1.6 0 0 1-1.6 1.3H8.6A1.6 1.6 0 0 1 7 18.7Z"/><path d="M9 8.5V7a3 3 0 0 1 6 0v1.5"/></svg>
               </button>
+              <button class="chip achip" data-a="move" aria-label="Move ${esc(b.title)} to another pile">Move</button>
             </div>
           </div>
           <span class="nshandle" data-a="drag" aria-label="Reorder ${esc(b.title)}">
@@ -3798,6 +3991,7 @@ const TABS = {
       row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
         tierSheet(b, tier => { markRead(b, tier); repaint(); shelvedToast(b, tier); }); };
       row.querySelector('[data-a="buy"]').onclick = e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); };
+      row.querySelector('[data-a="move"]').onclick = e => { e.stopPropagation(); moveSheet(b); };
       row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation(); doRemove(b); };
       wireNsRow(row, b, doRemove, rows, repaint);
       rows.appendChild(row);
@@ -4054,17 +4248,25 @@ function wireNsRow(row, b, doRemove, rows, repaint){
     const myIdx = items.indexOf(row);
     const rects = items.map(r => r.getBoundingClientRect());
     const slot = rects[myIdx].height;   // rows sit flush, a hairline between them
-    const startY = e.clientY;
-    let tgt = myIdx;
+    const startY = e.clientY, sc = rows.closest(".scroll"), from = sc.scrollTop;
+    let tgt = myIdx, lastY = startY, raf = 0;
     row.classList.add("dragging");
-    const onMove = ev => {
-      row.style.transform = `translateY(${ev.clientY - startY}px)`;
+    // held near an edge, the pile scrolls under the book: a long one is still one drag
+    const creep = () => {
+      const box = sc.getBoundingClientRect(), was = sc.scrollTop, step = lastY < box.top + 44 ? -7 : lastY > box.bottom - 44 ? 7 : 0;
+      if(step){ sc.scrollTop = Math.min(was + step, Math.max(from, rects[rects.length - 1].bottom - rects[0].top + from + 90 - box.height)); if(sc.scrollTop !== was) place(); }
+      raf = requestAnimationFrame(creep);
+    };
+    const onMove = ev => { lastY = ev.clientY; place(); };
+    const place = () => {
+      const y = lastY + sc.scrollTop - from;
+      row.style.transform = `translateY(${y - startY}px)`;
       tgt = myIdx;
       for(let i = 0; i < items.length; i++){
         if(i === myIdx) continue;
         const mid = rects[i].top + rects[i].height / 2;
-        if(i < myIdx && ev.clientY < mid) tgt = Math.min(tgt, i);
-        if(i > myIdx && ev.clientY > mid) tgt = Math.max(tgt, i);
+        if(i < myIdx && y < mid) tgt = Math.min(tgt, i);
+        if(i > myIdx && y > mid) tgt = Math.max(tgt, i);
       }
       items.forEach((r, i) => {
         if(r === row) return;
@@ -4075,16 +4277,18 @@ function wireNsRow(row, b, doRemove, rows, repaint){
         r.style.transform = off ? `translateY(${off}px)` : "";
       });
     };
-    const onUp = () => {
+    raf = requestAnimationFrame(creep);
+    const onUp = ev => {
+      cancelAnimationFrame(raf);
+      if(ev.type === "pointercancel") tgt = myIdx;   // the phone took the touch away: nobody chose this place
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onUp);
       handle.removeEventListener("pointercancel", onUp);
       row.classList.remove("dragging");
       if(tgt !== myIdx){
-        const [m] = S.saved.splice(myIdx, 1);
-        S.saved.splice(tgt, 0, m);
-        rebuildProfile(); refreshTasteTitle(); persist();
-        if(tgt === 0) toast(`${shortT(b.title)} is up next.`);
+        pinAt(b.id, items[tgt].dataset.id);
+        const top = pileFor(b.id) === NEXT ? "up next" : "on top";
+        toast(tgt === 0 ? `${shortT(b.title)} is ${top}. The rest follow our order.` : "Pinned there. The rest follow our order.");
       }
       repaint();
     };
@@ -5420,7 +5624,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 17;   // moves with the shell cache in sw.js
+const VERSION = 18;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -5526,8 +5730,9 @@ function readerFile(back){
 
 /* ---------- backup: one sealed file, for restoring ----------
    Not a data export: a header, a checksum and an encoded blob that only Restore reads.
-   Line one names the format and its version, so a later app can still open an older file. */
-const BACKUP_V = 1, BACKUP_HEAD = "HANDED-BACKUP/";
+   Line one names the format and its version, so a later app can still open an older file.
+   2 added piles: a version 1 file restores with every saved book in Up next. */
+const BACKUP_V = 2, BACKUP_HEAD = "HANDED-BACKUP/";
 const BACKUP_BAD = { alien:"That isn't a Handed backup.", broken:"That backup is damaged, so we left your shelf alone.",
   newer:"That backup is from a newer Handed. Reload the app, then try again." };
 function fnv(str){ let h = 0x811c9dc5; for(let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 0x01000193); return (h >>> 0).toString(16).padStart(8, "0"); }
@@ -5555,6 +5760,8 @@ function readBackup(text){
   for(const k of Object.keys(out)) if(out[k] !== null && k in st && st[k] !== null && kind(st[k]) === kind(out[k])) out[k] = st[k];
   if(st.hand && typeof st.hand.d === "string") out.hand = { d: st.hand.d, n: +st.hand.n || 0, free: !!st.hand.free };
   if(typeof st.hintDay === "string") out.hintDay = st.hintDay;
+  if(st.piles === undefined && st.nsOrdered === true) out.pins = handOrder(out.saved, out.savedMeta);
+  tidyPiles(out);
   if(st.pending && out.tiers[st.pending.tier] && !out.tiers[st.pending.tier].includes(st.pending.id)) out.tiers[st.pending.tier].push(st.pending.id);
   return Object.assign(out, { view:"main", tab:"you", mode:"foryou", deck:[], deckPos:0, hunches:[], lastVisit: todayKey() });
 }
@@ -5948,6 +6155,11 @@ async function loadCatalog2(){
     buildDeck();
     const v = document.querySelector(".view.main");
     if(v && S.tab === "discover") paintTab(v);
+  }
+  if(added && S.saved.length){   // the books that couldn't be weighed at boot now can
+    rebuildProfile();
+    const v = document.querySelector(".view.main");
+    if(v && S.tab === "saved" && !v.querySelector(".rowb.dragging, .rowb.open")) paintTab(v);
   }
   SHELVED_ALL = true; openHanded();
 }

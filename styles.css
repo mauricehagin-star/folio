@@ -824,3 +824,39 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .prow.hero{flex-wrap:wrap; gap:9px 12px}
 .prow.hero .pn{flex:1 1 100px}
 @media (max-width:374px){ .prow.hero .pn{flex-basis:100%} .prow.hero .fmts{width:100%} .prow.hero .fmts .chip{flex:1; justify-content:center} }
+
+/* ---------- piles: the Saved tab ---------- */
+.pad.savedhead{padding-bottom:4px}
+.piles{flex:none; display:flex; gap:22px; overflow-x:auto; padding:4px 34px 6px 20px; scrollbar-width:none; position:relative;
+  mask-image:linear-gradient(to right, black calc(100% - 26px), transparent);
+  -webkit-mask-image:linear-gradient(to right, black calc(100% - 26px), transparent)}
+.piles::-webkit-scrollbar{display:none}
+.piles button{flex:none; padding:0; min-height:44px; font-family:var(--disp); font-size:17px; color:var(--ink2); white-space:nowrap}
+.piles button small{font-family:var(--body); font-size:12px; margin-left:5px; opacity:.85; font-variant-numeric:tabular-nums}
+.piles button[aria-pressed="true"]{color:var(--ink); font-weight:600; text-decoration:underline; text-decoration-color:var(--brass);
+  text-decoration-thickness:2px; text-underline-offset:7px}
+.piles button[aria-pressed="true"] small{display:inline-block; font-weight:400}   /* the rule sits under the name alone */
+.piles .newpile{font-family:var(--body); font-size:13.5px}
+.pileline{display:flex; flex-wrap:wrap; column-gap:18px; padding:2px 20px 6px; font-size:13.5px; line-height:1.9; color:var(--ink2)}
+.pileline .morelink{font-size:13.5px; font-weight:600; color:var(--link); margin:0; padding:0; line-height:inherit}
+@media (max-width:340px){ .pileline{column-gap:9px} }
+.pileline #editpile{margin-left:auto}
+.nsrows .covw{height:78px}   /* a taller row never stretches the cover */
+.pileempty{padding:44px 26px}
+.pinmark{display:inline-block; margin:0 0 0 7px; vertical-align:-2px; color:var(--brass); fill:color-mix(in srgb,var(--brass) 28%,transparent);
+  stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; transform:rotate(14deg)}
+.pilewhy{display:flex; gap:5px; margin-top:4px; font-family:var(--disp); font-style:italic; font-size:13.5px; line-height:1.36; color:var(--ink); text-wrap:pretty}
+.pilewhy svg{flex:none; margin-top:2px; fill:none; stroke:var(--ink2); stroke-width:1.9}
+.pilesheet h2, .movesheet h2{overflow-wrap:anywhere; font-size:22px; padding-right:40px; text-wrap:balance}
+.pilesheet .inner, .movesheet .inner{padding-top:12px}
+.pilesheet .searchin{width:100%; margin-top:14px}
+.pilesheet .inner > .btn{width:100%}
+.pilesheet .btn:disabled{opacity:.45; cursor:default}
+.pilesay{min-height:21px; margin:5px 2px 7px; font-size:13.5px}
+.pilelist{margin-top:10px}
+.pilelist button{display:flex; justify-content:space-between; align-items:center; gap:12px; width:100%; min-height:52px; padding:0; text-align:left; border-bottom:1px solid var(--line)}
+.movesheet{max-height:86%}   /* a lot of piles scroll */
+.pilelist b{min-width:0; overflow-wrap:anywhere; font-family:var(--disp); font-size:17px; font-weight:600}
+.pilelist small{font-size:13px; color:var(--ink2); flex:none}
+.pilelist button:disabled b{color:var(--ink2); font-weight:400}
+.pilelist .newpile{border-bottom:0; color:var(--brass); font-weight:600; font-size:15px}
