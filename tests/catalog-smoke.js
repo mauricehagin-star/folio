@@ -114,7 +114,7 @@ async function wire(page, { cat2 = true } = {}){
     || /ratings/.test(sheetTxt));
   const jacket = await page.locator('.sheet [data-jacket]').textContent();
   check('"What it\'s about" pulled from Open Library', /What it's about/.test(jacket) && /Panem/.test(jacket));
-  check('jacket trimmed to ~300 chars at a word', jacket.replace("What it's about",'').trim().length <= 310 && /…$/.test(jacket.trim()));
+  check('jacket copy is kept whole, to the end of its last sentence', /live TV\.$/.test(jacket.trim()) && !/…/.test(jacket), jacket.slice(-40));
   check('jacket cruft stripped (no urls/markdown)', !/https?:|\[source\]|\[1\]/.test(jacket));
   await page.screenshot({path: path.join(SHOTS, 'cat2-tier2-sheet.png')});
   await page.evaluate(() => document.querySelectorAll('.sheet,.sheetveil').forEach(x => x.remove()));

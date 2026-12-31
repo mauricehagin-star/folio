@@ -34,7 +34,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     // the titles a card's rendered words really name, read off the text itself
     window.named = (id, shelf, noBook = false) => { const d = document.createElement('div');
       d.innerHTML = frontTeaser(BY[id], {hunch: S.hunches.includes(id)}) + ' ~ ' + whyHtml(BY[id], {hunch: S.hunches.includes(id), noBook});
-      return shelf.filter(s => d.textContent.includes(shortT(BY[s].title))); };
+      return shelf.filter(s => d.textContent.includes(fullT(BY[s].title))); };
   });
 
   /* ---------- 1. tone guard ---------- */
@@ -95,7 +95,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const off = await page.evaluate(async () => {
     reader([], { lifeAns:[OLD_TRAIN] });
     const dry = byT('Eat and Run'), wet = CATALOG.find(b => b.sell && !isDark(b)); dry.desc = undefined; NOCOPY.delete(dry.id);
-    localStorage.removeItem('old-desc-v3');
+    localStorage.removeItem('old-desc-v4');
     S.deck = [dry.id, wet.id]; S.deckPos = 0; render(); await new Promise(r => setTimeout(r, 700));
     return document.querySelector('.deck .card:last-child').dataset.bid === wet.id;
   });
@@ -122,7 +122,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const seen = [], au = [];
     for(let i = 0; i < 30; i++){
       const c = document.querySelector('.deck .card:last-child'), id = c.dataset.bid;
-      seen.push(S.tiers.loved.filter(s => c.querySelector('.cfront .t2lead, .cfront .tease')?.textContent.includes(shortT(BY[s].title))));
+      seen.push(S.tiers.loved.filter(s => c.querySelector('.cfront .t2lead, .cfront .tease')?.textContent.includes(fullT(BY[s].title))));
       au.push([authorKey(BY[id])]);
       c._fly(i % 3 ? -1 : 1);
       await new Promise(r => setTimeout(r, 270));
@@ -217,7 +217,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       if(u.includes('BOAT')) return J({ description:'Nine working-class rowers beat the world at the Berlin Games in 1936.' });
       if(u.includes('SEA')) return J({ description:'A small, crooked-legged racehorse becomes the biggest story in America.' });
       return J({ description:'WRONG BOOK: this text must never be seen anywhere on a card.' }); };
-    const run = async x => { delete x.desc; NOCOPY.delete(x.id); localStorage.removeItem('old-desc-v3'); return jacketLine(x); };
+    const run = async x => { delete x.desc; NOCOPY.delete(x.id); localStorage.removeItem('old-desc-v4'); return jacketLine(x); };
     const fixed = await run(b), plainOk = await run(ok); docs = false; const none = await run(b);
     window.fetch = real; delete b.desc;
     return { fixed, plainOk, none };

@@ -50,7 +50,9 @@ function freshState(){
     noteAsked:{},                               // id -> true once the note card was answered: kept or skipped (never twice)
     noteTaught:false,                           // the one-time "why we ask" has been read
     wordUse:{ notes:{}, life:{} },              // receipts: whose words were quoted on which books ({key: [book ids]})
-    lastVisit:"",                               // local date of the last visit, "YYYY-MM-DD": a new one opens on the threshold
+    lastVisit:"",                               // local date of the last visit, "YYYY-MM-DD"
+    arrived:"",                                 // the date whose first visit was greeted: the arrival line is for that day
+    handed:{},                                  // id -> 1 when a book read had first been saved off a card we dealt
     noteCtx:null,                               // {id, ret} while the note card is up: a reload offers it again
     hand:null,                                  // today's hand: {d:"YYYY-MM-DD", n, free}
     hintDay:null, hintOver:false,               // "Tap for more" shows on the very first hand, then never
@@ -596,7 +598,12 @@ function cutWords(t, n){
   const kept = (HANGERS.has(bare(words[0] || "")) && words.length === 1 ? all : words).join(" ").replace(/[\s,;:.!?&(\[\u2013\u2014-]+$/, "");
   return (kept || s.slice(0, n - 1)) + "…";
 }
-const shortT = t => cutWords(String(t || "").split(":")[0].replace(/(\S)\s*\([^)]*\)\s*$/, "$1"), 28);
+/* A title in a sentence: whole, less its subtitle and series note. The cut one is only for
+   places with a fixed width (a chip, a toast, a spine), or a card with no line to spare. */
+const fullT = t => String(t || "").split(":")[0].replace(/(\S)\s*\([^)]*\)\s*$/, "$1").trim();
+const shortT = t => cutWords(fullT(t), 28);
+/* On a card front a long title carries its short form along: fitCard() falls back to it. */
+const lineT = t => { const f = fullT(t), c = shortT(t); return f === c ? esc(f) : `<span data-short="${esc(c)}">${esc(f)}</span>`; };
 function modeLabel(){
   return S.mode === "surprise" ? "Surprise me"
     : S.mode === "fresh" ? "New"
@@ -662,7 +669,10 @@ function unmuteAuthor(name){
 
 /* Batch-first flow: a tier pick just shelves the book (seeded). Duels run later,
    off the queue — during the rank interstitial or from the You tab. */
+/* Saved off a card, as against searched for or brought in on a list: what modeLabel() writes. */
+const DEALT_FROM = new RegExp(`^(?:For you|Surprise me|New|Like .+|the shelves|${GENRES.map(g => g[1]).join("|")})$`);
 function seedToTier(id, tier){
+  if(DEALT_FROM.test(S.savedMeta[id]?.m || "") && S.saved.includes(id)) (S.handed = S.handed || {})[id] = 1;
   if(tier === "dnf"){ markDnf(id); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
@@ -794,13 +804,15 @@ function saveNote(id, text, raw){
   text = String(text || "").trim().slice(0, 600);
   if(!text) return false;
   raw = String(raw || "").trim().slice(0, 1200);
+  QUOTE_STEP.clear();
   S.notes[id] = { text, d: Date.now(), ...(raw && raw !== text ? { raw } : {}) };
   S.noteAsked[id] = true; S.noteTaught = true;
   rebuildProfile(); refreshTasteTitle(); persist();
   return true;
 }
-function deleteNote(id){ delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
+function deleteNote(id){ QUOTE_STEP.clear(); delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
 const NOTE_KEPT = "Kept. That sharpens your next hands.";
+const REVIEW_LINE = "The microphone mishears now and then. Give it a quick read before you keep it.";
 const TIDY_LINE = "Tidied for reading. Your meaning untouched.";
 /* ---------- tidying a voice note ----------
    Speech arrives without capitals or full stops and with every "um" intact. This fixes
@@ -852,18 +864,25 @@ function tidyVoice(text, lang = navigator.language || "en"){
 function speechCtor(){ return window.SpeechRecognition || window.webkitSpeechRecognition || null; }
 function wireMic(root, field, raw = null){
   const line = root.querySelector("[data-tidied]");
-  let on = false;
+  let on = false, review = false;   // review: words just dictated, not yet read over
   const showLine = () => {
-    if(line) line.hidden = !raw || on;
-    const was = root.querySelector(".asheard");
-    if(was){ was.hidden = !raw; if(raw) was.querySelector("[data-rawtext]").textContent = raw; }
+    review = review && !!raw && !on;
+    if(line) line.hidden = !raw || on || review;   // one quiet line at a time
+    const was = root.querySelector(".asheard"), ask = root.querySelector("[data-review]");
+    if(was){ was.hidden = !raw || on; if(raw) was.querySelector("[data-rawtext]").textContent = raw; }
+    if(ask){ ask.hidden = !review; ask.parentNode.classList.toggle("review", review); }
   };
+  root.querySelector("[data-heard]")?.addEventListener("click", e => {
+    const p = root.querySelector("[data-rawtext]"); p.hidden = !p.hidden;
+    e.target.setAttribute("aria-expanded", String(!p.hidden));
+    e.target.textContent = p.hidden ? "See it as spoken" : "Hide it";
+  });
   // Once the words in the field are no longer the words that were spoken, it isn't a tidied
   // transcript any more: the line, and the transcript behind it, both go.
   const toks = t => normT(t).split(" ").filter(Boolean);
   const stillSpoken = () => { const now = toks(field.value), said = toks(raw), had = new Set(said);
     return now.length > 0 && now.filter(w => had.has(w)).length / Math.max(now.length, said.length * .5) >= .5; };
-  field.addEventListener("input", () => { if(raw !== null && !on && !stillSpoken()) raw = null; showLine(); });
+  field.addEventListener("input", () => { if(raw !== null && !on && !stillSpoken()) raw = null; review = false; showLine(); });   // any edit means it's been read
   showLine();
   const idle = () => {}; idle.raw = () => raw;
   const btn = root.querySelector("[data-mic]");
@@ -901,7 +920,11 @@ function wireMic(root, field, raw = null){
       put = field.value = (base + t).trimStart();
       field.dispatchEvent(new Event("input"));
     };
-    finish = () => { if(heard.trim()) write(true); };
+    /* The one moment a mishearing can be caught: the words are fresh, the cursor is in them.
+       Nothing is guessed at; the reader is the only one who knows what was said. */
+    const readOver = () => { review = true; showLine();
+      field.focus({ preventScroll: true }); field.setSelectionRange(field.value.length, field.value.length); };
+    finish = () => { if(heard.trim()){ write(true); readOver(); } };
     mine.onresult = ev => {
       if(rec !== mine && put !== null && field.value !== put) return;   // a late result never overwrites an edit
       let fin = "", inter = "";
@@ -910,7 +933,7 @@ function wireMic(root, field, raw = null){
         if(r.isFinal) fin += r[0].transcript; else inter += r[0].transcript;
       }
       heard = (fin + inter).replace(/\s+/g, " ");
-      if(heard.trim()) write(rec !== mine);
+      if(heard.trim()){ write(rec !== mine); if(rec !== mine && root.isConnected) readOver(); }
     };
     mine.onerror = mine.onend = () => { if(rec === mine) stop(); };
     try { rec.start(); on = true; btn.classList.add("rec"); if(live) live.hidden = false; }
@@ -920,6 +943,15 @@ function wireMic(root, field, raw = null){
 }
 const QUILL_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.7"><path d="M20 4c-7.5.6-12.6 4.6-14 12.4"/><path d="M20 4c-.3 6.8-4.2 11-12.6 11.4"/><path d="M4.5 20c.4-1.8.8-2.8 1.5-3.8"/></svg>`;
 const SETTINGS_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M4 8h8.5M17.5 8H20M4 16h2.5M11.5 16H20"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></svg>`;
+const CHEV = `<svg class="chev" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></svg>`;
+const bigQuill = n => QUILL_SVG.replace('width="17" height="17"', `width="${n}" height="${n}"`);
+/* A note kept: the same quill, inked in. */
+const QUILL_FULL = `<svg class="inked" viewBox="0 0 24 24" width="13" height="13" role="img" aria-label="Has your note"><path d="M20.5 3.5C12 4 6.6 8.4 5.3 16.2L4 20.2l1.7-.3 1.6-3.2C16 16.7 20.2 11.5 20.500 3.500Z"/></svg>`;
+/* The note's telling sentence under its row: the best whole one that sits on a line there, or,
+   when they all run longer, the best one whole over two. */
+const rowNote = id => { const t = S.notes?.[id]?.text; if(!t) return "";
+  const q = noteQuotes(t, Math.floor((Math.min(430, app.clientWidth || 390) - 150) / 6.4))[0] || noteQuotes(t, 90)[0] || (t.trim().length <= 90 ? t.trim() : "");
+  return q ? `<div class="rownote">${esc(q)}</div>` : ""; };
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2Z"/></svg>`;
 const MIC_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>`;
 function noteFieldHtml(val){
@@ -927,11 +959,15 @@ function noteFieldHtml(val){
   return `<div class="notewrap">
     ${sr ? `<div class="micarea"><button type="button" class="micbtn" data-mic aria-label="Record a voice note">${MIC_SVG}</button><span class="miclive" data-miclive hidden>listening\u2026</span></div>` : ""}
     <textarea data-notetext rows="${Math.min(9, Math.max(3, Math.ceil(String(val || "").length / 36) + 1))}" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
+    <p class="reviewline" data-review role="status" hidden>${REVIEW_LINE}</p>
     <p class="tidynote" data-tidied hidden>${TIDY_LINE}</p>
+    <div class="asheard" hidden><button type="button" class="morelink" data-heard aria-expanded="false">See it as spoken</button><p data-rawtext hidden></p></div>
     ${sr ? `<p class="micnote">Transcription runs through your browser\u2019s speech service.</p>` : ""}
   </div>`;
 }
 /* The first note, and only the first, says why it's worth the thirty seconds. */
+/* Where a note can start: brass, with room around it, and one line on what it's good for. */
+const noteCta = (id, why) => `<button class="notecta" id="${id}">${bigQuill(26)}<span><b>Add a note</b><small>${why}</small></span></button>`;
 const teachNote = () => S.noteTaught ? "" : `<p class="noteteach"><b>Why we ask.</b> Stars say how much. Your words say why, and why is what finds the next one.</p>`;
 
 /* ---------- taste engine ---------- */
@@ -1548,36 +1584,55 @@ const VIVID = /gorgeous|beautiful|funny|hilarious|devastat|wreck|fascinat|grippi
 /* How much opinion a fragment carries: what gets quoted back, and what a preview shows. */
 const opinion = s => (s.match(VIVID) || []).length + MARGIN_RULES.filter(([re]) => re.test(s)).length;
 const mostSaid = list => list.reduce((a, s) => a !== undefined && opinion(a) >= opinion(s) ? a : s, undefined);
+/* The complete thoughts in a note, the most telling first. A sentence is one. A sentence too
+   long to quote gives up the clauses in it that stand by themselves. Nothing here is ever cut
+   off, so a quote is shorter or it is absent; it never trails away. */
+const QUOTE_MAX = 150;
+const DANGLES = /(?:^|\s)(?:the|an?|and|or|but|so|because|of|to|with|my|your|his|its|their|our|as|than|if|when|that|which|who|very|really|just|like|from|into|about|for|at|by)$/i;
+const DEPENDS = /^(?:when|while|because|if|although|though|since|as|which|who|whose|whom|that|where|until|unless|after|before|than|both|either|neither|not only|and|or|but|so|with|without|for|of|to)\b/i;
+const SUBJECT = /^(?:i|it|he|she|they|we|you|there|this|that)(?:['\u2019]\w+)?\s+\S+/i;
+const HAS_VERB = /\b(?:is|are|was|were|has|had|have|made|makes|make|felt|feels|kept|keeps|did|does|do|got|gets|went|stays|stayed|loved|love|hated|wrecked|broke|\w{3,}ed|\w+n['\u2019]t)\b/i;
+const bareEnd = q => q.replace(/(?:\.{2,}|\u2026|[.,;:\s\u2013\u2014-])+$/, "").trim();
+const stopped = q => /[!?]["\u201D\u2019)]*$/.test(q) ? q : q + ".";
+function noteQuotes(text, max = QUOTE_MAX){
+  const out = [], seen = new Set();
+  const take = (q, i, whole) => { q = bareEnd(q.replace(/\s+/g, " "));
+    if(q.length < QUOTE_MIN || q.length > max || DANGLES.test(q) || seen.has(q)) return;
+    seen.add(q); out.push({ q: stopped(q), i, whole, op: opinion(q) }); };
+  String(text || "").split(/(?<=[.!?]["\u201D\u2019)]?)\s+|\u2026\s*|\.{3,}\s*|\n+/).map(x => x.trim()).filter(Boolean).forEach((x, i) => {
+    take(x, i, 1);
+    const parts = x.split(/\s*[;:\u2013\u2014]\s*|,?\s+(?:and|but|so|because|although|though|then)\s+(?=(?:i|it|he|she|they|we|you|there)\b(?!\s+(?:and|or)\b))/i);
+    if(parts.length > 1) parts.forEach(p => { if(!DEPENDS.test(p) && (SUBJECT.test(p) || HAS_VERB.test(p))) take(p, i, 0); });
+    const bits = x.split(/,\s+/);   // around a comma only a piece with its own subject and verb is a thought
+    if(bits.length > 1) bits.map(p => p.replace(/^(?:and|but|so|yet)\s+/i, "")).forEach(p => { if(!DEPENDS.test(p) && HAS_VERB.test(p) && SUBJECT.test(p)) take(p, i, 0); });
+  });
+  // the most opinion first; between equals a whole sentence, then the order they were said in
+  return out.sort((a, z) => z.op - a.op || z.whole - a.whole || a.i - z.i).map(x => x.q);
+}
+const noteSnippet = text => noteQuotes(text)[0] || "";
 /* A long note previews as the sentence that says the most; the whole note is a tap away. */
 function notePreview(text){
   const s = String(text || "").replace(/\s+/g, " ").trim();
-  if(s.length <= 110) return s;
-  return cutWords(mostSaid(s.split(/(?<=[.!?\u2026])\s+/).filter(x => x.length >= QUOTE_MIN)) || s, 110);
-}
-function noteSnippet(text){
-  const clauses = String(text || "").split(/[.!?;,\u2014\u2013\n]+/).map(s => s.trim()).filter(s => s.length >= QUOTE_MIN && s.length <= 60);
-  // nothing short says much? the start of a long clause that does beats "I read it at the beach"
-  const long = mostSaid(String(text || "").split(/[.!?;\n]+/).map(x => x.trim()).filter(x => x.length > 60));
-  const pick = long && opinion(long) && !clauses.some(opinion) ? cutWords(long, 60) : mostSaid(clauses);
-  if(pick) return pick;
-  const raw = String(text || "").trim();
-  if(raw.length < QUOTE_MIN) return "";
-  return cutWords(raw, 60);
+  return s.length <= 110 ? s : noteQuotes(s, 110)[0] || noteQuotes(s, 1e4)[0] || s;
 }
 /* "You called N …" only reads right around a clause. A quote that opens like a sentence, or
    runs long, gets the colon instead: You said of N: "…". */
 function quoteFits(q){
-  return /^[^A-Z]/.test(q) && q.length <= 40 && !/^(?:i|i['\u2019]\w+|it|it['\u2019]?s|this|that|the|he|she|they|you|we|there|my)\b/i.test(q);
+  return /^[^A-Z]/.test(q) && q.length <= 41 && !/^(?:i|i['\u2019]\w+|it|it['\u2019]?s|this|that|the|he|she|they|you|we|there|my)\b/i.test(q);
 }
 /* One quote opens one deal per session: the next tab leads with another of the reader's
    notes, or with other evidence. book id -> the deal its quote was shown in. */
 const QUOTED = new Map();
+/* How far down a note's quotes a card has had to go to find one that fits it. Past the last
+   one there is no quote, and the card argues from something else. */
+const QUOTE_STEP = new Map();
+const lifeQuote = n => noteQuotes(/[.!?]\s*$/.test(n) || String(n).trim().length >= QUOTE_MIN ? n : "", 90)[0] || "";
 function spendQuote(b){ const q = b && noteQuoteFor(b); if(q) QUOTED.set(q.cites[0], S.dealCount || 0); }
 function noteQuoteFor(b){
   if(isGrave(b)) return null;
   const bt = new Set(specific(b.tags)), read = readSet();   // only a book still on the shelf gets quoted
   const noted = Object.entries(S.notes || {})
-    .map(([id, n]) => ({ nb: BY[id], snip: noteSnippet(n && n.text), prose: praisesProse(n && n.text) }))
+    .map(([id, n]) => ({ nb: BY[id], snip: noteQuotes(n && n.text)[QUOTE_STEP.get(b.id + "|" + id) || 0], prose: praisesProse(n && n.text) }))
     .filter(x => x.nb && x.snip && x.nb.id !== b.id && read.has(x.nb.id)
       && (!QUOTED.has(x.nb.id) || QUOTED.get(x.nb.id) === (S.dealCount || 0))
       && specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5)
@@ -1585,15 +1640,15 @@ function noteQuoteFor(b){
       && !(x.prose && (b.axes || [])[2] < .45));                  // praise for the sentences never lands on a book that isn't about them
   if(!noted.length) return null;
   const { nb, snip } = noted[(S.dealCount || 0) % noted.length];
-  const n = esc(shortT(nb.title)), q = `\u201C${esc(snip)}\u201D`, t = esc(shortT(b.title)), fits = quoteFits(snip);
+  const n = esc(fullT(nb.title)), q = `\u201C${esc(snip)}\u201D`, t = esc(fullT(b.title)), fits = quoteFits(snip);
   return {
     cites: [nb.id],
-    html: (fits ? `<b>In your own words</b>: you called ${n} ${q}. ` : `<b>In your own words</b>, about ${n}: ${q}. `) + pickT([
+    html: (fits ? `<b>In your own words</b>: you called ${n} ${q} ` : `<b>In your own words</b>, about ${n}: ${q} `) + pickT([
       `<i>${t}</i> earns the same words.`,
       `We'd hand you <i>${t}</i> on the strength of that.`,
       `That's the thread that leads to <i>${t}</i>.`,
       `It's why <i>${t}</i> is on the counter.`], b.id, "note-back"),
-    tease: (fits ? `You called <b>${n}</b> ${q}. ` : `You said of <b>${n}</b>: ${q}. `) + pickT(["Same vein.", "This runs close to it.",
+    tease: (fits ? `You called <b>${lineT(nb.title)}</b> ${q} ` : `You said of <b>${lineT(nb.title)}</b>: ${q} `) + pickT(["Same vein.", "This runs close to it.",
       "We took you at your word.", "That's why this one's here."], b.id, "note"),
   };
 }
@@ -1782,13 +1837,13 @@ function tieCandidates(b, ban = citeBan(b)){
     `It also suits something you told us: <b>${esc(ans.line)}</b>.`,
     `We kept one more thing in mind: <b>${esc(ans.line)}</b>.`,
     `And there's the rest of your week to think of: <b>${esc(ans.line)}</b>.`]) });
-  else if(note){
-    const q = `“${esc(cutWords(note, 48))}”`;
+  else if(note && lifeQuote(note)){
+    const q = `\u201C${esc(lifeQuote(note))}\u201D`;
     out.push({ kind:"life", cites:[], html: say("life", [
-      `And it squares with what you told us: ${q}.`,
-      `You left us a note, ${q}, and this answers it.`,
-      `It's here partly because of your note: ${q}.`,
-      `From the counter's notes on you: ${q}. This is about that.`]) });
+      `And it squares with what you told us: ${q}`,
+      `You left us a note: ${q} This answers it.`,
+      `It's here partly because of your note: ${q}`,
+      `From the counter's notes on you: ${q} This is about that.`]) });
   }
   return out;
 }
@@ -1875,7 +1930,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     `<b>From the far shelves</b>, where you don't usually browse.`,
     `<b>You said surprise me.</b> This is us doing that.`]] }];
   if(S.mode === "like" && BY[S.likeId] && S.likeId !== b.id){
-    const seed = BY[S.likeId], st = new Set(seed.tags || []), n = `<b>${esc(shortT(seed.title))}</b>`;
+    const seed = BY[S.likeId], st = new Set(seed.tags || []), n = `<b>${lineT(seed.title)}</b>`;
     const t = !isGrave(b) && kinship(b, seed) ? leadTag(specific(b.tags).filter(x => st.has(x))) : null, tg = `<b>${esc(tagName(t))}</b>`;
     return [t ? { kind:"like", cites:[], strong:true, w:0, say: ["like", [
       `Shares the ${tg} thread with ${n}.`, `${tg} is what it has in common with ${n}.`,
@@ -1887,8 +1942,8 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   const out = [], bt = new Set(b.tags || []);
   if(isGrave(b)){
     graveKin(b).slice(0, 4).forEach((x, i) => out.push({ kind:"grave", cites:[x.id], strong:true, w:1 + i * .12, say: ["grave", [
-      `Some of the same history as <b>${esc(shortT(x.title))}</b>, on your shelf.`,
-      `Another account to set beside <b>${esc(shortT(x.title))}</b>.`]] }));
+      `Some of the same history as <b>${lineT(x.title)}</b>, on your shelf.`,
+      `Another account to set beside <b>${lineT(x.title)}</b>.`]] }));
     if(b.src === "editorial") out.push(editorialTie(b));
     return out.filter(Boolean);
   }
@@ -1899,7 +1954,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   const loved = S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id);
   // an author you loved is the most specific tie there is
   authorKin(b).slice(0, 3).forEach((x, i) => {
-    const A = esc(b.author), n = `<b>${esc(shortT(x.title))}</b>`;
+    const A = esc(b.author), n = `<b>${lineT(x.title)}</b>`;
     out.push({ kind:"author", cites:[x.id], strong:true, w:.5 + i * .1, say: ["author", [
       `More ${A}. You loved ${n}.`, `You loved ${n}. This is the same author.`,
       `${A} again, because ${n} made your Loved shelf.`, `From the hand that wrote ${n}, which you loved.`,
@@ -1914,7 +1969,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
       .map(([x, sv], i) => ({ x, sv, i, near: kinship(b, x), on: shared.filter(t => (x.tags || []).includes(t)) }))
       .filter(k => k.near > 0 && k.on.some(t => !TONE_TAGS.has(t))).sort((a, z) => z.on.length - a.on.length || z.near - a.near || a.i - z.i).slice(0, 8);
     kin.forEach((k, i) => {
-      const t = `<b>${esc(tagName(leadTag(k.on)))}</b>`, n = `<b>${esc(shortT(k.x.title))}</b>`;
+      const t = `<b>${esc(tagName(leadTag(k.on)))}</b>`, n = `<b>${lineT(k.x.title)}</b>`;
       out.push({ kind:"neighbor", cites:[k.x.id], strong:true, w:1 + i * .12, say: k.sv ? ["queue", [
         `Same ${t} vein as ${n}, near the top of your saved list.`,
         `You saved ${n}. This has the same ${t} streak.`,
@@ -1975,8 +2030,8 @@ function editorialTie(b){
     : one ? [`It's <b>${esc(low)}</b>.`, `It came to us as <b>${esc(low)}</b>.`]
     : [`Why it's here: <b>${esc(low)}</b>.`]] };
 }
-/* A shortened title at the end of a sentence has already stopped: "The Girl…", not "The Girl….". */
-const oneStop = s => s.replace(/…((?:<\/[bi]>)?)\.(?!\.)/g, "…$1");
+/* A title that ends a sentence may have stopped it already: "The Girl…", "Electric Sheep?". */
+const oneStop = s => s.replace(/([…?!])((?:<\/(?:[bi]|span)>)*)\.(?!\.)/g, "$1$2");
 /* One evidence, several honest phrasings: this reader's pick for this book, stepping
    past any the last few cards already used. */
 function phrase(b, ev, used = []){
@@ -2054,7 +2109,7 @@ function localSearch(q){
    book's detail sheet lazily asks Open Library for its real description — the
    jacket's own words, trimmed to a taste, cached in localStorage, silently absent
    when the shelves don't have it. */
-const DESC_KEY = "old-desc-v3", DESC_CAP = 150;   // v3: the isbn13s were rebuilt, and some old numbers now belong to another book
+const DESC_KEY = "old-desc-v4", DESC_CAP = 150;   // v4: copy is kept to the end of a sentence; v3 stopped wherever 300 characters fell
 /* The snapshot's ISBNs are noisy: about a quarter point at some other book on Open
    Library. Copy is only believed when the record's own title is this book's title. */
 const plain = s => normT(String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and "));
@@ -2101,16 +2156,21 @@ async function findWork(b){
 function descOf(j){ const d = j && j.description; return d ? (typeof d === "string" ? d : d.value) : null; }
 /* Where a book's copy is filed: by its number, its Open Library work, or its name. */
 const descKey = b => b.isbn13 ? "i" + b.isbn13 : b.olid ? "w" + b.olid : "t" + fpOf(b);
+const COPY_MAX = 900;
 function trimCopy(txt){
   if(!txt) return null;
   txt = String(txt).split(/\n----|\n\n[A-Z ]+:|(?:^|\n)Source:/)[0]           // OL footers and source notes
     .replace(/<[^>]+>/g, " ")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[\d+\]/g, "")  // markdown links, footnote refs
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\(?\[(?:source|\d+)\]\)?/gi, "")  // markdown links, footnote refs
     .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
     .replace(/\s+/g, " ").trim();
-  if(txt.length > 300) txt = cutWords(txt, 300);
   if((txt.match(/\s--\s|;/g) || []).length >= 6) return null;   // a contents list, not a description
-  return txt.length < 40 ? null : txt;   // a stub ("1st ed.") isn't jacket copy
+  if(txt.length > COPY_MAX){   // whole sentences up to the limit; how many a card shows is the card's business
+    let keep = "";
+    for(const x of sentences(txt)){ if((keep + " " + x).length > COPY_MAX) break; keep = (keep + " " + x).trim(); }
+    txt = keep;
+  }
+  return txt.length < 40 || !jacketSents(txt).length ? null : txt;   // a stub ("1st ed.") isn't jacket copy
 }
 /* copy fetched on an earlier visit is knowledge we already have: put it on the books */
 function warmDescs(){
@@ -2787,14 +2847,17 @@ function render(){
   const el = document.createElement("div");
   el.className = "view " + v;
   VIEWS[v]?.(el);
-  if(renderSeq === seq && S.view === v) app.appendChild(el);
+  if(renderSeq === seq && S.view === v){ app.appendChild(el); refitDeck(); }
   persist();
 }
 
-const spinesHtml = () => `<div class="spines" aria-hidden="true">${
-  [["#7C2F2A",52],["#235040",66],["#CDA54E",44],["#2A281D",60],["#7C2F2A",48],["#235040",70],["#7A5A1E",56]]
-    .map(([c,h],i) => `<i class="spine" style="background:${c};height:${h}px;animation-delay:${i*70}ms"></i>`).join("")}</div>`;
-/* How it works, in one place: under the splash and in Settings. Step three is the pledge. */
+/* The splash is a title page: the name, a line, and room around them. Three settings of it:
+   "type" is the name alone, "rule" adds a printer's swelled rule, "wall" sets it over the
+   faintest shelf of spines. The first is one word away from the others. */
+let SPLASH = "rule";
+const RULE_SVG = `<svg class="swell" viewBox="0 0 160 8" width="160" height="8" aria-hidden="true"><path d="M0 4C46 3.8 62 2.4 80 2.4S114 3.8 160 4C114 4.2 98 5.6 80 5.6S46 4.2 0 4Z"/></svg>`;
+const WALL_TITLES = ["Middlemarch","The Waves","Beloved","Dune","Emma","The Odyssey","Persuasion","Ulysses","Walden","Rebecca","Kindred","Dracula","Stoner","Possession","The Trial","Frankenstein"];
+/* How it works, under the splash and nowhere else. Step three is the pledge. */
 const HOW = [
   ["Shelve what you've read.", "Add your books, rank favorites in quick head-to-heads."],
   ["Say why, in your words.", "Thirty seconds, voice or text. It sharpens everything."],
@@ -2803,47 +2866,41 @@ const HOW = [
 const howHtml = () => `<section class="how" aria-label="How ${APP} works">
     <p class="howval">Your personal bookstore, with a bookseller who truly knows you.</p>
     <ol>${HOW.map(([t, d]) => `<li><b>${t}</b><span>${d.replace("head-to-heads", `<em class="nw">$&</em>`)}</span></li>`).join("")}</ol></section>`;
-/* A new calendar day, by the reader's own date and nothing finer. It only ever greets
-   someone arriving at the shelves: a duel, a note or an open sheet is left in peace. */
+/* A new calendar day, by the reader's own date and nothing finer. The reader lands on the
+   shelves with today's hand up and a line over it saying so. The line stays until the first
+   card is dealt with, so a reload, or a detour through a duel, doesn't lose it. Someone in
+   the middle of something is left there and finds it when they come back to the deck. */
 function arriveIfNewDay(){
   const t = todayKey();
   if(S.lastVisit === t) return false;
-  const due = !!S.lastVisit && S.view === "main" && !document.querySelector(".sheet");
-  S.lastVisit = t; persist();
-  if(due) S.view = "arrive";
-  return due;
+  const due = !!S.lastVisit && S.view !== "intro";
+  S.lastVisit = t; if(due) S.arrived = t;
+  persist();
+  if(!due || S.view !== "main" || document.querySelector(".sheet")) return false;
+  S.tab = "discover";
+  if(S.mode !== "foryou"){ S.mode = "foryou"; S.genre = null; S.likeId = null; buildDeck(); }
+  return true;
 }
+const arriving = () => S.arrived === todayKey() && inHand() && handState().n === 0;
+const arriveHtml = () => `<span class="arriveline"><small>${esc(new Date().toLocaleDateString(undefined, { weekday:"long", month:"long", day:"numeric" }))}</small>Today's hand is ready.</span>`;
 document.addEventListener("visibilitychange", () => { if(!document.hidden && BOOTED && arriveIfNewDay()) render(); });
 let BOOTED = false;
 
 const VIEWS = {
   intro(el){
-    el.classList.add("splash");
+    el.classList.add("splash", "titlepage", "tp-" + SPLASH);
     el.innerHTML = `
-      ${spinesHtml()}
-      <div class="wordmark" style="font-size:30px">${APP}<span class="dot"></span></div>
-      <p class="tagline">Like a friend would.</p>
+      ${SPLASH === "wall" ? `<div class="tpwall" aria-hidden="true">${WALL_TITLES.map((t, i) => `<i style="background:${SPINE_HUES[i]}">${t}</i>`).join("")}</div>` : ""}
+      <div class="tphead">
+        <h1 class="wordmark">${APP}<span class="dot"></span></h1>
+        ${SPLASH === "rule" ? RULE_SVG : ""}
+        <p class="tagline">Like a friend would.</p>
+      </div>
       <button class="btn" id="go">Build my shelf</button>
       <button class="btn quiet alt" id="skip">Just show me books</button>
       ${howHtml()}`;
     el.querySelector("#go").onclick = () => setView("build");
     el.querySelector("#skip").onclick = () => { S.view = "main"; render(); };
-  },
-
-  /* the threshold: the first visit of a new day opens here, on the way to today's hand */
-  arrive(el){
-    el.classList.add("splash");
-    el.innerHTML = `
-      ${spinesHtml()}
-      <span class="kicker">${esc(new Date().toLocaleDateString(undefined, { weekday:"long", month:"long", day:"numeric" }))}</span>
-      <h1 class="h-display" style="font-size:30px;max-width:16ch">Today's hand is ready.</h1>
-      <p class="tagline" style="font-size:17px">${rankAll().length ? "Five books, picked with your shelf in mind." : "Five books to start from."}</p>
-      <button class="btn" id="openhand">See today's hand</button>`;
-    el.onclick = () => {   // anywhere will do
-      S.view = "main"; S.tab = "discover";
-      if(S.mode !== "foryou"){ S.mode = "foryou"; S.genre = null; S.likeId = null; buildDeck(); }
-      render();
-    };
   },
 
   /* add what you've read: real search + imports. No duels here — batch first, rank after. */
@@ -3037,14 +3094,15 @@ const VIEWS = {
     if(!b){ NOTE_CTX = S.noteCtx = null; S.view = "main"; render(); return; }
     const fineShelf = S.tiers.fine.includes(b.id);
     el.classList.add("duel");
-    el.innerHTML = `
-      <span class="kicker">${esc(shortT(b.title))} is on the shelf</span>
+    el.innerHTML = `<div class="notecard">
+      <span class="bigquill">${bigQuill(40)}</span>
+      <span class="kicker">${esc(fullT(b.title))} is on the shelf</span>
       <h1 class="h-display" style="font-size:24px;max-width:22ch">${fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
       <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">Tell it like you would to a friend. We quote you back.</p>
       ${teachNote()}
       ${noteFieldHtml("")}
       <button class="btn" id="keepnote" disabled>Keep it</button>
-      <button class="btn quiet" id="skipnote">Skip</button>`;
+      <button class="btn quiet" id="skipnote">Skip</button></div>`;
     const field = el.querySelector("[data-notetext]");
     const keep = el.querySelector("#keepnote");
     field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
@@ -3066,7 +3124,7 @@ const VIEWS = {
   main(el){
     el.innerHTML = `
       <div class="topbar">
-        <span class="brandcol"><span class="wordmark">${APP}<span class="dot"></span></span><span class="tagline-s">Like a friend would.</span></span>
+        <span class="brandcol"><span class="wordmark">${APP}<span class="dot"></span></span></span>
         <span style="display:flex;gap:2px;align-items:center">
           <button class="btn quiet" id="addbk" style="padding:6px 10px;font-weight:600">+ Add</button>
           <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 8px">${MOON_SVG}</button>
@@ -3275,7 +3333,7 @@ const TABS = {
     const qn = queueCount();
     const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
     const margRow = ([id, n]) => `<button class="margrow" data-note="${esc(id)}">
-            <b>${esc(shortT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`;
+            <b>${esc(fullT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`;
     const dn = (S.dnf || []).filter(id => BY[id]);
     w.innerHTML = `
       <div class="scroll">
@@ -3289,6 +3347,7 @@ const TABS = {
           <span class="kicker">Your shelf · ${all.length}</span>
           ${all.length > 2 ? `<button class="chip achip" id="sharpen" style="font-size:13px;flex:none">Sharpen</button>` : ""}
         </div>
+        ${[...S.tiers.loved, ...S.tiers.fine].some(id => BY[id] && !S.notes[id]) ? `<p class="saywhy">Say why, in a line or two. It becomes your next picks.</p>` : ""}
         <div class="rows" id="rank" style="padding-top:2px"></div>` : `
         <div class="pad" style="padding-top:0"><div class="statcard" style="margin:0">
           <b class="cardtitle">Your shelf is empty.</b>
@@ -3361,9 +3420,10 @@ const TABS = {
           const row = document.createElement("div"); row.className = "rowb rank ns";
           row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
             <div class="rowslide"><span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
-              <div class="t">${esc(b.title)}</div>
+              <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
               <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
-            </div>${t !== "nope" && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}</button>` : ""}
+              ${rowNote(id)}
+            </div>${t !== "nope" && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}<span>Say why</span></button>` : ""}
             </div>`;
           row.querySelector("[data-quill]")?.addEventListener("click", () => noteSheet(b));
           const doRemove = b2 => {
@@ -3385,9 +3445,9 @@ const TABS = {
         const row = document.createElement("div"); row.className = "rowb rank ns";
         row.innerHTML = `<button class="rowrm" aria-label="Forget that you set ${esc(b.title)} down">Forget</button>
           <div class="rowslide">${cover(b)}<div class="ri">
-            <div class="t">${esc(b.title)}</div>
+            <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
             <div class="sub nw">${esc(b.author)}</div>
-            <div class="sub"><i>set down unfinished</i></div>
+            ${rowNote(id) || `<div class="sub"><i>set down unfinished</i></div>`}
           </div></div>`;
         const doForget = b2 => {
           unDnf(b2.id);
@@ -3410,7 +3470,7 @@ const TABS = {
       toast(`${name} is back in the running.`);
       paintTab(w.closest(".view"));
     });
-    w.querySelector("#fileb").onclick = readerFile;
+    w.querySelector("#fileb").onclick = () => readerFile();
     w.querySelector("#runq")?.addEventListener("click", runQueue);
     w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
@@ -3459,15 +3519,16 @@ function wireNsRow(row, b, doRemove, rows, repaint){
     s.style.transition = "transform .25s ease"; s.style.transform = ""; r.classList.remove("open");
   });
   slide.addEventListener("pointerdown", e => {
-    if(e.target.closest("button, .nshandle")) return;
-    sx = e.clientX; sy = e.clientY; dx = 0; mode = null; justSwiped = false;
-    slide.setPointerCapture(e.pointerId);
+    justSwiped = false;
+    const on = e.target.closest("button, .nshandle");
+    if(on && !on.matches(".quill")) return;   // a swipe may start on the quill: it sits where thumbs do
+    sx = e.clientX; sy = e.clientY; dx = 0; mode = null;
   });
   slide.addEventListener("pointermove", e => {
     if(sx === null) return;
     const mx = e.clientX - sx, my = e.clientY - sy;
     if(!mode){
-      if(Math.abs(mx) > 9 && Math.abs(mx) > Math.abs(my) * 1.3){ mode = "x"; closeOthers(); }
+      if(Math.abs(mx) > 9 && Math.abs(mx) > Math.abs(my) * 1.3){ mode = "x"; closeOthers(); slide.setPointerCapture(e.pointerId); }   // captured only now, so a plain tap still reaches the quill
       else if(Math.abs(my) > 9) mode = "scroll";
       else return;
     }
@@ -3927,7 +3988,7 @@ function moodRead(text){
     : `Nothing on our shelves matched those words. Try a feeling, a place, or a book you loved.`);
   return { note, picks: picks.map(({ b, said }, i) => {
     if(seed){
-      const st = new Set(seed.tags || []), t = kinship(b, seed) && tagName(leadTag(specific(b.tags).filter(x => st.has(x)))), n = shortT(seed.title);
+      const st = new Set(seed.tags || []), t = kinship(b, seed) && tagName(leadTag(specific(b.tags).filter(x => st.has(x)))), n = fullT(seed.title);
       if(authorKey(b) === authorKey(seed)) return { b, why: `${seed.author} again: the closest thing to ${n} is its own author.` };
       if(!t) return { b, why: [`Close to ${n} in feel, by our reckoning.`, `We'd shelve it a few spines from ${n}.`][i % 2] };
       return { b, why: [`The ${t} side of ${n}, in other hands.`, `Shares its ${t} thread with ${n}.`, `If ${n} worked on you, start with the ${t} here.`,
@@ -3978,7 +4039,7 @@ function moodFlow(w){
     input.blur();
     res.innerHTML = "";
     picks.forEach(({b, why}) => {
-      const about = b.hook || (typeof b.desc === "string" ? cutWords(jacketText(b.desc) || aboutLine(b), 110) : aboutLine(b));
+      const about = b.hook || typeof b.desc === "string" && pickJacket(b, 150) || aboutLine(b);
       const row = document.createElement("button"); row.className = "rowb";
       row.innerHTML = `${cover(b)}<div class="ri">
         <div class="t">${esc(b.title)}</div>
@@ -4044,14 +4105,21 @@ const META_RE = /\b(?:was|also|originally|first|previously|simultaneously) publi
 const jacketText = t => { const d = undash(t); if(!d) return ""; const keep = sentences(d).filter(x => !META_RE.test(x)); return keep.join(" ").replace(/^summary:\s*/i, ""); };
 /* A sentence that leans on the one before it can't open a card: "Soon he is privy to…" */
 const LEANS_RE = /^["\u201C\u2018'(]?(?:soon|then|but|and|so|yet|or|nor|still|however|meanwhile|now|instead|thus|therefore|also|besides|afterwards?|eventually|finally|later|suddenly|together|there|he|she|they|it|his|her|hers|their|theirs|its|him|them|this|that|these|those|such|both|neither|each|here|what['\u2019]s more|in (?:the end|turn|fact|addition|time)|as a result|at the same time|(?:when|as|while|after|before|until|if|though|although|because|once|with|for|to) (?:he|she|they|it|his|her|their|its|this|that|these|those|them|him)|(?:one|another|others?) (?:of (?:them|these|those))?)(?=[\s,'\u2019])/i;
-/* The excerpt is chosen FOR this reader: each sentence of the jacket copy is scored
-   against the taste axes and tag weights, the best one or two (original order) make
-   the card. Deterministic and local; with no signal it reads as printed. */
-function pickJacket(b){
-  const d = jacketText(b.desc);
-  if(d.length < 40) return null;
-  const sents = sentences(d).filter(s => s.length > 25);
-  if(sents.length < 2) return cutWords(d, 260);
+/* The sentences of the copy that are fit to print: whole ones only. A last line the source left
+   without its stop gets one; a line the source broke off isn't used. */
+function wholeSents(desc){
+  const all = sentences(jacketText(desc)), end = all.length - 1;
+  return all.map((x, i) => i === end && /[\p{L}\p{N})"\u201D]$/u.test(x) && !/[.!?]["\u201D\u2019)]*$/.test(x) && !DANGLES.test(x) ? x + "." : x)
+    .filter(x => /[.!?]["\u201D\u2019)]*$/.test(x) && !/(?:\.{2,}|\u2026)["\u201D\u2019)]*$/.test(x));
+}
+const jacketSents = desc => wholeSents(desc).filter(x => x.length > 25);   // long enough to mean something on a card
+/* The excerpt is chosen FOR this reader, then filled to the room there is. Each sentence is
+   scored against the taste axes and tag weights; the best one that can open does, and the
+   others join, in their printed order, for as long as fits(text) says there's space. With no
+   signal it reads as printed. Always whole sentences: null when not even one fits. */
+function fillJacket(b, fits){
+  const sents = jacketSents(b.desc);
+  if(!sents.length) return null;
   const axW = (i, dir) => dir > 0 ? Math.max(0, S.ax[i] - .5) * 2 : Math.max(0, .5 - S.ax[i]) * 2;
   const scoreS = s => {
     let sc = 0;
@@ -4059,36 +4127,36 @@ function pickJacket(b){
     for(const t in TAG_LEX) if((S.tagW[t] || 0) > .5 && TAG_LEX[t].test(s)) sc += Math.min(1.2, S.tagW[t]) * .8;
     return sc;
   };
-  const ranked = sents.map((s, i) => ({ s, i, sc: scoreS(s) })).sort((a, z) => z.sc - a.sc || a.i - z.i);
-  if(ranked[0].sc <= 0) return cutWords(d, 260);
-  // the excerpt opens on a sentence that stands by itself: the best one that does, or the best
-  // one with the sentence it leans on in front of it
-  const alone = i => i === 0 || !LEANS_RE.test(sents[i]), fits = (...x) => x.reduce((a, i) => a + sents[i].length + 1, -1) <= 260;
-  let at = null;
-  for(const { i, sc } of ranked){
-    if(sc <= 0) break;
-    if(alone(i)){ at = [i]; break; }
-    if(alone(i - 1) && fits(i - 1, i)){ at = [i - 1, i]; break; }
+  const say = at => [...at].sort((a, z) => a - z).map(i => sents[i]).join(" ");
+  const alone = i => i === 0 || !LEANS_RE.test(sents[i]);   // a sentence that leans on another needs it in front
+  const ranked = sents.map((s, i) => ({ i, sc: scoreS(s) })).sort((a, z) => z.sc - a.sc || a.i - z.i);
+  const opens = [];
+  for(const { i } of ranked) opens.push(...(alone(i) ? [[i]] : alone(i - 1) ? [[i - 1, i]] : []));
+  const at = new Set(opens.find(o => fits(say(o))));
+  if(!at.size) return null;
+  for(let grew = true; grew;){
+    grew = false;
+    for(const { i } of ranked){
+      if(at.has(i) || !(alone(i) || at.has(i - 1)) || !fits(say([...at, i]))) continue;
+      at.add(i); grew = true;
+    }
   }
-  if(!at) return cutWords(d, 260);
-  if(at.length === 1){
-    const more = ranked.find(x => x.sc > 0 && x.i !== at[0] && fits(at[0], x.i) && (alone(x.i) || x.i === at[0] + 1));
-    if(more) at.push(more.i);
-  }
-  return cutWords(at.sort((a, z) => a - z).map(i => sents[i]).join(" "), 260);
+  return say(at);
 }
-function jacketInner(b, sub){
+/* The same choice by length alone, for places that aren't a measured card. */
+const pickJacket = (b, max = 260) => fillJacket(b, t => t.length <= max);
+const JLABEL = `<span class="jlabel">What it's about</span>`;
+function jacketInner(b){
   const jac = pickJacket(b);
-  if(jac) return `<span class="jlabel">What it's about</span>${
-    sub ? `<span class="jclamp">${esc(jac)}</span>` : `<span class="jtxt">${esc(jac)}</span>`}`;
-  return `<span class="hookline">${esc(aboutLine(b))}</span>`;   // stands in until the copy arrives, and stays if it never does
+  return jac ? `${JLABEL}<span class="jtxt">${esc(jac)}</span>`
+    : `<span class="hookline">${esc(aboutLine(b))}</span>`;   // stands in until the copy arrives, and stays if it never does
 }
 function t2Block(b, lead, kind){
   // a life line is a footnote, never the pitch: the book's own words go first
   const foot = kind === "life";
   return lead && !foot
-    ? `<div class="sell t2lead">${lead}</div><div class="jsub" data-jacket>${jacketInner(b, true)}</div>`
-    : `<div class="sell t2" data-jacket>${jacketInner(b, false)}</div>${lead || spareLine(b) ? `<div class="tease">${lead || spareLine(b)}</div>` : ""}`;
+    ? `<div class="sell t2lead">${lead}</div><div class="jsub" data-jacket>${jacketInner(b)}</div>`
+    : `<div class="sell t2" data-jacket>${jacketInner(b)}</div>${lead || spareLine(b) ? `<div class="tease">${lead || spareLine(b)}</div>` : ""}`;
 }
 const t2Html = (b, hunch) => t2Block(b, frontTeaser(b, { hunch }), evidenceFor(b, { hunch })?.kind);
 /* Before a card faces the reader it has to have something to say. A wordless one steps
@@ -4142,15 +4210,72 @@ function readyFacing(){
   }
   if(moved){ resortDeck(); persist(); }
 }
-/* The hint is the one thing on a card that gives way: a long pitch takes its room. */
-function fitHint(c){
-  const f = c.querySelector(".cfront");
-  if(f && f.scrollHeight > f.clientHeight) f.querySelector(".fliphint")?.remove();
+/* ---------- setting a card ----------
+   The text on a front is chosen by measuring the box it's in, never by a fixed number of
+   lines. The jacket takes whatever room is free, less a little air above the buttons. When
+   things are tight they give way in this order: the hint, a long quote for a shorter whole
+   one (then for other evidence), a little of the type size, long titles, and the jacket. */
+const AIR = 12;
+function fitCard(c, b, hunch){
+  const f = c.querySelector(".cfront"), acts = f && f.querySelector(".acts");
+  if(!f || !f.clientHeight) return;   // not on the page yet: refitDeck() comes back for it
+  const slot = f.querySelector("[data-t2]");
+  const over = () => f.scrollHeight > f.clientHeight;
+  const roomy = () => { const last = [...f.querySelectorAll(".sell,.jsub,.tease")].pop(), end = f.querySelector(".fliphint") || acts;
+    return !over() && end.offsetTop - last.offsetTop - last.offsetHeight >= AIR; };
+  const reset = () => { if(slot) slot.innerHTML = t2Html(b, hunch); else { const t = f.querySelector(".tease"); if(t) t.innerHTML = frontTeaser(b, { hunch }) || spareLine(b); } };
+  const fill = () => {
+    const j = slot && slot.querySelector("[data-jacket]"); if(!j || !hasCopy(b)) return true;
+    j.innerHTML = `${JLABEL}<span class="jtxt"></span>`;
+    const x = j.querySelector(".jtxt"), got = fillJacket(b, t => { x.textContent = t; return roomy(); });
+    if(got){
+      x.textContent = got;
+      // the next sentence was too long for what's left? then these are set a little larger
+      const px = parseFloat(getComputedStyle(x).fontSize);
+      for(let k = 1; k <= 3 && px + k <= 17; k += .5){ x.style.fontSize = px + k + "px"; if(!roomy()){ x.style.fontSize = k > .5 ? px + k - .5 + "px" : ""; break; } }
+    } else j.innerHTML = `<span class="hookline">${esc(aboutLine(b))}</span>`;
+    return !!got;
+  };
+  // type tightens a step at a time before any title is cut
+  const squeeze = steps => steps.some(k => {
+    f.querySelectorAll(".sell,.jsub,.tease,.tcol .t").forEach(e => { e.style.fontSize = ""; e.style.fontSize = parseFloat(getComputedStyle(e).fontSize) * k + "px"; });
+    return fill() && !over(); });
+  f.querySelectorAll("[style*=font-size]").forEach(e => { e.style.fontSize = ""; });
+  reset();
+  for(let n = 0; n < 12; n++){
+    if(fill() && !over()) return;
+    const hint = f.querySelector(".fliphint"), ev = evidenceFor(b, { hunch });
+    if(hint){ hint.remove(); continue; }
+    if(!ev || ev.kind !== "note") break;
+    const k = b.id + "|" + ev.cites[0]; QUOTE_STEP.set(k, (QUOTE_STEP.get(k) || 0) + 1);   // the next quote down the list; past the end, a different reason
+    PLAN.key = null; reset();
+  }
+  if(squeeze([.96, .92])) return;
+  f.querySelectorAll("[data-short]").forEach(x => { const after = x.parentNode.nextSibling; x.replaceWith(x.dataset.short);
+    if(after && after.nodeType === 3) after.data = after.data.replace(/^\.(?!\.)/, ""); });
+  if(!squeeze([1, .96, .92]) && over()) [.88, .84, .8, .76].some(k => { squeeze([k]); return !over(); });
 }
+/* Whatever changes the box or the letters in it (the first layout, a rotation, the fonts
+   arriving) sets the cards again. */
+let DECK_SIZE = "";
+function refitDeck(){
+  const deck = app.querySelector("#deck"); if(!deck || !deck.clientHeight) return;
+  const size = deck.clientWidth + "x" + deck.clientHeight;
+  if(size !== DECK_SIZE){ DECK_SIZE = size; QUOTE_STEP.clear(); PLAN.key = null; }
+  deck.querySelectorAll(".card").forEach(c => c._fit?.());
+}
+const DECK_RO = "ResizeObserver" in window ? new ResizeObserver(refitDeck) : null;
+document.fonts?.addEventListener?.("loadingdone", refitDeck);
 const byLine = b => `${b.author}${b.year ? " · " + yearN(b.year) : ""}`;
 function drawDeck(area){
   area.innerHTML = `<div class="handline"></div><div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck"), handline = area.querySelector(".handline");
+  DECK_RO?.disconnect(); DECK_RO?.observe(deckEl);
+  // what the facing card quotes goes on the record once it's set, since setting it can change the line
+  const tally = () => { const b = BY[S.deck[S.deckPos]]; if(!b || handDone() || !deckEl.clientHeight) return;
+    const hunch = S.hunches.includes(b.id), ev = evidenceFor(b, { hunch });
+    tallyWords(b, frontTeaser(b, { hunch }));
+    if(ev?.kind === "note") spendQuote(b); };
   const paint = () => {
     deckEl.innerHTML = "";
     area.querySelectorAll(".rewind").forEach(x => x.remove());
@@ -4166,7 +4291,7 @@ function drawDeck(area){
     readyFacing();
     // set before the cards go in: the line takes its room from the deck
     handline.innerHTML = inHand() && S.deckPos < S.deck.length
-      ? `<span class="handmark">Hand ${handState().n + 1} of ${HAND_SIZE} · today</span>` : "";
+      ? `${arriving() ? arriveHtml() : ""}<span class="handmark">Hand ${handState().n + 1} of ${HAND_SIZE} · today</span>` : "";
     if(handDone()){
       deckEl.innerHTML = `<div class="empty handclose">
         <div class="hc-title h-display">That's today's hand.</div>
@@ -4179,8 +4304,6 @@ function drawDeck(area){
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
     if(next.length){
       noteShown(next[0]); FACED = next[0];
-      if(BY[next[0]]) tallyWords(BY[next[0]], frontTeaser(BY[next[0]], { hunch: S.hunches.includes(next[0]) }));
-      if((BY[next[0]] && evidenceFor(BY[next[0]], { hunch: S.hunches.includes(next[0]) }))?.kind === "note") spendQuote(BY[next[0]]);
       persist();
     }
     if(!next.length){
@@ -4235,6 +4358,7 @@ function drawDeck(area){
                 <div class="t">${esc(b.title)}</div>
                 <div class="a" data-by>${esc(byLine(b))}</div>
                 <div class="rate" data-rate>${rateLineHtml(b)}</div>
+                <button class="details" data-details aria-label="Details for ${esc(b.title)}">Details${CHEV}</button>
               </div>
             </div>
             ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>` : `<div class="t2wrap" data-t2>${t2Html(b, wager)}</div>`}
@@ -4280,6 +4404,7 @@ function drawDeck(area){
           x.addEventListener("pointerdown", e => e.stopPropagation());
           x.addEventListener("click", readIt);
         });
+        c.querySelector("[data-details]").addEventListener("click", e => { if(!e.detail){ e.stopPropagation(); c.dispatchEvent(new MouseEvent("click", { detail: 1 })); } });   // from a keyboard; a finger's tap is the card's own
         c.querySelector("[data-buy]").addEventListener("click", e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); });
         c.querySelector("[data-like]").addEventListener("click", e => {
           e.stopPropagation();
@@ -4307,7 +4432,7 @@ function drawDeck(area){
           requestAnimationFrame(updFade);
         });
       } else c.style.pointerEvents = "none";
-      deckEl.appendChild(c); fitHint(c);
+      deckEl.appendChild(c); c._fit = () => { fitCard(c, b, wager); if(top) tally(); }; c._fit();
     });
     // jacket copy: prefetch for the next few second-shelf cards, and when it lands
     // for a card already up, set the words into the reserved slot in place
@@ -4321,12 +4446,7 @@ function drawDeck(area){
         if(noCopy(b2) && S.deck[S.deckPos] === b2.id && !handDone()
           && (hunch || S.mode === "surprise" || !meetsStandard(b2, evidenceFor(b2)))){ paint(); return; }   // facing with too little to say: let another step up
         const slot = card.querySelector("[data-t2]");
-        if(slot){ slot.innerHTML = t2Html(b2, hunch); fitHint(card); }
-        // the words can change the line on a card already facing the reader: what it quotes now is on the record too
-        if(slot && S.deck[S.deckPos] === b2.id && !handDone()){
-          tallyWords(b2, frontTeaser(b2, { hunch }));
-          if(evidenceFor(b2, { hunch })?.kind === "note") spendQuote(b2);
-        }
+        if(slot) card._fit();
         // the lookup may also have brought the year, a rating or a cover the feed didn't have
         card.querySelector("[data-by]").textContent = byLine(b2);
         card.querySelector("[data-rate]").innerHTML = rateLineHtml(b2);
@@ -4439,11 +4559,10 @@ function noteSheet(b, back){
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet notesheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
-    <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(shortT(b.title))}</h3>
+    <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(fullT(b.title))}</h3>
     <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Tell it like you would to a friend. We quote you back.</p>
     ${teachNote()}
     ${noteFieldHtml(cur ? cur.text : "")}
-    ${cur?.raw ? `<div class="asheard"><button class="morelink" data-heard aria-expanded="false">See it as spoken</button><p data-rawtext hidden>${esc(cur.raw)}</p></div>` : ""}
     <div class="actions" style="margin-top:14px">
       ${cur ? `<button class="btn ghost" data-delnote>Delete it</button>` : ""}
       <button class="btn" data-keepnote ${cur ? "" : "disabled"}>Keep it</button>
@@ -4455,11 +4574,6 @@ function noteSheet(b, back){
   const stopMic = wireMic(d, field, cur?.raw || null);
   const repaintYou = () => { const v = document.querySelector(".view.main"); if(v && S.tab === "you") paintTab(v); };
   const close = () => { stopMic(); veil.remove(); d.remove(); back?.(); };   // opened from a book: back to that book
-  d.querySelector("[data-heard]")?.addEventListener("click", e => {
-    const p = d.querySelector("[data-rawtext]"); p.hidden = !p.hidden;
-    e.target.setAttribute("aria-expanded", String(!p.hidden));
-    e.target.textContent = p.hidden ? "See it as spoken" : "Hide it";
-  });
   veil.onclick = close;
   d.querySelector(".sheetx").onclick = close;
   d.querySelector(".grab").onclick = close;
@@ -4492,7 +4606,6 @@ function openSheet(b, { scrollBuy = false } = {}){
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
         ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished. It won't be dealt again.</div>` : ""}
-        ${read && !note ? `<button class="chip achip" id="noteb" style="margin-top:9px;font-size:12.5px">${QUILL_SVG}Add a note</button>` : ""}
       </div>
     </div>
 
@@ -4501,6 +4614,7 @@ function openSheet(b, { scrollBuy = false } = {}){
       <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
     </div>
 
+    ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off. We'll steer around it.") : ""}
     ${note ? `<h3>Your words</h3>
     <blockquote class="mynote"><p>${esc(note.text)}</p>
       <footer><span>${[note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
@@ -4547,7 +4661,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     const slot = d.isConnected && txt ? d.querySelector("[data-jacket]") : null;
     // the title check may just have vouched for this ISBN: the links can now be direct
     if(d.isConnected && trustedIsbn(b) !== vouched) d.querySelector(".prices").innerHTML = buyHtml(b);
-    const words = slot && jacketText(txt);
+    const words = slot && wholeSents(txt).join(" ");
     if(words) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(words)}</div>`;
   });
   if(scrollBuy) requestAnimationFrame(() => {
@@ -4619,26 +4733,28 @@ function tallyWords(b, html){
   if(!html) return;
   const mark = (at, key) => { const l = at[key] = at[key] || []; if(!l.includes(b.id)){ l.push(b.id); persist(); } };
   const said = q => q && html.includes(`\u201C${esc(q)}\u201D`);
-  for(const [id, n] of Object.entries(S.notes || {})) if(id !== b.id && said(noteSnippet(n && n.text))) mark(S.wordUse.notes, id);
-  (S.lifeNotes || []).forEach(n => { if(said(cutWords(n, 48))) mark(S.wordUse.life, n); });
+  for(const [id, n] of Object.entries(S.notes || {})) if(id !== b.id && noteQuotes(n && n.text).some(said)) mark(S.wordUse.notes, id);
+  (S.lifeNotes || []).forEach(n => { if(said(lifeQuote(n))) mark(S.wordUse.life, n); });
   S.lifeAns.map(askNow).forEach(a => { if(a.line && html.includes(`<b>${esc(a.line)}</b>`)) mark(S.wordUse.life, a.label); });
 }
 function usedLine(ids){
   const n = (ids || []).length; if(!n) return "";
-  const last = BY[ids[n - 1]], t = last ? esc(shortT(last.title)) : "";
+  const last = BY[ids[n - 1]], t = last ? esc(fullT(last.title)) : "";
   return n === 1 ? (t ? `Quoted once, for ${t}.` : "Quoted once.")
     : t ? `Quoted for ${t} and ${n - 1} more.` : `Quoted on ${n} books.`;
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-function pageSheet(cls, label, head){
+const VERSION = 14;   // moves with the shell cache in sw.js
+function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet pagesheet " + cls;
   d.setAttribute("role", "dialog"); d.setAttribute("aria-label", label);
-  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="pagehead">${head}</div><div class="inner"></div>`;   // the head stays put, so nothing scrolls behind the ×
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="pagehead">${back ? `<button class="backchip2" data-back>${CHEV}${back.name}</button>` : ""}${head}</div><div class="inner"></div>`;   // the head stays put, so nothing scrolls behind the ×
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = close;
+  d.querySelector("[data-back]")?.addEventListener("click", () => { close(); back.go(); });
   app.append(veil, d);
   return { d, inner: d.querySelector(".inner"), close };
 }
@@ -4658,7 +4774,7 @@ function listNames(names, max = 2, and = "and"){
   if(n <= max) return names.slice(0, -1).join(", ") + ` ${and} ` + names[n - 1];
   return names.slice(0, max).join(", ") + ` and ${n - max} more`;
 }
-const titlesOf = (books, max) => listNames(books.map(b => esc(shortT(b.title))), max);
+const titlesOf = (books, max) => listNames(books.map(b => esc(fullT(b.title))), max);
 const threadName = t => { const s = t === "sci-fi" ? t : t.replace(/-/g, " "); return s.charAt(0).toUpperCase() + s.slice(1); };
 function fileLeans(){
   const pool = [...S.tiers.loved, ...S.tiers.fine, ...S.saved].map(id => BY[id]).filter(b => b && b.axes);
@@ -4686,9 +4802,11 @@ const authorToo = books => { const n = new Set(books.map(leanKey).filter(k => k 
   return n ? `, ${n > 1 ? "authors" : "author"} included` : ""; };
 /* Does this note move the profile, or only wait to be quoted? The page says which. */
 const noteWorks = (id, text) => praisesProse(text) && readSet().has(id) && !S.tiers.nope.includes(id) || MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id)));
-function readerFile(){
+function readerFile(back){
   rebuildProfile();
-  const { d, inner, close } = pageSheet("filesheet", "Reader file", `<span class="kicker">Reader file</span>`);
+  back = back && back.go ? back : null;   // opened from a page of Settings: that's the way back
+  const again = () => readerFile(back);
+  const { d, inner, close } = pageSheet("filesheet", "Reader file", back ? "" : `<span class="kicker">Reader file</span>`, back);
   const row = (say, from) => `<div class="filerow"><b>${oneStop(say)}</b><small>${oneStop(from)}</small></div>`;
   const leans = fileLeans(), threads = fileThreads(), trusted = fileAuthors();
   const uses = id => (S.wordUse.notes[id] || []).length;
@@ -4697,7 +4815,7 @@ function readerFile(){
   const life = [...(S.lifeNotes || []).map(n => [n, n]), ...S.lifeAns.map(a => [a.label, a.label])];
   const words = noted.slice(0, 6).map(([id, n]) => `<button class="wordrow" data-w="${esc(id)}">
       <q>${esc(notePreview(n.text))}</q>
-      <small>On ${esc(shortT(BY[id].title))}. ${!onShelf(id) ? "No longer on your shelf, so it doesn't steer your picks." : usedLine(S.wordUse.notes[id])
+      <small>On ${esc(fullT(BY[id].title))}. ${!onShelf(id) ? "No longer on your shelf, so it doesn't steer your picks." : usedLine(S.wordUse.notes[id])
         || (noteWorks(id, n.text) ? "Already steering your picks. Not quoted yet." : "On file for the right book.")}</small></button>`)
     .concat(life.map(([t, k]) => `<div class="wordrow"><q>${esc(t)}</q>
       <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));
@@ -4719,12 +4837,12 @@ function readerFile(){
     ${threads.length ? `<h3>What keeps turning up</h3>${threads.map(x => row(x.say, x.from)).join("")}` : ""}
     ${trusted.length ? `<h3>Authors you trust</h3>${trusted.map(x => row(x.say, x.from)).join("")}` : ""}
     ${words.length || ask ? `<h3>Your words at work</h3>${words.join("")}` : ""}
-    ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."} Tell us why ${esc(shortT(ask.title))} landed and watch it get used.</p>
-      <button class="chip achip" data-firstnote style="margin-top:10px">${QUILL_SVG}Add a note</button>` : ""}
+    ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."}</p>
+      ${noteCta("firstnote", `Tell us why ${esc(fullT(ask.title))} landed and watch it get used.`)}` : ""}
     ${strong.length ? `<h3>Said plainly</h3>${strong.join("")}` : ""}
     <p class="ondevice">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>`;
-  inner.querySelectorAll("[data-w]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.w], readerFile));
-  inner.querySelector("[data-firstnote]")?.addEventListener("click", () => noteSheet(ask, readerFile));
+  inner.querySelectorAll("[data-w]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.w], again));
+  inner.querySelector("#firstnote")?.addEventListener("click", () => noteSheet(ask, again));
   inner.querySelector("[data-addbooks]")?.addEventListener("click", () => { close(); S.addFrom = S.tab; setView("build"); });
   return d;
 }
@@ -4802,51 +4920,181 @@ const INSTALL_STEPS = {
   desktop: ["Open Handed on your phone.", "Add it to your home screen from the browser's menu."],
 };
 
-/* ---------- settings ---------- */
+/* ---------- the portrait ----------
+   Two to four sentences on who this reader is, each one read off the record and none of them
+   said without the evidence for it. READS are the things a reader may not have noticed: every
+   entry returns nothing until its own threshold is met, and names what it rests on. Ordered
+   by how much of a surprise it tends to be. */
+const LEAN_SAY = [["you like a light left on", "you don't flinch from the dark ones"], ["you want both feet on the ground", "you like the world tilted a little"],
+  ["you read to find out what happens", "you read for the sentences"], ["you like a book that gets moving", "you let a book take its time"]];
+const NUM = ["no","one","two","three","four","five","six","seven","eight","nine","ten"];
+const numW = n => NUM[n] || String(n);
+const capital = t => t.charAt(0).toUpperCase() + t.slice(1);
+const booksOf = ids => (ids || []).map(id => BY[id]).filter(Boolean);
+const mid = l => { const a = [...l].sort((x, y) => x - y); return a.length ? a[a.length >> 1] : 0; };
+const crowd = b => b.rating_src === "ol" || b.live || b.fresh ? 0 : b.ratings_count || 0;   // only counts from the one snapshot compare
+const few = l => titlesOf(l, l.length === 3 ? 3 : 2);   // "and 1 more" costs as much as the name
+const READS = {
+  /* what head-to-heads give away: the winner leans one way time after time */
+  duels(){
+    const WAY = [["lighter", "darker"], ["more grounded", "stranger"], ["more plot-driven", "better-written"], ["quicker", "slower"]];
+    let best = null;
+    WAY.forEach(([lo, hi], i) => {
+      const d = S.compLog.map(([w, l]) => (BY[w]?.axes?.[i] ?? NaN) - (BY[l]?.axes?.[i] ?? NaN)).filter(x => Math.abs(x) >= .1);
+      const up = d.filter(x => x > 0).length, n = Math.max(up, d.length - up);
+      if(d.length >= 5 && n / d.length >= .75 && (!best || n / d.length > best.r)) best = { r: n / d.length, n, of: d.length, w: up > d.length - up ? hi : lo, i, hi: up > d.length - up };
+    });
+    if(!best) return null;
+    const w = best.w === "better-written" ? "the one that lives in its sentences" : `the ${best.w} one`;
+    return { ax:[best.i], say: `Given two books, you take ${w}: ${best.n === best.of ? `all ${numW(best.n)} times so far` : `${numW(best.n)} times out of ${numW(best.of)}`}.` };
+  },
+  /* slow books forgiven for their prose, and only for that */
+  patience(){
+    const slow = booksOf(S.tiers.loved).filter(b => b.axes && b.axes[3] >= .6), fine = slow.filter(b => b.axes[2] >= .6);
+    if(fine.length < 3 || fine.length / slow.length < .75) return null;
+    const plain = booksOf([...S.tiers.fine, ...S.tiers.nope, ...S.dnf]).find(b => b.axes && b.axes[3] >= .6 && b.axes[2] < .55);
+    return { ax:[2, 3], say: `You'll forgive a slow start when the sentences are good. ${few(fine)} got away with it${plain ? `; ${esc(fullT(plain.title))} didn't` : ""}.` };
+  },
+  /* what's being saved isn't what's being loved */
+  reaching(){
+    const sv = booksOf(S.saved), lv = booksOf(S.tiers.loved); if(sv.length < 4 || lv.length < 4) return null;
+    const share = (l, t) => l.filter(b => (b.tags || []).includes(t)).length / l.length;
+    const t = [...new Set(sv.flatMap(b => specific(b.tags)))].filter(t => !TONE_TAGS.has(t) && BRIDGE_TAGS[t] && share(sv, t) >= .6 && share(lv, t) <= .2).sort((a, z) => share(sv, z) - share(sv, a))[0];
+    return t ? { tag: t, say: `Your saved list is mostly ${esc(tagName(t))}, and your Loved shelf has ${share(lv, t) ? "hardly any" : "none"}. You're reaching past what you know.` } : null;
+  },
+  /* couldn't-finish books the whole world was reading */
+  hype(){
+    const dn = booksOf(S.dnf), lv = booksOf(S.tiers.loved).map(crowd).filter(Boolean);
+    if(dn.length < 2 || lv.length < 3 || !dn.every(b => crowd(b) >= 3e5) || mid(lv) * 2 > mid(dn.map(crowd))) return null;
+    return { say: `${dn.length === 2 ? "Both books" : `All ${numW(dn.length)} books`} you couldn't finish were ones everybody was reading: ${few(dn)}. The ones you love are quieter company.` };
+  },
+  /* set down for pace, not for weight */
+  pace(){
+    const dn = booksOf(S.dnf).filter(b => b.axes), dark = booksOf(S.tiers.loved).filter(b => b.axes && b.axes[0] >= .65);
+    if(dn.length < 2 || !dn.every(b => b.axes[3] >= .6 && b.axes[0] < .65) || dark.length < 2) return null;
+    return { ax:[0, 3], say: `It's never the heavy books that lose you. You loved ${few(dark)}; what you set down was slow.` };
+  },
+  /* found by the reader, or handed over by us: which lands more often */
+  finds(){
+    const all = [...rankAll(), ...S.dnf], ours = all.filter(id => S.handed?.[id]), own = all.filter(id => !S.handed?.[id]);
+    if(ours.length < 4 || own.length < 4) return null;
+    const hit = l => l.filter(id => S.tiers.loved.includes(id)).length, a = hit(own) / own.length, z = hit(ours) / ours.length;
+    if(Math.abs(a - z) < .3) return null;
+    const n = l => `${numW(hit(l))} of ${numW(l.length)}`;
+    return { say: a > z ? `You love the books you find yourself more often than the ones we hand you: ${n(own)}, against ${n(ours)}. We're taking notes.`
+      : `You're a better guest than a scout. You've loved ${n(ours)} we handed you, and ${n(own)} you found yourself.` };
+  },
+  /* the very top of the shelf isn't made of what the rest of it is */
+  summit(){
+    const lv = booksOf(S.tiers.loved), top = lv[0]; if(lv.length < 5 || !S.compLog.some(([w]) => w === top.id)) return null;
+    const t = [...new Set(lv.flatMap(b => specific(b.tags)))].filter(t => !TONE_TAGS.has(t) && BRIDGE_TAGS[t] && !(top.tags || []).includes(t) && lv.filter(b => (b.tags || []).includes(t)).length / lv.length >= .6)[0];
+    return t ? { tag: t, say: `Most of what you love is ${esc(tagName(t))}. The book you put above all of it, ${esc(fullT(top.title))}, isn't.` } : null;
+  },
+  /* fond of books the crowd marks down */
+  contrary(){
+    const lv = booksOf(S.tiers.loved).filter(b => crowd(b) && b.rating), low = lv.filter(b => b.rating < 3.9);
+    return low.length >= 3 && low.length / lv.length >= .5 ? { say: `You're fondest of books the crowd marks down. ${few(low)} all sit under 3.9 stars, and on your Loved shelf.` } : null;
+  },
+  /* an author loved once and put down once */
+  author(){
+    const a = [...AUTHOR.lean.values()].find(a => a.loved.length && (a.dnf.length || a.nope.length)); if(!a) return null;
+    const x = a.dnf[0] || a.nope[0];
+    return { say: `You follow books, not names. You loved ${titlesOf(a.loved, 1)} and ${a.dnf.length ? "set down" : "didn't care for"} ${esc(fullT(x.title))}, and ${esc(a.name)} wrote both.` };
+  },
+  /* the reason given most when two good books met */
+  reasons(){
+    const l = S.compLog.map(x => x[2]).filter(Boolean), top = ["story", "characters", "writing", "taught"].map(k => [k, l.filter(x => x === k).length]).sort((a, z) => z[1] - a[1])[0];
+    if(l.length < 4 || top[1] / l.length < .6) return null;
+    return { say: `When you've told us why one book beat another, ${numW(top[1])} times out of ${numW(l.length)} it was ${{ story: "the story", characters: "the people in it", writing: "the writing", taught: "what it taught you" }[top[0]]}.` };
+  },
+  /* what the reader's own notes keep returning to */
+  words(){
+    const l = Object.entries(S.notes || {}).filter(([id, n]) => onShelf(id) && BY[id] && n?.text).map(x => x[1].text), n = l.filter(praisesProse).length;
+    return l.length >= 3 && n / l.length >= .6 ? { ax:[2], say: `Left to your own words, you talk about the writing: ${n === l.length ? `all ${numW(n)}` : `${numW(n)} of your ${numW(l.length)}`} notes do.` } : null;
+  },
+};
+/* [{k, say}], in reading order. k names the signal each sentence rests on. */
+function portrait(){
+  rebuildProfile();
+  const loved = booksOf(S.tiers.loved), read = booksOf(rankAll()), n = read.length + booksOf(S.dnf).length, out = [];
+  if(n < 3){
+    if(!n && !S.saved.length) return [{ k:"new", say:"We haven't really met yet. Shelve a few books you remember clearly, and this page starts to look like you." }];
+    if(!n) return [{ k:"saved", say:`You haven't told us what you've read, but you've got your eye on ${few(booksOf(S.saved))}.` }, { k:"more", say:"That's a start. A few books you've finished would tell us the rest." }];
+    if(loved.length) out.push({ k:"first", say:`We've only just met, and the first thing we learned is that you loved ${few(loved)}.` });
+    else out.push({ k:"few", say:`We've only just met. So far we know how ${few(read.length ? read : booksOf(S.dnf))} went, and not yet what you love.` });
+    out.push({ k:"more", say:"A few more books and we can say something you don't already know." });
+    return out;
+  }
+  const seen = Object.entries(READS).map(([k, f]) => { const x = f(); return x && { k, ...x }; }).filter(Boolean)
+    .reduce((a, x) => a.length < 2 && !a.some(y => (y.ax || []).some(i => (x.ax || []).includes(i))) ? [...a, x] : a, []);   // two at most, on two different subjects
+  const said = i => seen.some(x => (x.ax || []).includes(i));
+  // the plain leans first, as one sentence; an axis the finds below speak to isn't said twice
+  const pool = [...S.tiers.loved, ...S.tiers.fine, ...S.saved].map(id => BY[id]).filter(b => b && b.axes);
+  const leans = S.ax.map((v, i) => ({ i, hi: +(v > .5), off: Math.abs(v - .5) }))
+    .filter(x => x.off >= .08 && !said(x.i) && pool.filter(b => x.hi ? b.axes[x.i] >= .6 : b.axes[x.i] <= .4).length >= 2)
+    .sort((a, z) => z.off - a.off).slice(0, 2);
+  if(leans.length) out.push({ k:"leans", say: capital(leans.map(x => LEAN_SAY[x.i][x.hi]).join(", and ")) + "." });
+  const on = t => [...loved, ...booksOf(S.tiers.fine)].filter(b => (b.tags || []).includes(t));
+  const t = Object.keys(S.tagW).filter(t => BRIDGE_TAGS[t] && !GENERIC_TAGS.has(t) && !TONE_TAGS.has(t) && shelfW(t) > .8 && !seen.some(s => s.tag === t) && !(t === "literary" && (said(2) || leans.some(x => x.i === 2))) && on(t).length >= 3).sort((a, z) => shelfW(z) - shelfW(a))[0];
+  if(t) out.push({ k:"thread", say:`You keep coming back to ${BRIDGE_TAGS[t]}: ${few(on(t))}.` });
+  if(!out.length && loved.length) out.push({ k:"loved", say:`What we know best is what you loved: ${titlesOf(loved, 3)}.` });
+  seen.forEach((x, i) => out.push({ k: x.k, say: i || !out.length ? x.say : "You may not have noticed this. " + x.say }));
+  const by = [...AUTHOR.lean.values()].filter(a => a.loved.length > 1 && !isMuted({ author: a.name })).sort((a, z) => z.w - a.w)[0];
+  if(out.length < 3 && by) out.push({ k:"trust", say:`And you trust ${esc(by.name)}, with ${numW(by.loved.length)} books on your Loved shelf to show for it.` });
+  if(out.length < 2) out.push({ k:"more", say: loved.length ? "The rest is still coming into focus. Every book you place sharpens it." : "We know what didn't work. Tell us one you loved and the picture turns around." });
+  return out.map(x => ({ k: x.k, say: oneStop(x.say) }));
+}
+
+/* ---------- settings ----------
+   A short front page, the reader first, and four doors. Each door is its own sheet with a way
+   back, so no screen ever holds more than one subject. */
+const setRow = (name, line, act) => `<div class="setrow"><div class="ipn"><b>${name}</b>${line ? `<small>${line}</small>` : ""}</div>${act || ""}</div>`;
+const doorRow = (key, name, line) => `<button class="setrow door" data-door="${key}"><span class="ipn"><b>${name}</b><small>${line}</small></span>${CHEV}</button>`;
 function settingsSheet(){
   const { d, inner, close } = pageSheet("setsheet", "Settings", `<h2 class="h-display">Settings</h2>`);
-  const set = (name, line, act) => `<div class="setrow"><div class="ipn"><b>${name}</b>${line ? `<small>${line}</small>` : ""}</div>${act || ""}</div>`;
-  const say = msg => { d.querySelector("[data-bkmsg]").textContent = msg; };
+  inner.innerHTML = `
+    <section class="portrait" aria-label="You, as a reader">
+      <span class="kicker">You, as a reader</span>
+      <p>${portrait().map(x => `<span data-p="${x.k}">${x.say}</span>`).join(" ")}</p>
+      <button class="morelink filelink" data-file>${rankAll().length || S.saved.length ? "See how we know" : "Open your reader file"}${CHEV}</button>
+    </section>
+    <div class="doors">
+      ${doorRow("taste", "Your taste", "What we know, and what you'd like us to remember.")}
+      ${doorRow("look", "Appearance", isLight() ? "Warm cream, like a page." : "Library green, lamp on.")}
+      ${doorRow("data", "Your data", "It lives here with you. Keep a spare copy.")}
+      ${doorRow("about", "About", FEEDBACK_EMAIL ? "Who we are, and where to write." : "The short version.")}
+    </div>`;
+  inner.querySelector("[data-file]").onclick = () => { close(); readerFile({ name:"Settings", go: settingsSheet }); };
+  inner.querySelectorAll("[data-door]").forEach(x => x.onclick = () => { close(); SET_PAGES[x.dataset.door](); });
+  return d;
+}
+/* One of the doors: a sheet that can redraw itself in place. body() returns the markup,
+   wire(on, redo, page) hooks it up again after every draw. */
+function setPage(key, name, body, wire){
+  const page = pageSheet("setsheet setsub", name, `<h2 class="h-display">${name}</h2>`, { name:"Settings", go: settingsSheet });
+  page.d.dataset.page = key;
   const draw = () => {
-    const at = inner.scrollTop, mu = S.mutedAuthors || [], os = platformOf();
-    const chips = [...S.lifeAns.map((a, i) => ["sa", i, a.label]), ...(S.lifeNotes || []).map((n, i) => ["sn", i, n])];
-    inner.innerHTML = `
-      ${set("Theme", "", `<span class="themepick"><button class="chip" data-theme-to="dark" aria-pressed="${!isLight()}">Green</button><button class="chip" data-theme-to="light" aria-pressed="${isLight()}">Cream</button></span>`)}
-      ${set("Reader file", "What we know about your taste, and how.", `<button class="chip achip" data-file>Open</button>`)}
-
+    const at = page.inner.scrollTop;
+    page.inner.innerHTML = body(); page.inner.scrollTop = at;
+    const on = (q, fn) => page.inner.querySelectorAll(q).forEach(x => x.addEventListener("click", () => fn(x)));
+    wire(on, () => { draw(); repaintHere(); }, { ...page, draw });
+  };
+  draw();
+  return page.d;
+}
+const SET_PAGES = {
+  taste: () => setPage("taste", "Your taste", () => {
+    const mu = S.mutedAuthors || [], chips = [...S.lifeAns.map((a, i) => ["sa", i, a.label]), ...(S.lifeNotes || []).map((n, i) => ["sn", i, n])];
+    return `${doorRow("file", "Reader file", "Everything we think we know, with receipts.")}
       <h3>The counter's notes</h3>
-      <p class="muted setline">${chips.length ? "What we keep in mind. Tap one to forget it." : "Anything we should know about you?"}</p>
+      <p class="muted setline">${chips.length ? "What we keep in mind. Tap one to forget it." : "Anything we should know about you? Life counts too."}</p>
       ${chips.length ? `<div class="tagrow">${chips.map(([k, i, t]) => `<button class="chip" data-${k}="${i}" aria-label="Forget: ${esc(t)}">${esc(t)} <span style="opacity:.7">\u00D7</span></button>`).join("")}</div>` : ""}
       <form data-lform><input type="text" class="lnotein" autocomplete="off" aria-label="Add to the counter's notes" placeholder="e.g. &#8220;I do triathlons&#8221;"><button class="chip achip" style="flex:none">Keep it</button></form>
-
       <h3>Muted authors</h3>
-      ${mu.length ? mu.map((a, i) => set(esc(a), "", `<button class="chip achip" data-um="${i}" aria-label="Unmute ${esc(a)}">Unmute</button>`)).join("")
-        : `<p class="muted setline">Nobody. You can mute an author from any of their books.</p>`}
-
-      <h3>Backup</h3>
-      ${set("Backup", "One file, to restore from later.", `<button class="chip achip" data-backup>Back up</button>`)}
-      ${set("Restore", "Puts a backup in place of what's here.", `<label class="chip achip" style="cursor:pointer">Choose file<input type="file" data-restore hidden></label>`)}
-      <div class="setline" data-bkmsg role="status"></div>
-
-      ${isInstalled() ? "" : `<h3>On your home screen</h3>
-      <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
-        ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
-        ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up here first, then restore there.</p>` : ""}</div>`}
-
-      ${FEEDBACK_EMAIL ? `<h3>Feedback</h3>
-      ${set("Tell us", "What worked, what didn't.", `<a class="chip achip" data-feedback style="text-decoration:none" href="mailto:${esc(FEEDBACK_EMAIL)}?subject=${encodeURIComponent(APP + " feedback")}">Write</a>`)}` : ""}
-
-      <h3>How ${APP} works</h3>
-      <div class="setcard">${howHtml()}</div>
-
-      <h3>About</h3>
-      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><i>Like a friend would.</i></p>
-      <p class="ondevice">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>`;
-    inner.scrollTop = at;
-    const on = (q, fn) => inner.querySelectorAll(q).forEach(x => x.addEventListener("click", () => fn(x)));
-    const redo = () => { draw(); repaintHere(); };
-    on("[data-theme-to]", x => { setTheme(x.dataset.themeTo); draw(); });
-    on("[data-file]", () => { close(); readerFile(); });
+      ${mu.length ? `<p class="muted setline">We've stopped handing you these.</p>` + mu.map((a, i) => setRow(esc(a), "", `<button class="chip achip" data-um="${i}" aria-label="Unmute ${esc(a)}">Unmute</button>`)).join("")
+        : `<p class="muted setline">Nobody. If you've had enough of someone, say so from any of their books.</p>`}`;
+  }, (on, redo, { inner, close }) => {
+    on("[data-door]", () => { close(); readerFile({ name:"Your taste", go: SET_PAGES.taste }); });
     on("[data-sn]", x => { dropLifeNote(+x.dataset.sn); redo(); });
     on("[data-sa]", x => { const [gone] = S.lifeAns.splice(+x.dataset.sa, 1); delete S.wordUse.life[gone.label];
       rebuildProfile(); refreshTasteTitle(); persist(); redo(); });
@@ -4859,6 +5107,21 @@ function settingsSheet(){
       if(kept === "kept") redo();
       toast(LIFE_SAY[kept]);
     };
+  }),
+
+  look: () => setPage("look", "Appearance", () => `
+      <p class="muted setline">Two rooms, same shop.</p>
+      <div class="rooms">${[["dark", "Green", "The library, lamp on"], ["light", "Cream", "The page, in daylight"]].map(([k, n, l]) =>
+        `<button class="room ${k}" data-theme-to="${k}" aria-pressed="${(k === "light") === isLight()}"><i aria-hidden="true">H<span class="dot"></span></i><b>${n}</b><small>${l}</small></button>`).join("")}</div>`,
+    (on, redo, { draw }) => on("[data-theme-to]", x => { setTheme(x.dataset.themeTo); draw(); })),
+
+  data: () => setPage("data", "Your data", () => `
+      <p class="setlead">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>
+      ${setRow("Backup", "One file, for the day you change phones.", `<button class="chip achip" data-backup>Back up</button>`)}
+      ${setRow("Restore", "Puts a backup in place of what's here.", `<label class="chip achip" style="cursor:pointer">Choose file<input type="file" data-restore hidden></label>`)}
+      <div class="setline" data-bkmsg role="status"></div>`,
+  (on, redo, { d, inner }) => {
+    const say = msg => { d.querySelector("[data-bkmsg]").textContent = msg; };
     on("[data-backup]", async () => { if(await saveBackup()) say("Backed up. Keep that file somewhere safe."); });
     // no accept filter: phones gray out a file type they've never heard of. The header decides.
     inner.querySelector("[data-restore]").onchange = async e => {
@@ -4874,11 +5137,18 @@ function settingsSheet(){
       box.querySelector("[data-rgo]").onclick = go;
       box.querySelector("[data-rno]").onclick = () => { box.innerHTML = ""; };
     };
-    on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); });
-  };
-  draw();
-  return d;
-}
+  }),
+
+  about: () => setPage("about", "About", () => { const os = platformOf(); return `
+      <p class="setlead">A bookseller who gets to know you, and never minds how long you browse.</p>
+      ${FEEDBACK_EMAIL ? setRow("Tell us", "What worked, what didn't. A person reads it.", `<a class="chip achip" data-feedback style="text-decoration:none" href="mailto:${esc(FEEDBACK_EMAIL)}?subject=${encodeURIComponent(APP + " feedback")}">Write</a>`) : ""}
+      ${isInstalled() ? "" : `<h3>Keep it on your home screen</h3>
+      <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
+        ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
+        ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up in Your data first, then restore there.</p>` : ""}</div>`}
+      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>`; },
+    (on, redo, { d, draw }) => on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); })),
+};
 
 /* ---------- boot ---------- */
 async function boot(){
@@ -4891,11 +5161,11 @@ async function boot(){
     app.innerHTML = `<div class="empty">The shelf wobbled. Give us a second, then reload.</div>`;
     return;
   }
-  const staleCopy = localStorage.getItem("old-desc-v1") !== null;
-  ["old-desc-v1", "old-desc-v2", "handed-isbn-ok-v1", "fresh-v1"].forEach(k => localStorage.removeItem(k));
+  const staleCopy = ["old-desc-v1", "old-desc-v3"].some(k => localStorage.getItem(k) !== null);
+  ["old-desc-v1", "old-desc-v2", "old-desc-v3", "handed-isbn-ok-v1", "fresh-v1"].forEach(k => localStorage.removeItem(k));
   loadFreshCache();   // re-register cached live books before persisted state is filtered against BY
   restore();
-  if(staleCopy) [...FRESH, ...Object.values(S.extra || {})].forEach(b => { if(b) delete b.desc; });
+  if(staleCopy) [...FRESH, ...Object.values(S.extra || {}), ...(Array.isArray(S.stash) ? S.stash : [])].forEach(b => { if(b) delete b.desc; });
   Object.values(S.extra || {}).forEach(b => { if(b && b.id) BY[b.id] = b; });
   // what was on screen last time stands in for itself until the second shelf brings the real record
   (Array.isArray(S.stash) ? S.stash : []).forEach(b => { if(b && b.id && b.title && !BY[b.id]){ BY[b.id] = b; STASH.set(b.id, b); } });
@@ -4925,6 +5195,8 @@ async function boot(){
   if(S.view === "note" && S.noteCtx && BY[S.noteCtx.id] && readSet().has(S.noteCtx.id)) NOTE_CTX = S.noteCtx;
   else { S.noteCtx = null; if(S.view === "note") S.view = "main"; }
   if(S.view === "rankintro" && !queueCount()) S.view = "main";
+  if(S.view === "arrive") S.arrived = todayKey();   // left standing on the old threshold screen
+  if(S.view === "intro" && (rankAll().length || S.saved.length || S.swipes)) S.view = "main";   // the title page is for a first visit only
   if(!VIEWS[S.view]) S.view = "main";   // a stale or unknown persisted view must never blank the app
   if(S.view !== "build") S.addFrom = null;
   rebuildProfile();

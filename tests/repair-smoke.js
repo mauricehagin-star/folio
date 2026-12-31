@@ -38,7 +38,7 @@ async function ol(page){   // answers every title/author search with that very b
   const W = ms => page.waitForTimeout(ms);
   // a reader with a small real shelf, on the deck
   const reset = (extra = {}) => page.evaluate(x => {
-    NOCOPY.clear(); QUOTED.clear(); localStorage.removeItem('old-desc-v3'); CATALOG.forEach(b => { if(!b.sell) delete b.desc; }); FRESH.forEach(b => { delete b.desc; });
+    NOCOPY.clear(); QUOTED.clear(); localStorage.removeItem('old-desc-v4'); CATALOG.forEach(b => { if(!b.sell) delete b.desc; }); FRESH.forEach(b => { delete b.desc; });
     document.querySelectorAll('.sheet,.sheetveil,.toast').forEach(e => e.remove());
     S = Object.assign(freshState(), { view: 'main', tab: 'discover', askSeen: ASKS.map(a => a.id) }, x);
     ['the-night-circus', 'never-let-me-go', 'the-martian'].filter(i => BY[i]).forEach(i => { if(!x.bare) S.tiers.loved.push(i); });
@@ -303,8 +303,8 @@ async function ol(page){   // answers every title/author search with that very b
     const Q = s => { S.notes = { [nb.id]: { text: s, d: 1 } }; rebuildProfile(); const q = noteQuoteFor(b); return q ? q.tease.replace(/<[^>]+>/g, '') + ' || ' + q.html.replace(/<[^>]+>/g, '') : null; };
     return { x: Q('x'), good: Q('good'), clause: Q('strange and quietly devastating'), sent: Q('The sentences were gorgeous and I could not put it down'), it: Q('it was devastating and brilliant') }; });
   check('B18 one letter, or one word, is never quoted', qt.x === null && qt.good === null);
-  check('B18 a clause sits in the sentence', /You called .+ “strange and quietly devastating”\. /.test(qt.clause), qt.clause);
-  check('B18 a sentence gets the colon', /You said of .+: “The sentences were gorgeous and I could not put it down”\. /.test(qt.sent) && /You said of/.test(qt.it), qt.sent);
+  check('B18 a clause sits in the sentence', /You called .+ “strange and quietly devastating\.” /.test(qt.clause), qt.clause);
+  check('B18 a sentence gets the colon', /You said of .+: “The sentences were gorgeous and I could not put it down\.” /.test(qt.sent) && /You said of/.test(qt.it), qt.sent);
   check('B18 no em-dash in either', !/—/.test(qt.clause + qt.sent));
   await reset();
   await page.evaluate(() => { S.notes = {}; ['the-night-circus', 'never-let-me-go'].forEach((i, k) => S.notes[i] = { text: ['strange and quietly devastating', 'tender in a way that hurts'][k], d: 1 }); rebuildProfile(); buildDeck(); render(); });

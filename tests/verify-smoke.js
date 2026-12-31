@@ -102,10 +102,10 @@ const SR = () => { window.__SR = []; window.SpeechRecognition = class { construc
   const tid = () => p.evaluate(() => { const l = document.querySelector('[data-tidied]'), a = document.querySelector('.asheard'); return { line: !!l && !l.hidden && l.offsetHeight > 0, heard: !!a && !a.hidden && a.offsetHeight > 0 }; });
   await note(); const txt = await p.evaluate(() => document.querySelector('.view').innerText);
   check('8 the note card promises only what we do', /We quote you back\./.test(txt) && !/word for word/i.test(txt + fs.readFileSync(path.join(APP, 'app.js'), 'utf8') + fs.readFileSync(path.join(APP, 'index.html'), 'utf8')));
-  await say('um i really loved the the island and how lonely she was'); const t0 = await tid();
+  await say('um i really loved the the island and how lonely she was'); const t0 = await tid(), rv = await p.isVisible('[data-review]');
   const fld = '.view textarea'; const v0 = await p.inputValue(fld); await p.fill(fld, v0.replace('really ', '')); const t1 = await tid();
   await p.fill(fld, 'Completely different thoughts typed by hand about gods'); const t2 = await tid();
-  check('7 a tidied note says so, and a small edit keeps it', t0.line && t1.line, JSON.stringify([t0, t1, v0]));
+  check('7 a tidied note says so, and a small edit keeps it (the read-it-over line goes first)', rv && !t0.line && t0.heard && t1.line && t1.heard, JSON.stringify([t0, t1, v0]));
   check('7 retyping it clears the line and the transcript', !t2.line && !t2.heard, JSON.stringify(t2));
 
   /* 9. receipts when the jacket copy lands late */

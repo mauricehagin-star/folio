@@ -144,7 +144,7 @@ const BAD = /\u2014|\btonight|\bevenings?\b|undefined|NaN|\[object|\ba <b>[aeiou
   /* ---------- the reader file ---------- */
   const rf = await page.evaluate(() => { const K = kin('the-shining').slice(0, 2).map(b => b.id), out = {};
     const go = x => { put(x); readerFile(); const d = document.querySelector('.filesheet'); return { t: d.innerText.replace(/\s*\n+\s*/g, ' / '), h: [...d.querySelectorAll('h3')].map(e => e.textContent) }; };
-    out.one = go({ tiers: T(['the-shining', 'circe']) }); out.two = go({ tiers: T(['the-shining', K[0], 'circe'], [K[1]]) }); out.names = K.map(i => shortT(BY[i].title));
+    out.one = go({ tiers: T(['the-shining', 'circe']) }); out.two = go({ tiers: T(['the-shining', K[0], 'circe'], [K[1]]) }); out.names = K.map(i => fullT(BY[i].title));
     out.prose = go({ tiers: T(['circe']), notes: { circe: { text: 'The sentences are gorgeous.', d: 1 } } });
     out.muted = go({ tiers: T(['the-shining', K[0]]), mutedAuthors: ['Stephen King'] }); out.neg = go({ tiers: T(['circe'], [], ['the-shining']), dnf: ['piranesi'] }); return out; });
   const H = 'Authors you trust';

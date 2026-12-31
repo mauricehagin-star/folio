@@ -1,29 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1B2920"/>
-      <stop offset="1" stop-color="#0A110D"/>
-    </linearGradient>
-    <linearGradient id="bk" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#EEC27A"/>
-      <stop offset="1" stop-color="#C99B3F"/>
-    </linearGradient>
-    <radialGradient id="lamp" cx="0.5" cy="0.36" r="0.52">
-      <stop offset="0" stop-color="#E0AC5E" stop-opacity="0.3"/>
-      <stop offset="1" stop-color="#E0AC5E" stop-opacity="0"/>
-    </radialGradient>
-  </defs>
-  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
-  <circle cx="256" cy="205" r="195" fill="url(#lamp)"/>
-  <!-- the book, offered: portrait, a breath of tilt -->
-  <g transform="rotate(-7 256 205)">
-    <rect x="178" y="92" width="156" height="212" rx="12" fill="url(#bk)"/>
-    <rect x="178" y="92" width="24" height="212" rx="12" fill="#A87E2C"/>
-    <line x1="214" y1="130" x2="304" y2="130" stroke="#FBF4DF" stroke-width="8" stroke-linecap="round" opacity="0.9"/>
-    <line x1="214" y1="152" x2="276" y2="152" stroke="#FBF4DF" stroke-width="8" stroke-linecap="round" opacity="0.5"/>
-  </g>
-  <!-- a ribbon marker drops from the book into the palm -->
-  <path d="M250 300 q4 36 -6 62" fill="none" stroke="#8A3A2B" stroke-width="16" stroke-linecap="round" transform="rotate(-7 256 205)"/>
-  <!-- the open palm beneath: one solid cradle, no hook -->
-  <path d="M118 326 Q256 412 394 326 Q392 376 338 408 Q296 432 256 432 Q216 432 174 408 Q120 376 118 326 Z" fill="#E0AC5E"/>
+  <!-- Handed: a cream serif H and a brass full stop, set on library green like a stamp on a binding.
+       The H is Source Serif 4, outlined, so it draws the same with no font installed. -->
+  <rect width="512" height="512" rx="112" fill="#142019"/>
+  <path fill="#F2E9D3" d="M109.3 374V360.7L153.7 355.6H164.4L209.3 360.7V374ZM138.1 374Q138.8 357.1 139 338.8Q139.3 320.4 139.3 301.3Q139.3 282.1 139.3 263.6V247.9Q139.3 229.5 139.3 210.6Q139.3 191.8 139 173.3Q138.8 154.9 138.1 138H181.1Q180.7 154.6 180.3 173.1Q179.9 191.5 179.9 210.4Q179.9 229.2 179.9 247.9V260.1Q179.9 280.2 179.9 299.9Q179.9 319.6 180.3 338.2Q180.7 356.9 181.1 374ZM159.3 261V245.5H299.9V261ZM249.7 374V360.7L294.4 355.6H305.1L349.7 360.7V374ZM278.1 374Q278.8 357.1 279 338.6Q279.2 320.1 279.3 300.3Q279.3 280.5 279.3 260.1V247.9Q279.3 229.5 279.3 210.6Q279.2 191.8 279 173.3Q278.8 154.9 278.1 138H321Q320.5 154.6 320.2 173.1Q319.8 191.5 319.8 210.4Q319.8 229.2 319.8 247.9V263.6Q319.8 281.9 319.8 300.9Q319.8 319.9 320.2 338.4Q320.5 356.9 321 374ZM109.3 151.3V138H209.3V151.3L164.4 156.4H153.7ZM249.7 151.3V138H349.7V151.3L305.1 156.4H294.4Z"/>
+  <circle cx="387.7" cy="353.0" r="21" fill="#E0AC5E"/>
 </svg>

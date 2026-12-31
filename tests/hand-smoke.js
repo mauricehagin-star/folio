@@ -159,9 +159,9 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
     const b = { desc: 'A sweeping family saga across three generations of mothers and daughters. A detective closes in on a murderer through the fog. The language is lyrical, a meditation in prose.' };
     const save = { ax: S.ax.slice(), tw: S.tagW };
     S.tagW = { mystery: 1.5 }; S.ax = [.5, .5, .2, .5];
-    const p1 = pickJacket(b);
+    const p1 = pickJacket(b, 100);   // room for one sentence
     S.tagW = { 'family-saga': 1.5 }; S.ax = [.5, .5, .9, .5];
-    const p2 = pickJacket(b);
+    const p2 = pickJacket(b, 100);
     S.ax = save.ax; S.tagW = save.tw;
     return { p1, p2 };
   });
@@ -207,7 +207,7 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
     headers:{'access-control-allow-origin':'*'},
     body: JSON.stringify({ description: 'An orphan inherits a locked library and the debts that come with it. Every borrowed book must be returned to its rightful century.' })}));
   const hyd = await page.evaluate(() => {
-    localStorage.removeItem('old-desc-v3');   // earlier prefetches cached empty answers from the old route
+    localStorage.removeItem('old-desc-v4');   // earlier prefetches cached empty answers from the old route
     const b = CATALOG.find(x => !x.sell && !known(x.id) && x.isbn13 && x.desc === undefined && specific(x.tags || []).length);
     S.tagW[specific(b.tags)[0]] = 1.2;    // give it a personal lead so the jacket lands in the sub slot
     window.__hb = b;

@@ -81,7 +81,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   check('C21 …and a tap opens the full note', await page.inputValue('[data-notetext]') === NOTE);
 
   const q = await page.evaluate(n => [noteSnippet(n), noteSnippet('Gorgeous from start to finish. I read it on a train.')], NOTE);
-  check('C21 the quote picks the line that says something, verbatim', q[0] === 'The sentences are gorgeous and the ending devastated me…' && q[1] === 'Gorgeous from start to finish', q.join(' | '));
+  check('C21 the quote picks the line that says something, verbatim', q[0] === 'The sentences are gorgeous and the ending devastated me in a way I did not see coming.' && q[1] === 'Gorgeous from start to finish.', q.join(' | '));
   /* ---------- C19 every sheet's × ---------- */
   const SHEETS = { detail: () => openSheet(BY['the-remains-of-the-day']), buy: () => openSheet(BY['the-remains-of-the-day'], { scrollBuy: true }), read: () => openSheet(BY.circe),
     note: () => noteSheet(BY['sapiens-a-brief-history-of-humankind']), plate: () => bookplate(plateFour()), list: () => { confirmList([{ title: 'Dune', author: '' }]); },

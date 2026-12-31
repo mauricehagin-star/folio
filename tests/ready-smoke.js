@@ -42,54 +42,69 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   check('arrival: same day, straight back to the shelves', await page.evaluate(() => S.view === 'main'));
   const lastSeen = async (d, more = {}) => { await page.evaluate(([d, more]) => { Object.assign(S, { lastVisit: d }, more); if(d === undefined) delete S.lastVisit; saveNow(); }, [d, more]); await page.reload(); await ready(page); };
   await reset({ mode: 'genre', genre: 'mystery', tab: 'saved', tiers: RICH.tiers }); await lastSeen('2026-01-01');
-  const ar = await page.evaluate(() => ({ v: S.view, t: document.querySelector('.view').innerText, lv: S.lastVisit === todayKey() }));
-  check('arrival: a new day opens on the threshold', ar.v === 'arrive' && /Today's hand is ready\./.test(ar.t) && /Five books, picked with your shelf in mind\./.test(ar.t) && ar.lv, ar.t.replace(/\n+/g, ' / '));
+  const ar = await page.evaluate(() => ({ v: S.view, tab: S.tab, mode: S.mode, t: document.querySelector('.arriveline')?.innerText || '', top: document.querySelector('.handline')?.innerText || '', lv: S.lastVisit === todayKey(), splash: !!document.querySelector('.splash') }));
+  check('arrival: a new day lands straight on today\'s hand, with the line over it, whatever tab was open last', ar.v === 'main' && ar.tab === 'discover' && ar.mode === 'foryou' && !ar.splash && /Today's hand is ready\./.test(ar.t) && ar.lv, ar.t.replace(/\n+/g, ' / '));
   check('arrival: no hour of the day in it', !BAD.test(ar.t) && !/afternoon|night\b|welcome back/i.test(ar.t));
-  await page.click('#openhand'); await W(400);
-  check('arrival: leads into today\'s hand, whatever tab was open last', await page.evaluate(() => S.view === 'main' && S.tab === 'discover' && S.mode === 'foryou' && document.querySelector('.handmark')?.textContent === 'Hand 1 of 5 \u00b7 today'));
+  check('arrival: beside the hand counter', /Hand 1 of 5 \u00b7 today/.test(ar.top));
   await page.evaluate(() => saveNow()); await page.reload(); await ready(page);
-  check('arrival: once a day', await page.evaluate(() => S.view === 'main'));
+  check('arrival: a reload before the first card doesn\'t lose the line', !!(await page.$('.arriveline')));
+  await page.evaluate(() => document.querySelector('.deck .card:last-child')._fly(-1)); await W(500);
+  check('arrival: it leaves with the first card', !(await page.$('.arriveline')) && !!(await page.$('.handmark')));
+  await page.evaluate(() => saveNow()); await page.reload(); await ready(page);
+  check('arrival: once a day', await page.evaluate(() => S.view === 'main' && !document.querySelector('.arriveline')));
   await lastSeen('2026-01-01', { view: 'place', pending: { id: 'circe', tier: 'loved', lo: 0, hi: 4, asked: 0 } });
   check('arrival: a duel in progress is left in peace', await page.evaluate(() => S.view === 'place' && S.lastVisit === todayKey()));
+  check('arrival: …and still greeted at the deck afterwards', await page.evaluate(() => { S.pending = null; S.view = 'main'; S.tab = 'discover'; S.hand = null; render(); return !!document.querySelector('.arriveline'); }));
   await reset({ tiers: RICH.tiers }); await lastSeen(undefined, { hand: null });
   check('arrival: an install from before this round is not greeted by surprise', await page.evaluate(() => S.view === 'main'));
   const live = await page.evaluate(() => { S.lastVisit = '2026-01-01'; settingsSheet(); document.dispatchEvent(new Event('visibilitychange')); const kept = S.view; document.querySelector('.sheetx').click();
-    S.lastVisit = '2026-01-01'; document.dispatchEvent(new Event('visibilitychange')); return [kept, S.view, !!document.querySelector('#openhand')]; });
-  check('arrival: an app left open greets the new day too, but not over an open sheet', live.join() === 'main,arrive,true', live.join());
+    S.lastVisit = '2026-01-01'; document.dispatchEvent(new Event('visibilitychange')); return [kept, S.view, !!document.querySelector('.arriveline')]; });
+  check('arrival: an app left open greets the new day too, but not over an open sheet', live.join() === 'main,main,true', live.join());
   const fn = fs.readFileSync(path.join(APP, 'app.js'), 'utf8');
   check('arrival: nothing in the app reads the clock hour', !/getHours|getUTCHours|hour12|hour:/.test(fn));
 
   /* ---------- settings ---------- */
   await reset(RICH); await page.click('#settingsb'); await W(400);
-  const st = await text('.setsheet .inner');
-  check('settings: every section is there', ["Theme", "Reader file", "THE COUNTER'S NOTES", "MUTED AUTHORS", "Backup", "Restore", "ON YOUR HOME SCREEN", "HOW HANDED WORKS", "Your shelf, ranks and notes live on this device. Book details and covers come from Open Library."].every(x => st.toLowerCase().includes(x.toLowerCase())), st.slice(0, 60));
-  check('settings: how it works is the splash copy, whole', await page.evaluate(S0 => S0.every(s => document.querySelector('.setsheet .how').textContent.replace(/\s+/g, ' ').includes(s)), STEPS));
+  const door = async k => { await page.evaluate(() => document.querySelector('.sheetx')?.click()); await page.click('#settingsb'); await page.click(`[data-door="${k}"]`); await W(120); };
+  let st = await text('.setsheet .inner');
+  const front = await page.evaluate(() => ({ doors: [...document.querySelectorAll('.setsheet [data-door] b')].map(x => x.textContent).join(), lines: [...document.querySelectorAll('.setsheet [data-door] small')].every(x => x.textContent.length > 8 && x.textContent.length < 60), first: document.querySelector('.setsheet .inner').firstElementChild.className, forms: document.querySelectorAll('.setsheet .inner input, .setsheet .inner form').length, link: !!document.querySelector('.portrait [data-file]') }));
+  check('settings: the front page is the portrait and four doors, nothing to fill in', front.doors === 'Your taste,Appearance,Your data,About' && front.lines && front.first === 'portrait' && !front.forms && front.link, JSON.stringify(front));
+  const pages = {};
+  for(const k of ['taste', 'look', 'data', 'about']){ await door(k); pages[k] = await text('.setsub'); st += pages[k];
+    const nav = await page.evaluate(() => { const n = document.querySelectorAll('.sheet').length, p = document.querySelector('.setsub').dataset.page; document.querySelector('[data-back]').click(); return [n, p, document.querySelectorAll('.sheet').length, !!document.querySelector('.setsheet:not(.setsub) .portrait')].join(); });
+    check(`settings: "${k}" opens on its own and leads back`, nav === `1,${k},1,true`, nav); }
+  const inn = (k, ...w) => w.every(x => pages[k].toLowerCase().includes(x.toLowerCase()));
+  check('settings: every control is behind the right door', inn('taste', 'Reader file', "THE COUNTER'S NOTES", 'MUTED AUTHORS', 'Yuval Noah Harari') && inn('look', 'Green', 'Cream') && inn('data', 'Backup', 'Restore', 'Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.') && inn('about', 'HOME SCREEN', 'Version'), JSON.stringify(pages).slice(0, 200));
+  check('settings: how it works lives on the splash alone', !/how handed works|head-to-heads|small commission/i.test(st) && !/howHtml\(\)/.test(fn.slice(fn.indexOf('function settingsSheet'))));
+  check('the version line and the shell cache move together', fs.readFileSync(path.join(APP, 'sw.js'), 'utf8').includes(`handed-shell-v${await page.evaluate(() => VERSION)}"`) && /handed-shell-v14/.test(fs.readFileSync(path.join(APP, 'sw.js'), 'utf8')));
   check('settings: never "export", no dashes or hours', !/export/i.test(st) && !BAD.test(st));
   check('settings: no feedback row, no address, while the constant is empty', !(await page.$('[data-feedback]')) && /const FEEDBACK_EMAIL = "";/.test(fn) && !/mailto:[^$]/.test(fn));
-  await page.click('[data-theme-to="light"]');
+  await door('look'); await page.click('[data-theme-to="light"]');
   const th = await page.evaluate(() => [isLight(), document.querySelector('meta[name="theme-color"]').content, localStorage.getItem('handed-theme'), document.querySelector('[data-theme-to="light"]').getAttribute('aria-pressed')]);
   await page.click('[data-theme-to="dark"]');
   check('settings: theme', th.join() === 'true,#F7EFDE,light,true' && !(await page.evaluate(() => isLight())), th.join());
-  await page.fill('.setsheet .lnotein', 'two kids under five'); await page.click('.setsheet [data-lform] button'); await W(200);
+  await door('taste'); await page.fill('.setsheet .lnotein', 'two kids under five'); await page.click('.setsheet [data-lform] button'); await W(200);
   const c1 = await page.evaluate(() => [S.lifeNotes.join('|'), document.querySelectorAll('.setsheet [data-sn]').length, document.querySelectorAll('#lifecard [data-ln]').length]);
   await page.click('.setsheet [data-sn="0"]'); await page.click('.setsheet [data-sa="0"]'); await W(200);
   const c2 = await page.evaluate(() => [S.lifeNotes.join('|'), S.lifeAns.length, !!S.lifeW.history]);
   check('settings: the counter\'s notes add and forget, Library in step', c1.join() === 'I do triathlons|two kids under five,2,2' && c2.join() === 'two kids under five,0,false', c1 + ' / ' + c2);
   await page.click('.setsheet [data-um="0"]'); await W(200);
   check('settings: unmute', await page.evaluate(() => S.mutedAuthors.join() === 'Paulo Coelho' && document.querySelectorAll('.setsheet [data-um]').length === 1 && document.querySelectorAll('[data-unmute]').length === 1) && /Harari is back/.test(await toast()));
-  await page.click('.setsheet [data-file]'); await W(300);
+  await page.click('.setsheet [data-door="file"]'); await W(300);
   check('settings: opens the reader file', !!(await page.$('.filesheet')) && !(await page.$('.setsheet')));
+  await page.click('.filesheet [data-back]'); check('…which leads back to where it was opened', await page.evaluate(() => document.querySelector('.setsub')?.dataset.page === 'taste'));
+  await page.click('[data-back]'); await page.click('.portrait [data-file]'); await W(100); check('the portrait leads on to the reader file too', !!(await page.$('.filesheet')));
   // feedback, once an address is set (a made-up one)
   { const p = await br.newPage(); await wire(p); await p.route('**/app.js', r => r.fulfill({ contentType: 'text/javascript', body: fn.replace('const FEEDBACK_EMAIL = "";', 'const FEEDBACK_EMAIL = "hello@example.com";') }));
-    await p.goto(URL0); await p.click('#skip'); await p.click('#settingsb'); check('settings: the row appears when it is', await p.getAttribute('[data-feedback]', 'href') === 'mailto:hello@example.com?subject=Handed%20feedback'); await p.close(); }
+    await p.goto(URL0); await p.click('#skip'); await p.click('#settingsb'); await p.click('[data-door="about"]'); check('settings: the row appears when it is', await p.getAttribute('[data-feedback]', 'href') === 'mailto:hello@example.com?subject=Handed%20feedback'); await p.close(); }
   for(const [os, ua, re] of [['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1', /tap Share[\s\S]*Add to Home Screen[\s\S]*starts with an empty shelf/], ['Android', 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36', /three dots[\s\S]*Install app/]]){
-    const p = await open({ userAgent: ua }); await p.click('#skip'); await p.click('#settingsb'); check(`install steps for ${os}`, re.test(await p.evaluate(() => document.querySelector('[data-install]').innerText)));
-    if(os === 'Android'){ const asked = await p.evaluate(async () => { document.querySelector('.sheetx').click(); const e = new Event('beforeinstallprompt'); e.prompt = () => { window.__asked = 1; }; e.userChoice = Promise.resolve({}); window.dispatchEvent(e); settingsSheet(); document.querySelector('[data-installgo]').click(); await new Promise(r => setTimeout(r, 50)); return [window.__asked, !!document.querySelector('[data-installgo]')].join(); }); check('install: the browser\'s own prompt, when it offers one', asked === '1,false', asked); }
+    const p = await open({ userAgent: ua }); await p.click('#skip'); await p.click('#settingsb'); await p.click('[data-door="about"]'); check(`install steps for ${os}`, re.test(await p.evaluate(() => document.querySelector('[data-install]').innerText)));
+    if(os === 'Android'){ const asked = await p.evaluate(async () => { document.querySelector('.sheetx').click(); const e = new Event('beforeinstallprompt'); e.prompt = () => { window.__asked = 1; }; e.userChoice = Promise.resolve({}); window.dispatchEvent(e); SET_PAGES.about(); document.querySelector('[data-installgo]').click(); await new Promise(r => setTimeout(r, 50)); return [window.__asked, !!document.querySelector('[data-installgo]')].join(); }); check('install: the browser\'s own prompt, when it offers one', asked === '1,false', asked); }
     await p.context().close(); }
-  { const p = await open({}, () => { Object.defineProperty(navigator, 'standalone', { value: true }); }); await p.click('#skip'); await p.click('#settingsb'); check('install card is gone once installed', !(await p.$('[data-install]'))); await p.context().close(); }
+  { const p = await open({}, () => { Object.defineProperty(navigator, 'standalone', { value: true }); }); await p.click('#skip'); await p.click('#settingsb'); await p.click('[data-door="about"]'); check('install card is gone once installed', !(await p.$('[data-install]'))); await p.context().close(); }
 
   /* ---------- backup ---------- */
-  await reset(RICH); await page.click('#settingsb');
+  await reset(RICH); await page.click('#settingsb'); await page.click('[data-door="data"]');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-backup]')]);
   const file = path.join(__dirname, 'shots', 'rt.handed'); await dl.saveAs(file); const blob = fs.readFileSync(file, 'utf8');
   check('backup: a dated .handed file with a versioned header', /^handed-backup-\d{4}-\d\d-\d\d\.handed$/.test(dl.suggestedFilename()) && blob.startsWith('HANDED-BACKUP/1\n'), dl.suggestedFilename());
@@ -107,7 +122,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   check('restore: none of that touched the shelf', before === await page.evaluate(() => JSON.stringify([S.tiers, S.saved, S.dnf, S.notes, S.lifeNotes, S.lifeAns, S.mutedAuthors, S.compLog, S.salt])));
   const ask = await give(page, blob); check('restore: asks before replacing a shelf', /9 books on the shelf\. It replaces the 9 books here now\./.test(ask.replace(/\s+/g, ' ')), ask);
   await page.click('[data-rno]'); check('restore: and no means no', await page.evaluate(() => document.querySelector('[data-bkmsg]').innerText === '' && S.tiers.loved.length === 5));
-  { const p = await open(); await p.click('#skip'); await p.click('#settingsb');
+  { const p = await open(); await p.click('#skip'); await p.click('#settingsb'); await p.click('[data-door="data"]');
     await Promise.all([p.waitForNavigation(), p.setInputFiles('[data-restore]', file)]); await ready(p); await p.waitForTimeout(300);
     const got = await p.evaluate(() => ({ s: JSON.stringify([S.tiers, S.saved, S.dnf, S.notes, S.lifeNotes, S.lifeAns, S.mutedAuthors, S.compLog, S.salt]), v: S.view + S.tab, t: document.querySelector('.toast')?.innerText, rows: document.querySelectorAll('#rank .rowb').length }));
     check('restore: a fresh install gets everything back, accents and all', got.s === before && got.v === 'mainyou' && got.rows === 9 && /Everything's back/.test(got.t || ''), got.t);
@@ -176,8 +191,8 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   await page.fill('[data-notetext]', 'um, typed on purpose'); await page.click('.notesheet [data-keepnote]');
   check('typed words are never tidied', await page.evaluate(() => S.notes.stoner.text === 'um, typed on purpose' && !('raw' in S.notes.stoner)));
   await page.evaluate(() => noteSheet(BY.stoner)); await page.fill('[data-notetext]', 'I liked the ending because'); await page.click('.notesheet [data-mic]'); await hear('uh it was honest'); await page.click('.notesheet [data-mic]');
-  check('speaking after typing: joins mid-sentence, line shown', await page.inputValue('[data-notetext]') === 'I liked the ending because it was honest.' && await page.isVisible('[data-tidied]'), await page.inputValue('[data-notetext]'));
-  await page.fill('[data-notetext]', ''); check('clearing it forgets the recording', await page.isHidden('[data-tidied]')); await page.click('.sheetx');
+  check('speaking after typing: joins mid-sentence, read-it-over line shown', await page.inputValue('[data-notetext]') === 'I liked the ending because it was honest.' && await page.isVisible('[data-review]'), await page.inputValue('[data-notetext]'));
+  await page.fill('[data-notetext]', ''); check('clearing it forgets the recording', await page.isHidden('[data-tidied]') && await page.isHidden('[data-review]') && await page.isHidden('.asheard')); await page.click('.sheetx');
   await page.evaluate(() => { S.wordUse.notes['the-secret-history'] = ['the-night-circus', 'never-let-me-go']; openSheet(BY['the-secret-history']); }); await W(200);
   const bs = await page.evaluate(() => { const m = document.querySelector('.sheet .mynote'), c = getComputedStyle(m); return { t: m.innerText, rule: c.borderLeftWidth, it: getComputedStyle(m.querySelector('p')).fontStyle, up: !!(m.compareDocumentPosition(document.querySelector('#why')) & 4), n: document.querySelectorAll('#noteb').length }; });
   check('the book\'s own sheet carries your note as a quote', /sentences are gorgeous/.test(bs.t) && /Tidied for reading\. Your meaning untouched\./.test(bs.t) && /Quoted for Never Let Me Go and 1 more\./.test(bs.t) && bs.rule === '2px' && bs.it === 'italic' && bs.up && bs.n === 1, JSON.stringify(bs));
@@ -205,7 +220,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   await reset({ tab: 'you' }); await page.click('#fileb'); const re0 = await text('.filesheet');
   check('file: empty profile says so and offers the way in', /Nothing on file yet\./.test(re0) && !!(await page.$('[data-addbooks]')) && !(await page.$('.filerow')) && !BAD.test(re0), re0.replace(/\n+/g, ' / '));
   await page.click('[data-addbooks]'); check('file: …which goes to adding books', await page.evaluate(() => S.view === 'build'));
-  await reset({ tab: 'you', tiers: { loved: ['circe'], fine: [], nope: [] } }); await page.click('#fileb'); check('file: one book, no note: asks for the first', /Tell us why Circe landed/.test(await text('.filesheet')) && !!(await page.$('[data-firstnote]')));
+  await reset({ tab: 'you', tiers: { loved: ['circe'], fine: [], nope: [] } }); await page.click('#fileb'); check('file: one book, no note: asks for the first', /Tell us why Circe landed/.test(await text('.filesheet')) && !!(await page.$('#firstnote')));
   await reset({ tab: 'you', tiers: RICH.tiers, notes: { circe: { text: '<img src=x onerror=window.__x=1>', d: 1 } }, lifeNotes: ['<b id=zz>hi</b>'], mutedAuthors: ['<i id=zz>'] });
   await page.evaluate(() => { readerFile(); }); await page.evaluate(() => settingsSheet()); await page.evaluate(() => openSheet(BY.circe)); await W(100);
   check('nothing the reader types becomes markup', await page.evaluate(() => !window.__x && !document.querySelector('#zz')));
@@ -220,10 +235,9 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   /* ---------- fit ---------- */
   for(const [w, h] of [[390, 660], [375, 550], [320, 568]]){ await page.setViewportSize({ width: w, height: h }); await reset(RICH);
     const o = await page.evaluate(() => { const out = [], look = n => { for(const e of document.querySelectorAll('.topbar, .sheet .inner, .view')) if(e.scrollWidth > e.clientWidth + 1) out.push(n + ' ' + e.className); };
-      look('library'); settingsSheet(); look('settings'); const x = document.querySelector('.sheetx').getBoundingClientRect(), i = document.querySelector('.sheet .inner').getBoundingClientRect(); if(x.bottom > i.top + 1) out.push('x over content ' + (x.bottom - i.top)); readerFile(); look('file'); openSheet(BY.circe); look('book'); S.view = 'arrive'; render(); look('arrive'); return out; });
+      look('library'); settingsSheet(); look('settings'); for(const k in SET_PAGES){ SET_PAGES[k](); look(k); const x = document.querySelector('.sheetx').getBoundingClientRect(), h = document.querySelector('.pagehead h2').getBoundingClientRect(); if(h.right > x.left && h.bottom > x.top && h.top < x.bottom) out.push('x on ' + k); } settingsSheet(); const x = document.querySelector('.sheetx').getBoundingClientRect(), i = document.querySelector('.sheet .inner').getBoundingClientRect(); if(x.bottom > i.top + 1) out.push('x over content ' + (x.bottom - i.top)); readerFile(); look('file'); openSheet(BY.circe); look('book'); S.tab = 'discover'; S.arrived = todayKey(); S.hand = null; document.querySelector('.sheetx').click(); render(); { const a = document.querySelector('.arriveline').getBoundingClientRect(), m = document.querySelector('.handmark').getBoundingClientRect(); if(a.right > m.left || m.right > innerWidth) out.push('arrival line runs into the counter'); } return out; });
     check(`nothing spills or hides behind the \u00d7 at ${w}x${h}`, !o.length, o.join(' | ')); }
 
-  check('sw shell is v11', /handed-shell-v11/.test(fs.readFileSync(path.join(APP, 'sw.js'), 'utf8')));
   check('no page errors', !errors.length, errors.join(' | '));
   await br.close(); srv.close();
   checks.forEach(c => console.log(c)); const f = checks.filter(c => c.startsWith('FAIL')).length;
