@@ -57,6 +57,7 @@ function freshState(){
     hand:null,                                  // today's hand: {d:"YYYY-MM-DD", n, free}
     hintDay:null, hintOver:false,               // "Tap for more" shows on the very first hand, then never
     faves:[],                                   // pinned bookplate favorites, in pin order (max 4)
+    owned:{},                                   // id -> when we learned it's on their shelf at home; read or not
     shelvedAt:{},                               // id -> when it first landed on the shelf
     salt:"",                                    // per-reader phrasing seed, minted once (readerSalt)
     dealt:[],                                   // the last few cards shown: [{id, a, c:[cited ids], k}]
@@ -258,6 +259,7 @@ function restore(){
     // the counter's notes grew from one line to many: carry the old single note over
     if(r && r.hintOver === undefined && (r.swipes || 0) >= HAND_SIZE) S.hintOver = true;   // long past their first hand
     if(r && r.noteTaught === undefined && Object.keys(S.notes || {}).length) S.noteTaught = true;
+    if(!S.owned || typeof S.owned !== "object" || Array.isArray(S.owned)) S.owned = {};
     // an install from before visits were dated: its last hand is the best record of one
     if(r && r.lastVisit === undefined) S.lastVisit = (r.hand && r.hand.d) || todayKey();
     const wu = S.wordUse;
@@ -360,12 +362,12 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, seeded:{...S.seeded},
-    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])],
+    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned},
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
-  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves;
+  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
@@ -374,7 +376,7 @@ function removeBook(id){
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.saved = S.saved.filter(x => x !== id);
   S.dnf = (S.dnf || []).filter(x => x !== id);
-  delete S.savedMeta[id]; delete S.seeded[id];
+  delete S.savedMeta[id]; delete S.seeded[id]; delete S.owned[id];
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.pending?.id === id) S.pending = null;
@@ -551,16 +553,18 @@ function coverIsbn(b){
 const urlq = s => encodeURIComponent(s).replace(/'/g, "%27");
 /* Every Amazon link is built here. format: "paper" | "audio". A search can't land on the
    wrong book; post-snapshot books search too, since their edition may not be sold in the US. */
+const AISLE = { paper:"stripbooks", ebook:"digital-text", audio:"audible" };   // a Kindle edition has a number of its own, never the ISBN: always a search
 function amazonLink(b, format){
   const i10 = format === "paper" ? isbn10of(trustedIsbn(b)) : null;
   const url = i10 ? `${AMAZON}/dp/${i10}`
-    : `${AMAZON}/s?k=${urlq(`${b.title} ${b.author || ""}`.trim())}&i=${format === "audio" ? "audible" : "stripbooks"}`;
+    : `${AMAZON}/s?k=${urlq(`${b.title} ${b.author || ""}`.trim())}&i=${AISLE[format]}`;
   return AFF.amazon ? url + (i10 ? "?" : "&") + "tag=" + urlq(AFF.amazon) : url;
 }
 function buyLinks(b){
   const i13 = trustedIsbn(b), q = urlq(`${b.title} ${b.author || ""}`.trim());
   return {
     paper: amazonLink(b, "paper"),
+    ebook: amazonLink(b, "ebook"),
     audio: amazonLink(b, "audio"),
     bookshop: `https://bookshop.org/search?keywords=${i13 || q}`,
     used: [
@@ -571,10 +575,12 @@ function buyLinks(b){
   };
 }
 function buyHtml(b){
-  const links = buyLinks(b);
+  const links = buyLinks(b), have = ownedUnread(b.id);   // they own it on paper: the audiobook is the copy still worth getting
+  const chip = (k, t, say) => `<a class="chip achip${have && k === "paper" ? " haveit" : ""}" data-fmt="${k}" target="_blank" rel="noopener" href="${esc(links[k])}" aria-label="${say}, at Amazon">${t}</a>`;
+  const fmts = [chip("paper", "Paper", "On paper"), chip("ebook", "Ebook", "Ebook"), chip("audio", "Audio", "Audiobook")];
   return `<div class="prow hero">
-        <span class="pn"><b>Amazon</b><small>new · read or listen</small></span>
-        <span class="fmts"><a class="chip achip" data-fmt="paper" target="_blank" rel="noopener" href="${esc(links.paper)}" aria-label="On paper, at Amazon">Paper</a><a class="chip achip" data-fmt="audio" target="_blank" rel="noopener" href="${esc(links.audio)}" aria-label="Audiobook, at Amazon">Audio</a></span>
+        <span class="pn"><b>Amazon</b><small>${have ? "you have the paper copy" : "new · read or listen"}</small></span>
+        <span class="fmts">${(have ? fmts.reverse() : fmts).join("")}</span>
       </div>
       <a class="prow" target="_blank" rel="noopener" href="${esc(links.bookshop)}">
         <span class="pn"><b>Bookshop.org</b><small>new · supports local bookshops</small></span><span class="go">Open →</span></a>
@@ -1034,6 +1040,7 @@ function authorBoost(b, wild){
 const LIFE_DOM = new Set();   // the life domains in play; a book truly about one gets the lift
 let LIFE_PULL = .6;   // how far a life answer may lean a score; set with the profile
 const onShelf = id => readSet().has(id) || (S.dnf || []).includes(id) || S.saved.includes(id);
+const SAVED_W = .3;   // beside 1 to 1.7 for a loved book
 function rebuildProfile(){
   const tw = {}; let ax = [0,0,0,0], n = 0;
   const add = (b, w, axw) => { if(!b) return;
@@ -1052,10 +1059,12 @@ function rebuildProfile(){
     (b.tags || []).filter(t => !GENERIC_TAGS.has(t)).forEach(t => tw[t] = (tw[t]||0) - 1.2); });
   // a duel flagged "different reasons" moves the needle at half weight
   S.compLog.slice(-12).forEach(([w,l,r]) => { const f = r ? .5 : 1; add(BY[w], .35*f, .3*f); add(BY[l], -.1*f, 0); });
-  S.saved.forEach(id => add(BY[id], .9, .5));
-  // the top of the nightstand is intent: a queue-position boost, stronger than a plain
-  // save, weaker than a Loved book, fading by position (totals ≈ 1.35 / 1.2 / 1.08)
-  S.saved.slice(0, 3).forEach((id, i) => add(BY[id], [.45, .3, .18][i], .15));
+  // a saved book is one they haven't read: four or five say what one loved book does, the top
+  // of the list a touch louder. However many there are, together they never outweigh a third of
+  // what's been read, so a whole shelf scanned in flavors the profile and doesn't replace it.
+  const readMass = 1.35 * S.tiers.loved.length + .4 * S.tiers.fine.length;
+  const mass = S.saved.length * SAVED_W + .3, hush = readMass ? Math.min(1, Math.max(1.2, readMass / 3) / mass) : 1;
+  S.saved.forEach((id, i) => { const w = (SAVED_W + ([.15, .1, .05][i] || 0)) * hush; add(BY[id], w, w * .6); });
   S.passes.forEach(id => add(BY[id], -.5, 0));
   S.ax = n ? ax.map(v => Math.min(1, Math.max(0, v/n))) : [0.5,0.5,0.5,0.5];
   const lw = {}, shelfTop = Math.max(0, ...Object.values(tw)), shelved = rankAll().length + S.saved.length > 0;
@@ -1814,20 +1823,6 @@ function tieCandidates(b, ban = citeBan(b)){
       `Here's our tell: ${duel}. Call it ${br}; <i>${T}</i> has it too.`]) });
     break;
   }
-  // the top of the nightstand is declared intent — cite it only on a real shared tag
-  for(const q of S.saved.slice(0, 3).map(id => BY[id])){
-    if(!q || q.id === b.id || !free(q.id)) continue;
-    const qt = kinship(b, q) && leadTag(specific(q.tags).filter(t => bt.has(t) && (S.tagW[t] || 0) > .8));
-    if(qt){
-      const n = `<b>${esc(q.title)}</b>`, t = `<b>${esc(tagName(qt))}</b>`;
-      out.push({ kind:"queue", cites:[q.id], html: say("queue", [
-        `And it sits right beside ${n}, near the top of your saved list, in the same ${t} vein.`,
-        `You've got ${n} waiting near the top of your list; this shares its ${t} side.`,
-        `It would keep ${n} good company on your saved list, with ${t} in common.`,
-        `Since you saved ${n}, you already know the ${t} pull. Same pull here.`]) });
-      break;
-    }
-  }
   const shared = specific([...bt]).filter(t => shelfW(t) > .5).slice(0, 2);
   const kin = shared.length ? S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]) && kinship(b, x)) : [];
   if(kin.length){
@@ -1841,6 +1836,21 @@ function tieCandidates(b, ban = citeBan(b)){
       `Your Loved shelf keeps coming back to ${v}, and this belongs there.`,
       `Look along your Loved shelf and you'll find ${v}. Here's more.`,
       `There's ${v} on your Loved shelf already; this adds to it.`]) });
+  }
+  // the top of the nightstand is declared intent — cite it only on a real shared tag,
+  // and after the books they have read
+  for(const q of S.saved.slice(0, 3).map(id => BY[id])){
+    if(!q || q.id === b.id || !free(q.id)) continue;
+    const qt = kinship(b, q) && leadTag(specific(q.tags).filter(t => bt.has(t) && (S.tagW[t] || 0) >= .2));
+    if(qt){
+      const n = `<b>${esc(q.title)}</b>`, t = `<b>${esc(tagName(qt))}</b>`;
+      out.push({ kind:"queue", cites:[q.id], html: say("queue", [
+        `And it sits right beside ${n}, near the top of your saved list, in the same ${t} vein.`,
+        `You've got ${n} waiting near the top of your list; this shares its ${t} side.`,
+        `It would keep ${n} good company on your saved list, with ${t} in common.`,
+        `Since you saved ${n}, you already know the ${t} pull. Same pull here.`]) });
+      break;
+    }
   }
   const taken = lifeTaken(b), ans = taken ? null : lifeAnsFor(b), note = ans || taken ? null : lifeNoteFor(b);
   if(ans) out.push({ kind:"life", cites:[], html: say("life", [
@@ -1971,14 +1981,14 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
       `${A} again, because ${n} made your Loved shelf.`, `From the hand that wrote ${n}, which you loved.`,
       ...(ownRoad(b, x) ? [`This is <b>${A}</b> again, in a different key.`, `You loved ${n}. Same hands, new ${has(b, "nonfiction") ? "subject" : "story"}.`] : [])]] });
   });
-  const shared = specific([...bt]).filter(t => shelfW(t) > .5);
-  if(shared.length){
+  const shared = specific([...bt]).filter(t => shelfW(t) > .5), wanted = specific([...bt]).filter(t => shelfW(t) >= .2);   // a saved book weighs little, and may still be named
+  if(shared.length || wanted.length){
     // a named neighbor makes the vein line evidence. The closest match speaks first, and
     // the runners-up stay on hand so one famous book doesn't vouch for a whole deck.
     const saved = S.saved.slice(0, 3).map(id => BY[id]).filter(x => x && x.id !== b.id);
     const kin = [...loved.map(x => [x, false]), ...saved.map(x => [x, true])]
-      .map(([x, sv], i) => ({ x, sv, i, near: kinship(b, x), on: shared.filter(t => (x.tags || []).includes(t)) }))
-      .filter(k => k.near > 0 && k.on.some(t => !TONE_TAGS.has(t))).sort((a, z) => z.on.length - a.on.length || z.near - a.near || a.i - z.i).slice(0, 8);
+      .map(([x, sv], i) => ({ x, sv, i, near: kinship(b, x), on: (sv ? wanted : shared).filter(t => (x.tags || []).includes(t)) }))
+      .filter(k => k.near > 0 && k.on.some(t => !TONE_TAGS.has(t))).sort((a, z) => (z.on.length - z.sv) - (a.on.length - a.sv) || a.sv - z.sv || z.near - a.near || a.i - z.i).slice(0, 8);   // of two alike, the one they've read speaks
     kin.forEach((k, i) => {
       const t = `<b>${esc(tagName(leadTag(k.on)))}</b>`, n = `<b>${lineT(k.x.title)}</b>`;
       out.push({ kind:"neighbor", cites:[k.x.id], strong:true, w:1 + i * .12, say: k.sv ? ["queue", [
@@ -1994,7 +2004,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     });
     // second-shelf cards have no pitch of ours to lean on: without a named neighbor
     // the vein line is filler, and filler reads worse than silence
-    if(b.sell){
+    if(b.sell && shared.length){
       const v = `<b>${esc(shared.slice(0, 2).map(tagName).join(", "))}</b>`;
       out.push({ kind:"vein", cites:[], w:3, say: ["vein", [
         `Runs in the ${v} vein your shelf leans into.`, `Your shelf leans ${v}. So does this.`,
@@ -2290,7 +2300,7 @@ function migrateDupes(){
   for(const [from, to] of Object.entries(remap)){
     if(S.seeded[from]){ S.seeded[to] = true; delete S.seeded[from]; }
     if(S.savedMeta[from]){ S.savedMeta[to] ??= S.savedMeta[from]; delete S.savedMeta[from]; }
-    for(const k of ["notes", "noteAsked", "shelvedAt"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
+    for(const k of ["notes", "noteAsked", "shelvedAt", "owned"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
     if(S.wordUse.notes[from]){ S.wordUse.notes[to] ??= S.wordUse.notes[from]; delete S.wordUse.notes[from]; }
     if(S.noteCtx?.id === from) S.noteCtx.id = to;
     delete S.extra[from]; delete BY[from];
@@ -2531,44 +2541,42 @@ function parseCSV(text){
   const head = rows[0].map(h => h.trim());
   return rows.slice(1).map(r => Object.fromEntries(head.map((h,i) => [h, r[i] ?? ""])));
 }
-/* Throws when nothing in the file reads like a Goodreads row, so no one is told that
-   "0 shelved" was a success. */
+/* Reads the export into rows for the sorting sheet; nothing is shelved yet. Throws when
+   nothing in the file reads like a Goodreads row, so no one is told "0 shelved" was a success. */
 const NOT_CSV = "That file didn't parse. Is it the Goodreads export CSV?";
-function importGoodreads(text){
+function readGoodreads(text){
   const recs = parseCSV(text).filter(r => r["Title"] && r["Author"]);
   if(!recs.length) throw new Error("no Goodreads rows");
-  const seedsByTier = { loved:[], fine:[], nope:[] }, reading = [], toRead = [];
-  const shelved = readSet(), seen = new Set();
-  let read = 0, want = 0;
+  const groups = { read:[], "currently-reading":[], "to-read":[] }, shelved = readSet(), at = new Map();
   recs.forEach(r => {
     const title = r["Title"], author = r["Author"];
     const my = parseInt(r["My Rating"]) || 0;
     const avg = parseFloat(r["Average Rating"]) || null;
     const isbn13 = (r["ISBN13"] || "").replace(/[="]/g, "") || null;
     const shelf = (r["Exclusive Shelf"] || "read").trim();
-    if(!["read", "currently-reading", "to-read"].includes(shelf)) return;
-    const id = adopt({ id: "gr" + (r["Book Id"] || hash32(title+author)), title: title.replace(/\s*\(.*?\)\s*$/, ""),
+    if(!groups[shelf]) return;
+    const { id, fresh } = adoptNew({ id: "gr" + (r["Book Id"] || hash32(title+author)), title: title.replace(/\s*\(.*?\)\s*$/, ""),
       author, year: r["Original Publication Year"] || r["Year Published"] || "", cover_i: null, isbn13,
       rating: avg, ratings_count: 0, tags: [], axes: [0.5,0.5,0.5,0.5], gr: true });
     if(shelved.has(id)) return;
-    if(shelf !== "read"){ (shelf === "to-read" ? toRead : reading).push(id); return; }
-    if(seen.has(id)) return;   // two editions of one book are one book
-    seen.add(id);
-    const tier = my >= 4 ? "loved" : my === 3 || my === 0 ? "fine" : "nope";
-    seedsByTier[tier].push({ id, my, avg: avg || 0 });
-    read++;
+    if(shelf === "currently-reading" ? S.saved.includes(id) : shelf === "to-read" && known(id)) return;   // already where it's going
+    const old = at.get(id);   // two editions of one book are one book, and having read either is having read it
+    if(old && (old.shelf === "read" || shelf !== "read")) return;
+    if(old) groups[old.shelf].splice(groups[old.shelf].indexOf(old), 1);
+    const it = { id, fresh: fresh || !!old?.fresh, shelf, my, avg: avg || 0, dest: shelf === "read" ? "read" : "want",
+      note: shelf === "currently-reading" ? "Reading it now" : my ? `You gave it ${my} star${my > 1 ? "s" : ""}` : "" };
+    at.set(id, it); groups[shelf].push(it);
   });
-  for(const t of Object.keys(seedsByTier)){
-    seedsByTier[t].sort((a,z) => z.my - a.my || z.avg - a.avg)
-      .forEach(s => { leaveLists(s.id); dropFromDeck(s.id); S.tiers[t].push(s.id); S.seeded[s.id] = true; S.shelvedAt[s.id] = S.shelvedAt[s.id] || Date.now(); });
-  }
   // halfway through is not a verdict: what you're reading now queues ahead of the to-read pile
-  const queue = id => { S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: "your Goodreads list" }; want++; };
-  reading.forEach(id => { if(seen.has(id) || S.saved.includes(id)) return; leaveLists(id); dropFromDeck(id); queue(id); });
-  toRead.forEach(id => { if(!seen.has(id) && !known(id)){ dropFromDeck(id); queue(id); } });
-  S.grImported = true;
-  rebuildProfile(); refreshTasteTitle(); persist();
-  return { read, want };
+  return [...groups.read, ...groups["currently-reading"], ...groups["to-read"]];
+}
+/* The stars set the first order, so these skip the duel queue: a whole library would bury it. */
+function shelveByStars(items){
+  const tierOf = my => my >= 4 ? "loved" : my === 3 || my === 0 ? "fine" : "nope";
+  [...items].sort((a, z) => z.my - a.my || z.avg - a.avg).forEach(({ id, my }) => {
+    leaveLists(id); dropFromDeck(id);
+    S.tiers[tierOf(my)].push(id); S.seeded[id] = true; S.shelvedAt[id] = S.shelvedAt[id] || Date.now();
+  });
 }
 
 /* ---------- drop any list (.txt / .csv) ---------- */
@@ -2640,91 +2648,154 @@ function isAsked(b, title, author){
     || !by && last.length > 2 && short.length > 2 && q.startsWith(short + " ") && ` ${q} `.includes(` ${last} `);   // "Whale Fall Elizabeth O'Connor"
 }
 async function dropListFlow(file, afterApply){
-  if(file.type.startsWith("image/")){
-    const lines = await ocrToLines(file);
-    if(lines) confirmList(lines, afterApply);
-    return;
-  }
+  if(file.type.startsWith("image/")) return photoFlow(file, afterApply);
   const text = await file.text();
   if(/Exclusive Shelf|My Rating/i.test(text)){
-    let got;
-    try { got = importGoodreads(text); } catch(e){ toast(NOT_CSV); return; }
-    const { read, want } = got;
-    toast(`${read} shelved from your stars · ${want} saved for later`);
-    afterApply?.();
+    try { goodreadsFlow(text, afterApply); } catch(e){ toast(NOT_CSV); }
     return;
   }
   const lines = parseTitleLines(text);
   if(!lines.length){ toast("Couldn't find any titles in that file."); return; }
   confirmList(lines, afterApply);
 }
-async function confirmList(lines, afterApply){
-  const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "14%";
+
+/* ---------- the sorting sheet: read it, want it, own it ----------
+   Every bulk import ends here. A shelf is mostly books someone means to read and a list could
+   be either, so nothing is shelved as read until the reader (or their Goodreads) says so. */
+/* adopt(), and whether the book was new to the app: a row that's skipped leaves nothing behind. */
+function adoptNew(b){
+  const before = !!BY[b.id], id = adopt(b);
+  return { id, fresh: !before && id === b.id };
+}
+const HOME_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/></svg>`;
+const DEST = [["read", "Read it"], ["want", "Want to"], ["skip", "Skip"]];
+/* opts: kicker, title, from (what the saved list remembers), own (photos: these are books on a
+   real shelf), stars (Goodreads: order by rating), after({read, want}). */
+function triageSheet(opts){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const veil = document.createElement("div"); veil.className = "sheetveil";   // inert: a stray tap shouldn't lose the sorting
+  const d = document.createElement("div"); d.className = "sheet triage"; d.style.top = "7%";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
-    <div class="inner"><span class="kicker">Matching your list</span>
-    <h2 class="h-display" style="font-size:22px;margin:6px 0 10px">Checking ${lines.length} title${lines.length>1?"s":""} against the stacks…</h2>
-    <div class="rows" id="found" style="padding:6px 0"></div>
-    <div class="muted" id="missline" style="font-size:13px"></div>
-    <div class="actions" id="apply" style="display:none">
-      <button class="btn ghost" id="saveall">Save for later</button>
-      <button class="btn" id="readall">I've read these</button>
+    <div class="inner"><span class="kicker">${esc(opts.kicker)}</span>
+      <h2 class="h-display">${esc(opts.title)}</h2>
+      <p class="muted triagesay" hidden>What is each one to you? Skip any we got wrong.</p>
+      <div class="markall" hidden><span>Mark all</span>
+        <button class="chip" id="readall" aria-pressed="false">Read it</button><button class="chip" id="wantall" aria-pressed="false">Want to</button></div>
+      <div class="rows" id="found"></div>
+      <p class="muted" id="missline"></p>
     </div>
-    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine”. Duels sort them whenever you like.</p>
-  </div>`;
-  const close = () => { veil.remove(); d.remove(); };
-  veil.onclick = close; d.querySelector(".sheetx").onclick = close;
+    <div class="sheetfoot" hidden><p class="muted" id="applyhint"></p><button class="btn" id="applyb"></button></div>`;
+  const items = [], $ = q => d.querySelector(q), found = $("#found");
+  const settled = it => it.already;   // read already: only the ownership is still a question
+  const drop = its => its.forEach(it => { if(it.fresh && !known(it.id) && !S.owned[it.id]){ delete S.extra[it.id]; delete BY[it.id]; } });
+  const shut = () => { veil.remove(); d.remove(); };
+  $(".sheetx").onclick = () => { shut(); drop(items); };
   app.append(veil, d);
-  const foundEl = d.querySelector("#found");
-  const matches = [], misses = [];
+  const open = () => items.filter(it => !settled(it));
+  const changes = it => settled(it) ? it.own !== !!S.owned[it.id] : it.dest !== "skip";
+  const sync = () => {
+    for(const it of items){
+      it.row.classList.toggle("off", !settled(it) && it.dest === "skip");
+      it.row.querySelectorAll("[data-d]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.d === it.dest)));
+      it.row.querySelector(".owntog").setAttribute("aria-pressed", String(it.own));
+    }
+    const live = open().filter(it => it.dest !== "skip"), n = live.length;
+    for(const [k, q] of [["read", "#readall"], ["want", "#wantall"]]) $(q).setAttribute("aria-pressed", String(n > 0 && live.every(it => it.dest === k)));
+    $("#applyb").textContent = n ? `Add ${n} book${n > 1 ? "s" : ""}` : "Done";
+    $("#applyhint").textContent = !live.some(it => it.dest === "read") ? "" : opts.stars ? "Your stars set the first order." : "Read books join as Fine. Duels sort them after.";
+  };
+  // a row someone skipped was skipped for a reason: "all" leaves it alone
+  const markAll = k => { open().forEach(it => { if(it.dest !== "skip") it.dest = k; }); sync(); };
+  $("#readall").onclick = () => markAll("read");
+  $("#wantall").onclick = () => markAll("want");
+  $("#applyb").onclick = () => {
+    const live = open().filter(it => !readSet().has(it.id)), read = live.filter(it => it.dest === "read"), want = live.filter(it => it.dest === "want");
+    if(opts.stars) shelveByStars(read);
+    else read.forEach(it => seedToTier(it.id, "fine"));
+    want.forEach(({ id }) => {
+      keepLive(id); dropFromDeck(id);
+      if(S.saved.includes(id)) return;
+      leaveLists(id); S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: opts.from };
+    });
+    items.forEach(it => { if(settled(it) || it.dest !== "skip") setOwned(it.id, it.own); });
+    drop(items);
+    if(opts.stars) S.grImported = true;
+    rebuildProfile(); refreshTasteTitle(); persist(); shut();
+    const said = [read.length && `${read.length} on your shelf`, want.length && `${want.length} saved`].filter(Boolean).join(", ");
+    opts.after?.({ read: read.length, want: want.length });
+    toast(said ? said + "." : "Nothing added.");   // after the repaint, which clears toasts
+  };
+  return {
+    d, get live(){ return d.isConnected; }, has: id => items.some(it => it.id === id), count: () => items.length, titles: () => items.map(it => BY[it.id].title),
+    title: t => { $("h2").textContent = t; },
+    miss: t => { $("#missline").textContent = t; },
+    add(it){
+      const b = BY[it.id];
+      if(!b || this.has(it.id)) return;
+      const read = readSet().has(it.id), dn = !read && (S.dnf || []).includes(it.id);
+      it.already = read ? "You've read this one." : "";
+      it.own = !!S.owned[it.id] || !!opts.own;
+      it.dest = it.dest || (dn ? "skip" : "want");
+      const row = it.row = document.createElement("div");
+      row.className = "rowb trow"; row.dataset.id = it.id;
+      const note = it.already || it.note || (dn ? "You set this one down" : S.saved.includes(it.id) ? "On your saved list" : "");
+      row.innerHTML = `${cover(b)}<div class="ri"><div class="t">${esc(b.title)}</div>
+        <div class="sub nw">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
+        ${note ? `<div class="sub offnote">${esc(note)}</div>` : ""}
+        ${it.already ? "" : `<div class="seg" role="group" aria-label="${esc(b.title)}">${DEST.map(([k, t]) => `<button data-d="${k}">${t}</button>`).join("")}</div>`}
+        <button class="owntog">${HOME_SVG}<span>On your shelf at home</span></button></div>`;
+      row.querySelectorAll("[data-d]").forEach(x => x.onclick = () => { it.dest = x.dataset.d; sync(); });
+      row.querySelector(".owntog").onclick = () => { it.own = !it.own; sync(); };
+      items.push(it); found.appendChild(row); sync();
+    },
+    ready(){
+      if(!items.length) return;
+      if(open().length){ $(".triagesay").hidden = false; $(".markall").hidden = open().length < 2; }
+      $(".sheetfoot").hidden = !items.some(changes) && !open().length;
+      sync();
+    },
+  };
+}
+/* ---------- books on the reader's own shelf at home ---------- */
+function setOwned(id, on){ if(on) S.owned[id] = S.owned[id] || Date.now(); else delete S.owned[id]; }
+const ownedUnread = id => !!S.owned[id] && !readSet().has(id) && !S.passes.includes(id) && !(S.dnf || []).includes(id);
+
+function goodreadsFlow(text, afterApply){
+  const items = readGoodreads(text), n = items.length;
+  if(!n){ toast("Nothing new in that file. Your shelves already have it all."); return; }
+  const t = triageSheet({ kicker:"From Goodreads", title:`${n} book${n > 1 ? "s" : ""} to sort`, from:"your Goodreads list", stars:true, after: afterApply });
+  items.forEach(it => t.add(it));
+  t.ready();
+}
+/* One listed line, matched. Our own shelves answer first, offline included; Open Library only
+   sees what we don't carry. A search engine always answers with something, so only a result
+   that is this title counts. */
+async function matchLine(ln){
+  const own = localMatch(ln.title, ln.author);
+  if(own) return { id: own.id, fresh: false };
+  const hit = (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 })).find(x => isAsked(x, ln.title, ln.author));
+  return hit ? adoptNew(hit) : null;
+}
+async function confirmList(lines, afterApply){
+  const n = lines.length;
+  const t = triageSheet({ kicker:"Your list", title:`Checking ${n} title${n > 1 ? "s" : ""} against the stacks…`, from:"your list", after: afterApply });
+  const misses = [];
   for(const ln of lines){
-    try {
-      // our own shelves answer first, offline included; Open Library only sees what we don't carry
-      const own = localMatch(ln.title, ln.author);
-      // a search engine always answers with something: only a result that is this title counts
-      const best = own || (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 })).find(x => isAsked(x, ln.title, ln.author));
-      if(!d.isConnected) return;
-      if(!best){ misses.push(ln.title); continue; }
-      const id = own ? own.id : adopt(best), bb = BY[id];
-      if(matches.some(m => m.id === id)) continue;
-      const read = readSet().has(id);   // saved, passed or set down: still free to be marked read
-      matches.push({ id, off: read });
-      const row = document.createElement("button");
-      row.className = "rowb" + (read ? " off" : "");
-      row.innerHTML = `${cover(bb)}<div class="ri"><div class="t">${esc(bb.title)}</div>
-        <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + yearN(bb.year) : ""}</div>
-        <div class="sub offnote" style="font-style:italic">${read ? "already on your shelf" : S.saved.includes(id) ? "on your saved list" : ""}</div></div>`;
-      if(!read) row.onclick = () => {
-        const m = matches.find(x => x.id === id);
-        m.off = !m.off; row.classList.toggle("off", m.off);
-        row.querySelector(".offnote").textContent = m.off ? "won't be added" : "";
-      };
-      foundEl.appendChild(row);
-    } catch(e){ if(e.name === "AbortError") return; misses.push(ln.title); }
+    let got = null;
+    try { got = await matchLine(ln); } catch(e){ if(e.name === "AbortError") return; }
+    if(!t.live) return;
+    if(got) t.add(got); else misses.push(ln.title);
   }
-  d.querySelector("h2").textContent = matches.length
-    ? `We matched ${matches.length} of ${lines.length}. Tap any that are wrong.`
-    : "Couldn't match those against the stacks.";
-  if(misses.length) d.querySelector("#missline").textContent = `No luck with: ${misses.slice(0,4).join(", ")}${misses.length>4?"…":""}`;
-  if(matches.some(m => !m.off)){
-    d.querySelector("#apply").style.display = "";
-    d.querySelector("#applyhint").style.display = "";
-    const act = mode => {
-      const picked = matches.filter(m => !m.off && !readSet().has(m.id) && (mode === "read" || !S.saved.includes(m.id)));
-      picked.forEach(m => {
-        if(mode === "read") seedToTier(m.id, "fine");
-        else { leaveLists(m.id); dropFromDeck(m.id); S.saved.push(m.id); S.savedMeta[m.id] = { d: Date.now(), m: "your list" }; }
-      });
-      rebuildProfile(); refreshTasteTitle(); persist(); close();
-      toast(mode === "read" ? `${picked.length} on your shelf. Duel them in whenever.` : `${picked.length} saved for later`);
-      afterApply?.();
-    };
-    d.querySelector("#readall").onclick = () => act("read");
-    d.querySelector("#saveall").onclick = () => act("save");
-  }
+  t.title(t.count() ? `We matched ${n - misses.length} of ${n}.` : "Couldn't match those against the stacks.");
+  if(misses.length) t.miss(`No luck with: ${misses.slice(0, 4).join(", ")}${misses.length > 4 ? "…" : ""}`);
+  t.ready();
 }
 
-/* ---------- shelf photo / screenshot import: on-device OCR (vendored tesseract.js) ---------- */
+/* ---------- shelf photo / screenshot import: on-device OCR (vendored tesseract.js) ----------
+   Spines run sideways, so the photo is read upright and turned both ways; the way (or ways)
+   that yields real words is read again in other light, which picks up what the first
+   look dropped. What comes back is a cloud of words with places, not lines of text: books
+   are found by asking which titles have all their words sitting together. */
 let tessP = null;
 function loadTesseract(){
   return tessP ??= new Promise((res, rej) => {
@@ -2736,92 +2807,482 @@ function loadTesseract(){
     document.head.appendChild(s);
   });
 }
-function titleCandidates(text){
-  const seen = new Set(), out = [];
-  for(let l of String(text || "").split(/\r?\n/)){
-    l = l.replace(/[|_~=\\]+/g, " ").replace(/\s{2,}/g, " ").trim();
-    if(l.length < 4 || l.length > 80) continue;
-    const letters = (l.match(/[A-Za-z]/g) || []).length;
-    if(letters / l.length < 0.6) continue;                               // mostly words, not noise
-    if(/[$€£]|\b\d+[.,]\d{2}\b|\bstars?\b|\brating/i.test(l)) continue;  // prices / ratings rows
-    if(!/\s/.test(l)) continue;                                          // two words minimum
-    const key = l.toLowerCase().replace(/[^a-z0-9]+/g, "");
-    if(seen.has(key)) continue;
-    seen.add(key);
-    out.push(l);
-    if(out.length >= 20) break;
+const PHOTO_W = 1600;   // long side, in pixels: enough for small spines, quick on a phone
+async function loadPhoto(file){
+  const url = URL.createObjectURL(file);
+  try { const im = new Image(); im.src = url; await im.decode(); return im; }
+  finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+}
+function turned(im, deg){
+  const k = Math.min(1, PHOTO_W / Math.max(im.naturalWidth, im.naturalHeight));
+  const w = Math.round(im.naturalWidth * k), h = Math.round(im.naturalHeight * k), side = deg % 180 !== 0;
+  const c = document.createElement("canvas"); c.width = side ? h : w; c.height = side ? w : h;
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high";
+  g.translate(c.width / 2, c.height / 2); g.rotate(deg * Math.PI / 180); g.drawImage(im, -w / 2, -h / 2, w, h);
+  return c;
+}
+/* The same picture in one color of light. Red on black and white on orange vanish in gray and stand out here. */
+function oneColor(c, ch){
+  const o = document.createElement("canvas"); o.width = c.width; o.height = c.height;
+  const g = o.getContext("2d"), px = c.getContext("2d").getImageData(0, 0, c.width, c.height), a = px.data;
+  for(let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = a[i + ch];
+  g.putImageData(px, 0, 0);
+  return o;
+}
+const MORE_LOOKS = [[1, "11", "2"], [-1, "11", "0"], [-1, "6", "0"]];   // [color or -1 for all, page model, threshold]
+/* Every word on our own shelves, titles and authors: what tells reading from noise. */
+let LEX_N = 0, LEX = new Set(), LEX_NAMES = new Set();
+function lexicon(){
+  if(LEX_N !== CATALOG.length){
+    LEX_N = CATALOG.length;
+    LEX_NAMES = new Set(CATALOG.flatMap(b => plain(b.author).split(" ")));
+    LEX = new Set([...CATALOG.flatMap(b => plain(b.title).split(" ")), ...LEX_NAMES]);
+  }
+  return LEX;
+}
+/* One pass's words: {n, raw, c, x0, x1, y, h, line}. Anything the reader was unsure of goes here. */
+let LINE_NO = 0;
+function passWords(data){
+  const out = [];
+  for(const b of data.blocks || []) for(const p of b.paragraphs) for(const l of p.lines){
+    LINE_NO++;
+    for(const w of l.words){
+      const { x0, x1, y0, y1 } = w.bbox;
+      if(w.confidence < 20 || x1 - x0 < 4) continue;
+      plain(w.text).split(" ").forEach(n => { if(n.length > 1 || /\d/.test(n)) out.push({ n, raw: w.text, c: w.confidence, x0, x1, y: (y0 + y1) / 2, h: y1 - y0, line: LINE_NO }); });
+    }
   }
   return out;
 }
-async function ocrToLines(file){
-  const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
-  d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center;padding-bottom:28px">
-    <span class="kicker">Reading your photo</span>
-    <h2 class="h-display" style="font-size:21px;margin:8px 0 6px">One sec. This runs on your device.</h2>
-    <p class="muted" style="font-size:13.5px">The photo never leaves your phone.</p>
-    <div class="ocrbar" aria-hidden="true"><i></i></div></div>`;
-  const close = () => { veil.remove(); d.remove(); };
-  app.append(veil, d);
-  const bar = d.querySelector(".ocrbar i");
+const wordWorth = ws => ws.reduce((s, w) => s + (w.c >= 75 && w.n.length > 2 && lexicon().has(w.n) ? w.n.length : 0), 0);
+/* The photo's words, as one list per way of holding it that turned out to say something. */
+async function ocrPhoto(im, onStep){
+  const T = await loadTesseract(), V = new URL("vendor", location.href).href;
+  let step = 0, STEPS = 3 + MORE_LOOKS.length;
+  const worker = await T.createWorker("eng", 1, {
+    workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang",
+    logger: m => { if(m.status === "recognizing text") onStep(Math.min(1, (step + m.progress) / STEPS)); },
+  });
+  const read = async (c, psm, how) => {
+    await worker.setParameters({ tessedit_pageseg_mode: psm, thresholding_method: how, debug_file: "/dev/null" });
+    const { data } = await worker.recognize(c, {}, { text: false, blocks: true });
+    step++;
+    return passWords(data);
+  };
   try {
-    const T = await loadTesseract();
-    const V = new URL("vendor", location.href).href;
-    const worker = await T.createWorker("eng", 1, {
-      workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang",
-      logger: m => { if(m.status === "recognizing text" && bar) bar.style.width = Math.round(m.progress * 100) + "%"; },
-    });
-    const { data } = await worker.recognize(file);
-    await worker.terminate();
-    close();
-    const lines = parseTitleLines(titleCandidates(data.text).join("\n"));
-    if(!lines.length){ toast("Couldn't read titles from that image. A straight-on screenshot works best."); return null; }
-    return lines;
-  } catch(e){
-    close();
-    toast("Couldn't read that image on this device.");
-    return null;
-  }
+    const ways = [];
+    for(const deg of [0, 270, 90]){
+      const c = turned(im, deg), words = await read(c, "11", "2");   // sparse text, local threshold: spines of every color
+      ways.push({ deg, c, words, worth: wordWorth(words) });
+    }
+    const top = Math.max(...ways.map(w => w.worth)), keep = ways.filter(w => w.worth >= 6 && w.worth >= top * .4);
+    STEPS = 3 + keep.length * MORE_LOOKS.length;
+    for(const w of keep){
+      for(const [ch, psm, how] of MORE_LOOKS) w.words.push(...await read(ch < 0 ? w.c : oneColor(w.c, ch), psm, how));
+      w.worth = wordWorth(w.words); w.c = null;
+    }
+    return keep.sort((a, z) => z.worth - a.worth).map(({ deg, words }) => ({ deg, words }));
+  } finally { worker.terminate(); }
 }
 
-/* ---------- barcode scan (only where the platform supports it) ---------- */
-function barcodeSupported(){
-  return "BarcodeDetector" in window && !!navigator.mediaDevices?.getUserMedia;
+/* ---- from words to books ---- */
+const SMALL_WORDS = new Set(["the","a","an","of","and","or","to","in","on","for","as","at","is","it","by","with","from","not"]);
+const NOT_THE_BOOK = /\b(?:summary|summaries|summarized|workbook|study guide|analysis|conversation starters|key takeaways|book review|trivia|sparknotes|penguin readers)\b/i;
+const PUBLISHER_RE = /\b(?:press|publish\w*|penguin|portfolio|doubleday|vintage|classics|harper\w*|random house|simon|schuster|little brown|bestseller\w*|paperbacks?|essentials|reading group|guide|edition)\b/i;
+/* The same word, allowing for a letter or two the camera lost. Short words get no slack. */
+function alike(t, n){
+  if(t === n) return true;
+  const slack = t.length >= 8 ? 2 : t.length >= 5 ? 1 : 0;
+  return slack > 0 && Math.abs(t.length - n.length) <= slack && editDist(t, n) <= slack;
 }
-async function scanFlow(){
+const spineTitle = t => plain(String(t).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")).split(" ").filter(Boolean);
+const beside = (a, b, k) => Math.abs(a.y - b.y) <= k * Math.max(a.h, b.h);
+const overlaps = (a, b) => Math.abs(a.y - b.y) < (a.h + b.h) / 3 && a.x0 < b.x1 && b.x0 < a.x1;
+/* Are this book's words here, together, on one spine? The words of the title have to sit side
+   by side in about one size, with the author's surname next to them. A title without its author
+   only counts when it's all there, on its own, and says something: "The Body" is several books. */
+function spineMatch(book, words, find = t => words.filter(w => alike(t, w.n))){
+  const T = spineTitle(book.title), C = T.filter(t => !SMALL_WORDS.has(t));
+  if(!C.length) return null;
+  const occ = C.map(find), gone = occ.filter(o => !o.length).length;
+  if(gone > (C.length > 3 ? 1 : 0)) return null;
+  const by = plain(book.author).split(" ").filter(x => !/^(?:jr|sr|phd|md|ii|iii)$/.test(x)), last = by[by.length - 1] || "";
+  const names = last.length > 2 ? find(last) : [];
+  const seen = occ.filter(o => o.length).sort((a, z) => a.length - z.length), lead = seen.shift();
+  let best = null;
+  for(const a of lead){
+    const hits = [a];
+    let whole = true;
+    for(const o of seen){
+      const w = o.filter(x => !hits.some(h => overlaps(h, x)) && beside(x, a, 1.9) && Math.max(x.h, a.h) < 2.3 * Math.min(x.h, a.h)).sort((x, z) => Math.abs(x.y - a.y) - Math.abs(z.y - a.y) || z.c - x.c)[0];
+      if(!w){ whole = false; break; }
+      hits.push(w);
+    }
+    if(!whole) continue;
+    const who = names.filter(w => !hits.some(h => overlaps(h, w)) && hits.some(h => beside(h, w, 2.4))
+      && (last.length > 4 || C.length > 1 || by.length > 1 && find(by[0]).some(f => beside(f, w, 1.9))))[0];
+    if(!who){
+      if(gone || C.length < 2) continue;
+      const lines = new Set(hits.map(h => h.line)), row = words.filter(w => lines.has(w.line));
+      const exact = hits.every(h => C.includes(h.n)) && T.every(t => row.some(w => w.n === t));
+      if(!exact || lines.size > 1 || row.some(w => w.c >= 60 && !T.includes(w.n)) || hits.some(h => h.c < 75)) continue;
+    }
+    const score = (C.length - gone) * 2 + (who ? 3 : 0) + (T.length - C.length) * .1 + hits.reduce((s, h) => s + h.c, 0) / hits.length / 200;
+    if(!best || score > best.score) best = { hits, who, score };
+  }
+  return best;
+}
+const onSpineOf = (w, m) => m.hits.some(h => beside(h, w, 1.3)) || !!m.who && overlaps(m.who, w);
+/* Best evidence first, and one book to a spine: two titles can't both own the same words. */
+function settleSpines(cands, taken = []){
+  const won = [];
+  cands.sort((a, z) => z.m.score - a.m.score || (z.b.ratings_count || 0) - (a.b.ratings_count || 0));
+  for(const c of cands){
+    if([...taken, ...won].some(t => t.m.hits.some(h => c.m.hits.some(x => overlaps(h, x))))) continue;
+    won.push(c);
+  }
+  return won;
+}
+function spinesHere(words){
+  const memo = new Map(), find = t => { let v = memo.get(t); if(!v) memo.set(t, v = words.filter(w => alike(t, w.n))); return v; };
+  const cands = [], shared = new Map();
+  for(const b of CATALOG){
+    const m = spineMatch(b, words, find);
+    if(!m || isCompanion(b)) continue;
+    if(isCompilation(b)) m.score -= 3;
+    const c = { b, m }; cands.push(c);
+    if(!m.who){ const k = spineTitle(b.title).join(" "); shared.set(k, [...(shared.get(k) || []), c]); }
+  }
+  // two books by that name and no author to choose between them: say nothing
+  const torn = new Set([...shared.values()].filter(l => new Set(l.map(c => authorKey(c.b))).size > 1).flat());
+  return settleSpines(cands.filter(c => !torn.has(c)));
+}
+/* Words side by side on one line that the reader was sure of: {ws, text}. */
+function spineRuns(words, sure){
+  const by = new Map();
+  words.forEach(w => by.set(w.line, [...(by.get(w.line) || []), w]));
+  const runs = [];
+  for(const l of by.values()){
+    let run = [];
+    const cut = () => { if(run.length) runs.push(run); run = []; };
+    for(const w of l) if(w.c >= sure && !/\d/.test(w.n)) run.push(w); else cut();
+    cut();
+  }
+  return runs;
+}
+/* Who might have written the books still unnamed: authors we carry, then any two words that
+   could be a first name and a last. */
+function spineNames(words, taken){
+  const out = [], push = (a, b, rank) => {
+    if(b.n.length < 3 || taken.some(t => [...t.m.hits, t.m.who].some(h => h && (overlaps(h, a) || overlaps(h, b))))) return;
+    const name = a.n + " " + b.n, old = out.find(x => x.name === name);
+    if(old){ old.rank = Math.max(old.rank, rank); old.at.push(b); } else out.push({ name, rank, at: [b] });
+  };
+  lexicon();
+  const known = new Set(CATALOG.map(b => { const p = plain(b.author).split(" "); return p[0] + " " + p[p.length - 1]; }));
+  const ok = w => w.c >= 60 && w.n.length > 1 && !SMALL_WORDS.has(w.n) && !/\d/.test(w.n);
+  const rank = (a, b) => known.has(a.n + " " + b.n) ? 9 : (LEX_NAMES.has(a.n) ? 2 : 0) + (LEX_NAMES.has(b.n) ? 1 : 0) - (LEX.has(a.n) && !LEX_NAMES.has(a.n) ? 1 : 0);
+  for(const run of spineRuns(words, 60)){
+    const pairs = run.slice(1).map((w, i) => [run[i], w]).filter(p => p.every(ok));
+    pairs.forEach(([a, b], i) => { const r = rank(a, b); if(r === 9 || i === 0 || i === pairs.length - 1) push(a, b, r + (run.length === 2 ? 1 : 0)); });
+  }
+  // a name set in two lines: "BILL" over "BRYSON"
+  const solo = spineRuns(words, 60).filter(r => r.length < 3).flat().filter(ok);
+  for(const a of solo) for(const b of solo)
+    if(b.y > a.y + a.h * .5 && beside(a, b, 1.9) && a.x0 < b.x1 && b.x0 < a.x1 && Math.max(a.h, b.h) < 1.6 * Math.min(a.h, b.h)) push(a, b, rank(a, b));
+  return out.sort((a, z) => z.rank - a.rank);
+}
+const OL_LIGHT = "key,title,author_name,ratings_count";
+/* Open Library, asked quietly: no shared abort, three tries, and a throw only if it never answered. */
+async function olDocs(q, fields = OL_LIGHT, limit = 100){
+  const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${fields}&limit=${limit}`;
+  for(let go = 0; ; go++){
+    try {
+      const r = await fetch(u, AbortSignal.timeout ? { signal: AbortSignal.timeout([5000, 8000, 12000][go]) } : {});
+      if(!r.ok) throw new Error("search " + r.status);
+      return ((await r.json()).docs || []).filter(x => x.title && x.author_name);
+    } catch(e){ if(go > 1 || navigator.onLine === false) throw e; }
+  }
+}
+async function inTurns(list, n, fn){
+  const q = [...list];
+  await Promise.all(Array.from({ length: n }, async () => { while(q.length) await fn(q.shift()); }));
+}
+const docBook = (x, author) => ({ title: x.title, author, ratings_count: x.ratings_count || 0, doc: x });
+const theBookItself = b => !NOT_THE_BOOK.test(b.title) && !isCompanion(b) && !isCompilation(b);
+/* What our own shelves couldn't name. Asking for an author's books and checking each title
+   against the photo survives a misread title, where searching for the misreading finds nothing. */
+async function spinesAfar(words, taken, live){
+  const cands = [], names = spineNames(words, taken).slice(0, 18);
+  let asked = 0, dead = 0;
+  await inTurns(names, 3, async ({ name }) => {
+    if(!live()) return;
+    asked++;
+    let docs; try { docs = await olDocs(`author:"${name}"`); } catch(e){ dead++; return; }
+    for(const x of docs){
+      const author = x.author_name.find(a => alike(plain(a).split(" ").pop(), name.split(" ")[1]));
+      const b = author && docBook(x, author), m = b && theBookItself(b) && spineMatch(b, words);
+      if(m && m.who) cands.push({ b, m });
+    }
+  });
+  const won = settleSpines(cands, taken);
+  // a whole title and no author: only if exactly one writer has a book by that name
+  const left = spineRuns(words, 75).filter(r => r.length > 2 && r.length < 9 && r.filter(w => !SMALL_WORDS.has(w.n)).length > 1
+    && !r.some(w => [...taken, ...won].some(t => onSpineOf(w, t.m))));
+  const seen = new Set(), titled = [];
+  await inTurns(left.map(r => r.map(w => w.n).join(" ")).filter(t => !seen.has(t) && seen.add(t)).slice(0, 6), 3, async t => {
+    if(!live()) return;
+    asked++;
+    let docs; try { docs = await olDocs(t, OL_LIGHT, 20); } catch(e){ dead++; return; }
+    const same = docs.filter(x => spineTitle(x.title).join(" ") === t).map(x => docBook(x, x.author_name[0])).filter(theBookItself);
+    if(!same.length || new Set(same.map(authorKey)).size > 1) return;
+    const b = same.sort((a, z) => z.ratings_count - a.ratings_count)[0], m = spineMatch(b, words);
+    if(m) titled.push({ b, m });
+  });
+  won.push(...settleSpines(titled, [...taken, ...won]));
+  // the light answer named the book; now fetch the record we'd keep
+  await inTurns(won, 3, async w => {
+    let full = null;
+    try { full = (await olDocs("key:" + w.b.doc.key, OL_FIELDS, 1))[0]; } catch(e){}
+    w.b = olToBook(full && full.key === w.b.doc.key ? { ...full, author_name: [w.b.author] } : w.b.doc);
+  });
+  return { won, offline: asked > 0 && dead === asked };
+}
+/* What we read but couldn't place, fit to show: whole words our shelves know, never noise. */
+function spineScraps(words, taken){
+  const nice = r => r.map(w => w.raw.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, "")).map(x => x === x.toUpperCase() && x.length > 1 ? x.charAt(0) + x.slice(1).toLowerCase() : x).join(" ");
+  const clean = w => /^[^\p{L}]*(?:\p{Lu}+|\p{Lu}?\p{Ll}+)[^\p{L}]*$/u.test(w.raw) && (SMALL_WORDS.has(w.n) || w.n.length > 3 && lexicon().has(w.n));
+  const out = [];
+  for(const r of spineRuns(words, 80)){
+    if(r.length < 2 || !r.every(clean) || r.filter(w => !SMALL_WORDS.has(w.n)).length < 2 || SMALL_WORDS.has(r[r.length - 1].n)) continue;
+    if(r.some(w => taken.some(t => onSpineOf(w, t.m)))) continue;
+    const t = nice(r);
+    if(!PUBLISHER_RE.test(t) && !out.some(x => x.toLowerCase().includes(t.toLowerCase()))) out.push(t);
+  }
+  return out.slice(0, 3);
+}
+/* An upright picture is as likely a screenshot of a list: its loose lines are read as titles. */
+function uprightLines(words, taken){
+  const lines = new Map();
+  words.filter(w => !taken.some(t => onSpineOf(w, t.m))).forEach(w => lines.set(w.line, [...(lines.get(w.line) || []), w]));
+  const seen = new Set();
+  const texts = [...lines.values()].filter(l => l.reduce((s, w) => s + w.c, 0) / l.length >= 70
+      && l.filter(w => w.n.length > 2 && lexicon().has(w.n)).length * 2 >= l.length)
+    .map(l => [...new Set(l.map(w => w.raw))].join(" ").replace(/[|_~=\\]+/g, " ").replace(/\s{2,}/g, " ").trim())
+    .filter(x => x.length > 3 && x.length <= 80 && /\s/.test(x) && (x.match(/\p{L}/gu) || []).length / x.length >= .6
+      && !/[$€£]|\b\d+[.,]\d{2}\b|\bstars?\b|\brating/i.test(x))   // prices and ratings rows
+    .filter(x => { const k = plain(x); return !seen.has(k) && seen.add(k); });
+  return parseTitleLines(texts.slice(0, 20).join("\n"));
+}
+function offerPhoto(at, afterApply){
+  at.insertAdjacentHTML("beforeend", `<label class="btn ghost" style="margin-top:18px;cursor:pointer">Try another photo<input type="file" accept="image/*" hidden></label>`);
+  at.querySelector("input").onchange = e => { const f = e.target.files[0]; if(f) photoFlow(f, afterApply); };
+}
+const NO_SPINES = "We couldn't read any spines in this shot.";
+/* The reading sheet. It becomes the "nothing there" page when that's how it went. */
+async function photoFlow(file, afterApply){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "22%";
-  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
-    <div class="inner" style="text-align:center"><span class="kicker">Scan the back cover</span>
-    <video class="scanvid" autoplay playsinline muted></video>
-    <p class="muted" style="font-size:13.5px;margin-top:10px">Hold the barcode steady. We'll grab it.</p></div>`;
-  let stream = null, live = true;
-  const close = () => { live = false; stream?.getTracks().forEach(t => t.stop()); veil.remove(); d.remove(); };
-  veil.onclick = close; d.querySelector(".sheetx").onclick = close;
+  const d = document.createElement("div"); d.className = "sheet photosheet"; d.style.top = "auto";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
+    <span class="kicker">Reading your photo</span>
+    <h2 class="h-display">One sec. This runs on your device.</h2>
+    <p class="muted">The photo never leaves your phone.</p>
+    <div class="ocrbar" aria-hidden="true"><i></i></div></div>`;
+  const shut = () => { veil.remove(); d.remove(); };
+  d.querySelector(".sheetx").onclick = shut;
   app.append(veil, d);
-  const video = d.querySelector("video");
+  const nothing = (h, p) => {
+    if(!d.isConnected) return;
+    d.querySelector(".inner").innerHTML = `<h2 class="h-display">${h}</h2> <p class="muted">${p}</p>`;
+    offerPhoto(d.querySelector(".inner"), afterApply);
+  };
+  let ways;
   try {
-    const det = new BarcodeDetector({ formats: ["ean_13"] });
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-    video.srcObject = stream;
-    const tick = async () => {
-      if(!live) return;
-      try {
-        const codes = await det.detect(video);
-        const isbn = codes.map(c => c.rawValue).find(v => /^97[89]\d{10}$/.test(v));
-        if(isbn){
-          close();
-          toast("Got it. Looking it up…");
-          const res = await olSearch("isbn:" + isbn, { limit: 3, rank: false });
-          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { markRead(BY[id], t); repaintHere(); shelvedToast(BY[id], t); }); }
-          else toast("Found the barcode but not the book. Try typing the title.");
-          return;
-        }
-      } catch(e){}
-      setTimeout(tick, 280);
+    const im = await loadPhoto(file);
+    for(let i = 0; i < 40 && !SHELVED_ALL; i++) await new Promise(r => setTimeout(r, 150));   // our own shelves answer first, so they have to be up
+    ways = await ocrPhoto(im, p => { const bar = d.querySelector(".ocrbar i"); if(bar) bar.style.width = Math.round(p * 100) + "%"; });
+  } catch(e){ nothing("Couldn't open that image on this device.", "A photo or a screenshot works best."); return; }
+  if(!d.isConnected) return;   // closed while it read
+  const NONE = [NO_SPINES, "Straight-on, good light, and close helps."];
+  if(!ways.length){ nothing(...NONE); return; }
+  shut();
+  await matchPhoto(ways, afterApply, NONE);
+}
+async function matchPhoto(ways, afterApply, none){
+  const t = triageSheet({ kicker:"From your photo", title:"Matching what we read…", from:"your shelf photo", own: true, after: afterApply });
+  const scraps = [];
+  let offline = false;
+  for(const { deg, words } of ways){
+    const mine = spinesHere(words);
+    const along = deg === 270 ? -1 : 1;   // left to right along the shelf, top to bottom down a pile
+    mine.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add({ id: b.id }));
+    const far = await spinesAfar(words, mine, () => t.live);
+    if(!t.live) return;
+    far.won.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add(adoptNew(b)));
+    offline ||= far.offline;
+    const taken = [...mine, ...far.won];
+    if(deg) { scraps.push(...spineScraps(words, taken)); continue; }
+    for(const ln of uprightLines(words, taken)){
+      let got = null;
+      try { got = await matchLine(ln); } catch(e){ if(e.name === "AbortError") return; }
+      if(!t.live) return;
+      if(got) t.add(got);
+    }
+    scraps.push(...spineScraps(words, taken).filter(x => !t.titles().some(y => plain(y).includes(plain(x)) || plain(x).includes(plain(y)))));
+  }
+  const n = t.count(), miss = [...new Set(scraps)].slice(0, 3);
+  t.title(n ? `We found ${n} book${n > 1 ? "s" : ""}.` : miss.length ? "We couldn't place any of these." : none[0]);
+  t.miss([miss.length ? `No luck with: ${miss.join(", ")}.` : "", offline ? "Open Library isn't answering, so this is only what we carry." : "", !n ? none[1] : ""].filter(Boolean).join(" "));
+  if(!n){ t.d.style.top = "auto"; offerPhoto(t.d.querySelector(".inner"), afterApply); }
+  t.ready();
+}
+
+/* ---------- barcode scan ----------
+   Two halves that don't know about each other: decodeFrame() turns any picture into an ISBN,
+   and scanFlow() points a camera at it. Phones with a barcode reader of their own use that;
+   the rest get the vendored zxing-wasm (about 1 MB, fetched on first use). */
+let zxingP = null, nativeP = null;
+function loadZxing(){
+  return zxingP ??= new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "vendor/zxing/zxing-reader.js";
+    s.onload = () => {
+      const V = new URL("vendor/zxing/", location.href).href;
+      ZXingWASM.prepareZXingModule({ overrides: { locateFile: f => V + f }, fireImmediately: true })
+        .then(() => res(ZXingWASM)).catch(rej);
     };
-    tick();
-  } catch(e){ close(); toast("Couldn't open the camera."); }
+    s.onerror = () => rej(new Error("barcode runtime failed to load"));
+    document.head.appendChild(s);
+  }).catch(e => { zxingP = null; throw e; });
+}
+const nativeReader = () => nativeP ??= (async () => {
+  try { return "BarcodeDetector" in window && (await BarcodeDetector.getSupportedFormats()).includes("ean_13") ? new BarcodeDetector({ formats: ["ean_13"] }) : null; }
+  catch(e){ return null; }
+})();
+/* A book's barcode: thirteen digits, 978 or 979, and a check digit that adds up. */
+function isbnFrom(code){
+  const v = String(code || "").replace(/\D/g, "");
+  return /^97[89]\d{10}$/.test(v) && [...v].reduce((s, c, i) => s + +c * (i % 2 ? 3 : 1), 0) % 10 === 0 ? v : null;
+}
+const FRAME_W = 1280;
+/* A video, canvas or image in; an isbn13 or null out. Throws only if no reader could be loaded. */
+async function decodeFrame(src){
+  const w = src.videoWidth || src.naturalWidth || src.width, h = src.videoHeight || src.naturalHeight || src.height;
+  if(!w || !h) return null;
+  const nat = await nativeReader();
+  if(nat){
+    try { return (await nat.detect(src)).map(c => isbnFrom(c.rawValue)).find(Boolean) || null; }
+    catch(e){ nativeP = Promise.resolve(null); }   // some phones promise a reader and don't have one
+  }
+  const Z = await loadZxing(), k = Math.min(1, FRAME_W / Math.max(w, h));
+  const c = document.createElement("canvas"); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext("2d", { willReadFrequently: true }); g.drawImage(src, 0, 0, c.width, c.height);
+  const got = await Z.readBarcodes(g.getImageData(0, 0, c.width, c.height), { formats: ["EAN13"], tryHarder: true, maxNumberOfSymbols: 4 });
+  return got.filter(x => x.isValid !== false).map(x => isbnFrom(x.text)).find(Boolean) || null;
+}
+/* {id, fresh} for an ISBN, null when nobody knows it. Throws when Open Library can't be asked. */
+async function bookByIsbn(isbn){
+  const own = CAT_ISBN.get(isbn);
+  if(own) return { id: own.id, fresh: false };
+  const doc = (await olDocs("isbn:" + isbn, OL_FIELDS, 1))[0];
+  return doc ? adoptNew({ ...olToBook(doc), isbn13: isbn }) : null;   // the copy in their hand, not whichever edition came first
+}
+const SCAN_SAY = "Hold the barcode on the back cover inside the frame.";
+const SCAN_HINT = "Nothing yet. Move a little closer, find some light, and hold it steady.";
+const SCAN_HINT_MS = 8000;
+/* The sheet stays up after a find: the real job is a whole shelf, one book after another. */
+async function scanFlow(){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet scansheet"; d.style.top = "7%";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
+    <div class="inner"><span class="kicker">Scan a barcode</span>
+      <div class="finder"><video class="scanvid" autoplay playsinline muted></video><i aria-hidden="true"></i></div>
+      <p class="muted" id="scansay" role="status">${SCAN_SAY}</p>
+      <div id="scanhit"></div>
+      <p class="muted" id="scancount"></p>
+    </div>`;
+  let stream = null, busy = false, added = 0, since = Date.now(), last = "";
+  const $ = q => d.querySelector(q), say = t => { $("#scansay").textContent = t; };
+  const stop = () => { stream?.getTracks().forEach(t => t.stop()); stream = null; };
+  const close = () => { stop(); veil.remove(); d.remove(); };
+  veil.onclick = close; $(".sheetx").onclick = close;
+  app.append(veil, d);
+  const noCamera = why => {
+    stop(); d.classList.add("nocam"); say(why);
+    $("#scanhit").innerHTML = `<label class="btn ghost" style="cursor:pointer">Use a shelf photo<input type="file" accept="image/*" hidden></label>`;
+    $("#scanhit input").onchange = e => { const f = e.target.files[0]; if(f){ close(); photoFlow(f, repaintHere); } };
+  };
+  const next = () => { $("#scanhit").innerHTML = ""; d.classList.remove("hit"); say(added ? "Ready for the next one." : SCAN_SAY); since = Date.now(); busy = false; };
+  const show = ({ id, fresh }) => {
+    const b = BY[id], read = readSet().has(id), saved = S.saved.includes(id);
+    let own = true;
+    d.classList.add("hit"); say("Is this the one?");
+    $("#scanhit").innerHTML = `<div class="rowb trow">${cover(b)}<div class="ri"><div class="t">${esc(b.title)}</div>
+        <div class="sub nw">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
+        ${read || saved ? `<div class="sub offnote">${read ? "You've read this one." : "On your saved list"}</div>` : ""}
+        <button class="owntog" aria-pressed="true">${HOME_SVG}<span>On your shelf at home</span></button></div></div>
+      <div class="scanacts">${read ? `<button class="btn" data-k="own">Got it</button>`
+        : `<button class="btn" data-k="read">Read it</button><button class="btn ghost" data-k="want">Want to</button>`}
+        <button class="btn quiet" data-k="skip">Not this one</button></div>`;
+    const done = msg => {
+      setOwned(id, own); persist(); added++;
+      $("#scancount").textContent = `${added} book${added > 1 ? "s" : ""} scanned.`;
+      next(); repaintHere(); toast(msg);
+    };
+    $(".owntog").onclick = e => { own = !own; e.currentTarget.setAttribute("aria-pressed", String(own)); };
+    $("#scanhit").querySelectorAll("[data-k]").forEach(x => x.onclick = () => {
+      if(x.dataset.k === "skip"){ if(fresh && !known(id)){ delete S.extra[id]; delete BY[id]; } next(); }
+      else if(x.dataset.k === "own") done(`${shortT(b.title)}: noted.`);
+      else if(x.dataset.k === "want"){
+        dropFromDeck(id); keepLive(id);
+        if(!saved){ leaveLists(id); S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: "a barcode" }; rebuildProfile(); }
+        done(`${shortT(b.title)} is saved.`);
+      }
+      else {
+        say("How was it?");
+        $(".scanacts").innerHTML = Object.entries({ loved:"Loved it", fine:"It was fine", nope:"Not for me", dnf:"Couldn't finish it" })
+          .map(([k, t]) => `<button class="btn ${k === "loved" ? "" : k === "fine" ? "ghost" : "quiet"}" data-t="${k}">${t}</button>`).join("");
+        $(".scanacts").querySelectorAll("[data-t]").forEach(y => y.onclick = () => {
+          markRead(b, y.dataset.t);
+          done(y.dataset.t === "dnf" ? "Noted. We won't deal it again." : `${shortT(b.title)} is on your shelf.`);
+        });
+      }
+    });
+  };
+  const found = async isbn => {
+    busy = true; last = isbn; say("Got it. Looking it up…");
+    let hit = null;
+    try { hit = await bookByIsbn(isbn); }
+    catch(e){ if(d.isConnected){ last = ""; next(); say("Read the barcode, but Open Library isn't answering. Try it again in a moment."); } return; }
+    if(!d.isConnected) return;
+    if(hit) show(hit);
+    else { next(); say("Read the barcode, but nobody we know has the book. Try the next one, or type the title."); }
+  };
+  if(!navigator.mediaDevices?.getUserMedia){ noCamera("This browser won't share its camera. A photo of the shelf works too."); return; }
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false }); }
+  catch(e){
+    if(d.isConnected) noCamera(e?.name === "NotAllowedError" ? "The camera is switched off for Handed. You can allow it in your browser's settings, or use a photo of the shelf."
+      : "We couldn't open a camera here. A photo of the shelf works too.");
+    return;
+  }
+  if(!d.isConnected){ stop(); return; }
+  const video = $("video"); video.srcObject = stream; video.play?.().catch(() => {});
+  since = Date.now();
+  while(d.isConnected && stream){
+    if(!busy){
+      let isbn = null;
+      try { isbn = await decodeFrame(video); }
+      catch(e){ if(d.isConnected) noCamera("The barcode reader didn't load. Check your connection, or use a photo of the shelf."); return; }
+      if(!isbn && !busy && Date.now() - since > 1500) last = "";   // the last book has left the frame: the same one may come back
+      if(isbn && isbn !== last && d.isConnected && !busy) found(isbn);
+      else if(isbn) since = Math.max(since, Date.now() - 1000);
+      else if(!busy && Date.now() - since > SCAN_HINT_MS) say(SCAN_HINT);
+    }
+    await new Promise(r => setTimeout(r, 220));
+  }
+  stop();   // the sheet went away under us: let go of the camera
 }
 
 /* ---------- views ---------- */
@@ -2931,17 +3392,20 @@ const VIEWS = {
           ? "Search it and tell us how it was. Ranking comes after."
           : "Add 5 to 10 you remember clearly. Ranking comes after, two at a time."}</p>
         <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin">
-        ${barcodeSupported() ? `<button class="chip achip" id="scanb" style="align-self:flex-start;margin-top:8px">Scan a barcode</button>` : ""}
+        <div class="addways">
+          <button class="chip achip" id="scanb">Scan a barcode</button>
+          <label class="chip achip" style="cursor:pointer">Photo of a shelf<input id="shelffile" type="file" accept="image/*" hidden></label>
+        </div>
       </div>
       <div class="scroll">
         <div class="rows" id="res" style="padding-top:0"></div>
         <div class="pad" style="padding-top:4px">
           <div class="statcard" style="margin:0">
             <b class="cardtitle">Bring a list instead?</b>
-            <p class="muted" style="font-size:13.5px;margin-top:3px">On goodreads.com: My Books → Import/Export. Or drop any list: text, a screenshot, a photo of a shelf.</p>
+            <p class="muted" style="font-size:13.5px;margin-top:3px">On goodreads.com: My Books → Import/Export. Or drop any list: text or a screenshot.</p>
             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
               <label class="chip achip" style="cursor:pointer">Goodreads CSV<input id="grfile" type="file" accept=".csv,text/csv" hidden></label>
-              <label class="chip achip" style="cursor:pointer">List or photo<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
+              <label class="chip achip" style="cursor:pointer">List or screenshot<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
             <div id="grmsg" class="muted" style="font-size:13px;font-style:italic;margin-top:6px"></div>
           </div>
@@ -3011,18 +3475,21 @@ const VIEWS = {
     el.querySelector("#scanb")?.addEventListener("click", scanFlow);
     el.querySelector("#grfile").onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
+      e.target.value = "";   // the same file can be chosen again
       const msg = el.querySelector("#grmsg");
-      msg.textContent = "Reading your library…";
+      msg.textContent = "";
       try {
-        const { read, want } = importGoodreads(await f.text());
-        msg.textContent = `${read} read books shelved by your stars · ${want} saved for later.`;
-        BUILD();
+        goodreadsFlow(await f.text(), ({ read, want }) => {
+          msg.textContent = `${read} read books shelved by your stars · ${want} saved for later.`;
+          BUILD();
+        });
       } catch(err){ msg.textContent = NOT_CSV; }
     };
-    el.querySelector("#dropfile").onchange = e => {
-      const f = e.target.files[0]; if(!f) return;
+    el.querySelectorAll("#dropfile, #shelffile").forEach(x => x.onchange = () => {
+      const f = x.files[0]; if(!f) return;
+      x.value = "";
       dropListFlow(f, BUILD);
-    };
+    });
     el.querySelector("#done").onclick = () => {
       const back = S.addFrom; S.addFrom = null;
       if(back) S.tab = back;   // Done returns to the exact tab the reader came from
@@ -3316,6 +3783,7 @@ const TABS = {
           <div class="ri">
             <div class="t">${esc(b.title)}</div>
             <div class="sub nw">${esc(b.author)}</div>
+            ${S.owned[id] ? `<div class="owntag">${HOME_SVG}On your shelf</div>` : ""}
             <div class="sub actions2">
               <button class="chip achip" data-a="read">I read it</button>
               <button class="chip achip buychip" data-a="buy" aria-label="Get a copy of ${esc(b.title)}">
@@ -3509,13 +3977,14 @@ const TABS = {
     const gf = w.querySelector("#grfile2");
     gf.onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
-      try { const { read, want } = importGoodreads(await f.text());
-        toast(`${read} shelved · ${want} saved from Goodreads`); paintTab(w.closest(".view")); }
+      e.target.value = "";
+      try { goodreadsFlow(await f.text(), repaintHere); }
       catch(err){ toast(NOT_CSV); }
     };
     w.querySelector("#dropfile2").onchange = e => {
       const f = e.target.files[0]; if(!f) return;
-      dropListFlow(f, () => paintTab(w.closest(".view")));
+      e.target.value = "";
+      dropListFlow(f, repaintHere);
     };
   },
 };
@@ -4126,7 +4595,7 @@ function moodRead(text){
   const words = [...new Set(toward.toLowerCase().split(/[^\p{L}\p{N}'-]+/u).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !KIDS_RE.test(w) && !(kids && /^(?:years?|old|olds)$/.test(w)) && !SHORT_RE.test(w) && !on.some(m => m[0].test(w))))];
   const kf = knownFps(), AX = { heavy:0, strange:1, slow:3 }, res = words.map(w => [w, wordRe(w)]);
   const loss = kids && LOSS_RE.test(text), factual = /\bhistory of\b/i.test(toward);
-  const pool = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
+  const pool = [...CATALOG, ...Object.keys(S.owned).map(id => S.extra[id]).filter(Boolean)].filter(b => (ownedUnread(b.id) || !known(b.id) && !kf.has(fpOf(b))) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
     && (hasCopy(b) || !!aboutLine(b)) && !(seed && fpOf(b) === fpOf(seed)) && !(short && knownLong(b)) && (!kids || forKids(b)) && (!loss || KIDS_LOSS.has(stripTitle(b.title))));
   const fit = b => {
     const tags = b.tags || [], ax = b.axes || [.5,.5,.5,.5], ours = `${b.adjs || ""} ${b.hook || ""}`;
@@ -4194,7 +4663,7 @@ function moodRead(text){
       `For ${said}, we'd walk you to this shelf.`][i]
       : ["The closest we have to what you asked for.", "By our reading, this one fits the request."][i % 2];
     return { b, why };
-  }) };
+  }).map(({ b, why }) => ({ b, why: ownedUnread(b.id) ? why + " Already on your shelf at home." : why })) };
 }
 const moodPicks = text => moodRead(text).picks;
 function moodFlow(w){
@@ -4787,6 +5256,12 @@ function noteSheet(b, back){
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const read = readSet().has(b.id), note = (S.notes || {})[b.id];
+  const done = read || (S.dnf || []).includes(b.id);   // finished with, one way or the other: no shop on the page, just a quiet way back to it
+  const buyBlock = `<h3 id="buy">Get a copy</h3>
+    <p class="pledge">Buy it anywhere. Some links may earn us a small commission. The pick never depends on it.</p>
+    <div class="prices compact">
+      ${buyHtml(b)}
+    </div>`;
   const why = whyHtml(b, { hunch: S.hunches.includes(b.id) });
   tallyWords(b, why);
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -4822,11 +5297,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <h3>What readers tell us <span class="mocktag">Preview</span></h3>
     <p class="readersay">Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.</p>
 
-    <h3 id="buy">Get a copy</h3>
-    <p class="pledge">Buy it anywhere. Some links may earn us a small commission. The pick never depends on it.</p>
-    <div class="prices compact">
-      ${buyHtml(b)}
-    </div>
+    ${done ? "" : buyBlock}
 
     <div class="sharerow">
       <button class="chip achip" id="sendb">Send it to someone</button>
@@ -4834,14 +5305,22 @@ function openSheet(b, { scrollBuy = false } = {}){
     </div>
     <div class="quietacts">
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
+      ${onShelf(b.id) ? `<button class="morelink" id="ownb">${S.owned[b.id] ? "I don't own this one" : "I own this one"}</button>` : ""}
       ${(S.dnf || []).includes(b.id) ? `<button class="morelink" id="undnfb">Forget that I set it down</button>` : ""}
+      ${done ? `<button class="morelink" id="againb" aria-expanded="false">Buy it again, or as a gift</button>` : ""}
       ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
     </div>
+    ${done ? `<div id="again" hidden>${buyBlock}</div>` : ""}
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
   d.querySelector(".sheetx").onclick = close;
   d.querySelector(".grab").onclick = close;
+  d.querySelector("#againb")?.addEventListener("click", e => {
+    const at = d.querySelector("#again"); at.hidden = !at.hidden;
+    e.currentTarget.setAttribute("aria-expanded", String(!at.hidden));
+    if(!at.hidden) at.scrollIntoView({ block: "nearest" });
+  });
   let sy = null;
   d.addEventListener("touchstart", e => { if(d.querySelector(".inner").scrollTop <= 0) sy = e.touches[0].clientY; }, {passive:true});
   d.addEventListener("touchmove", e => { if(sy !== null && e.touches[0].clientY - sy > 90) { close(); sy = null; } }, {passive:true});
@@ -4866,6 +5345,11 @@ function openSheet(b, { scrollBuy = false } = {}){
   d.querySelector("#readb")?.addEventListener("click", () => { close();
     tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
   d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b, () => openSheet(b)); });
+  d.querySelector("#ownb")?.addEventListener("click", () => {
+    const on = !S.owned[b.id];
+    setOwned(b.id, on); persist(); close(); repaintHere();
+    toast(on ? "Noted. It's on your shelf at home." : "Noted. Not on your shelf at home.");
+  });
   d.querySelector("#undnfb")?.addEventListener("click", () => {
     unDnf(b.id); close();
     repaintHere();
@@ -4936,7 +5420,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 16;   // moves with the shell cache in sw.js
+const VERSION = 17;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -5011,10 +5495,12 @@ function readerFile(back){
     .concat(life.map(([t, k]) => `<div class="wordrow"><q>${esc(t)}</q>
       <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));
   const dn = (S.dnf || []).map(id => BY[id]).filter(Boolean), no = S.tiers.nope.map(id => BY[id]).filter(Boolean), mu = S.mutedAuthors || [];
+  const unread = Object.keys(S.owned).filter(ownedUnread).map(id => BY[id]).filter(Boolean);
   const strong = [
     dn.length && row(`You set down ${titlesOf(dn, 2)}.`, `Our loudest hint. We steer away from more like it${authorToo(dn)}.`),
     no.length && row(`${titlesOf(no, 2)}: not for you.`, `We lean the other way${authorToo(no)}.`),
     mu.length && row(`No more ${listNames(mu.map(esc), 3, "or")}.`, "Your word is final. Change it in Settings."),
+    unread.length > 2 && row(`You own ${unread.length} books you haven't read.`, `${titlesOf(unread, 2)}, for a start. Mood looks through them too.`),
     S.compLog.length && row(`You've settled ${S.compLog.length === 1 ? "one head-to-head" : S.compLog.length + " head-to-heads"}.`, "They set the order of your shelf."),
   ].filter(Boolean);
   // the book most worth a first note: the highest one without

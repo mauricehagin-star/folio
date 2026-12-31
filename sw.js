@@ -1,9 +1,9 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v16";
+const SHELL = "handed-shell-v17";
 const COVERS = "handed-covers-v1";
 const COVERS_MAX = 240;              // opaque responses count heavily against the storage quota: keep the recent ones
-const VENDOR = "handed-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
+const VENDOR = "handed-vendor-v1";   // OCR and barcode runtimes, cached on first use (not precached: ~11 MB)
 /* catalog2.json (3.4 MB) is NOT precached: a big download here can fail on a phone
    connection and a failed install leaves readers stuck on the old version. The fetch
    handler caches it the first time the app loads it, so offline still works after one visit. */
@@ -39,7 +39,7 @@ self.addEventListener("fetch", e => {
     }).catch(() => fetch(e.request)));
     return;
   }
-  if(u.origin === location.origin && u.pathname.includes("/vendor/")){ // OCR runtime: cache-first on first use
+  if(u.origin === location.origin && u.pathname.includes("/vendor/")){ // OCR and barcode runtimes: cache-first on first use
     e.respondWith(caches.open(VENDOR).then(async c => {
       const hit = await c.match(e.request);
       if(hit) return hit;

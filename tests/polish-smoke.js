@@ -127,7 +127,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   for(const [w, h] of [[390, 660], [375, 550]]){ await size(w, h); const bad = [];
     for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet #why'); await W(400); const o = await order();
       const want = k === 'library' ? 'rerank' : 'readb,saveb';
-      if(!(o.head === 0 && o.act === 1 && o.rows === 1 && o.why > o.act && o.jac > o.why && o.dist > o.jac && o.buy > o.dist && o.like > o.buy && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
+      if(!(o.head === 0 && o.act === 1 && o.rows === 1 && o.why > o.act && o.jac > o.why && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
     check(`R2 ${w}x${h}: actions sit between the head and Why you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
 
   /* ---------- C22 toasts keep off the buttons ---------- */

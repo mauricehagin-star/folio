@@ -126,7 +126,7 @@ async function ol(page){   // answers every title/author search with that very b
   const CSV = 'Book Id,Title,Author,My Rating,Average Rating,ISBN13,Exclusive Shelf\n1,1984,George Orwell,5,4.1,,read\n2,Dune,Frank Herbert,4,4.2,,read\n3,Circe,Madeline Miller,0,4.2,,currently-reading\n4,Emma,Jane Austen,0,4.0,,to-read\n5,Beloved,Toni Morrison,3,3.8,,read\n6,"Beloved (Everyman)",Toni Morrison,3,3.8,,read\n7,Piranesi,Susanna Clarke,5,4.2,,read\n';
   const im = await page.evaluate(csv => { const id = t => CATALOG.find(b => b.title === t).id;
     S = Object.assign(freshState(), { view: 'main', tab: 'you' }); S.passes = [id('1984')]; S.saved = [id('Dune')]; S.dnf = [id('Piranesi')]; S.faves = [];
-    const r = importGoodreads(csv); render();
+    let r; goodreadsFlow(csv, x => r = x); document.querySelector('#applyb').click(); render();
     return { r, loved: ['1984', 'Dune', 'Piranesi'].every(t => S.tiers.loved.includes(id(t))), clean: !S.passes.length && !S.dnf.length && !S.saved.includes(id('Dune')), cur: S.saved.includes(id('Circe')) && !readSet().has(id('Circe')), order: S.saved.indexOf(id('Circe')) < S.saved.indexOf(id('Emma')), once: rankAll().filter(x => x === id('Beloved')).length }; }, CSV);
   check('A3 import shelves passed, saved and set-down books, and clears them off those lists', im.loved && im.clean && im.r.read === 4, JSON.stringify(im));
   check('B13 currently-reading lands in Saved, ahead of to-read, never on the shelf', im.cur && im.order && im.r.want === 2);
@@ -145,10 +145,10 @@ async function ol(page){   // answers every title/author search with that very b
   await page.evaluate(() => { const id = t => CATALOG.find(b => b.title === t).id; S.passes = [id('Dune')]; S.saved = [id('1984')]; S.tab = 'you'; render(); });
   olHits = 0;
   await page.setInputFiles('#dropfile2', { name: 'l.txt', mimeType: 'text/plain', buffer: Buffer.from('Title, Author\n1984\n2. Dune by Frank Herbert\n- 11/22/63\n1Q84\n') });
-  await page.waitForSelector('#readall', { state: 'visible' });
+  await page.waitForSelector('#applyb', { state: 'visible' });
   const dl = await page.evaluate(() => ({ t: [...document.querySelectorAll('#found .t')].map(x => x.textContent), off: document.querySelectorAll('#found .off').length, miss: document.querySelector('#missline').textContent }));
   check('B12 the local catalog answers a list, no misses, no Open Library', dl.t.join('|') === '1984|Dune|11/22/63|1Q84' && !dl.miss && olHits === 0, JSON.stringify(dl) + olHits);
-  await page.click('#readall'); await W(300);
+  await page.click('#readall'); await page.click('#applyb'); await W(300);
   check('A3 dropped-list books that were passed or saved get shelved', dl.off === 0 && await page.evaluate(() => ['1984', 'Dune'].every(t => readSet().has(CATALOG.find(b => b.title === t).id)) && !S.passes.length && !S.saved.length));
   const pl = await page.evaluate(() => { const P = s => parseTitleLines(s).map(x => x.title + (x.author ? ' | ' + x.author : '')).join(' ## ');
     return Object.fromEntries(['1984', '1Q84', '11/22/63', '2001: A Space Odyssey', '84, Charing Cross Road', 'Stand by Me', 'Book Lovers by Emily Henry', '1. 1984 by George Orwell', '2) Dune', '- Emma by Jane Austen', '• The Odyssey by Homer', '* It Ends with Us by Colleen Hoover', '4:50 from Paddington', 'The House by the Lake', 'Bird by Bird by Anne Lamott', 'Side by Side', 'Good Omens by Neil Gaiman and Terry Pratchett', 'the hobbit by j.r.r. tolkien', 'One Hundred Years of Solitude by Gabriel García Márquez', 'Author Unknown', 'Title', 'Title,Author,My Rating', 'Books', 'title / author'].map(s => [s, P(s)])); });

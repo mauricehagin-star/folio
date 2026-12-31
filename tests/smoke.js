@@ -98,7 +98,7 @@ const FIX = {
 
   // goodreads import
   await page.setInputFiles('#grfile', path.join(__dirname, 'gr.csv'));
-  await page.waitForTimeout(800); await shot('g04-import');
+  await page.click('#applyb'); await page.waitForTimeout(800); await shot('g04-import');
   check('to-read row saved for later', /1 saved for later/.test(await page.textContent('#grmsg')));
   // dedup: subtitled edition with a different ISBN must collapse onto the catalog copy
   const dd = await page.evaluate(() => ({
@@ -159,7 +159,10 @@ const FIX = {
   });
   check('front rating line shows real data (or cleanly absent)',
     front.hasRating ? (front.rateShown && front.rateTxt.includes(front.expect)) : !front.rateShown);
-  check('front why-teaser present with bolding', front.teaseTxt.length > 10 && front.teaseBold);
+  // the pinned card's only tie was one saved book's genre, which no longer counts as evidence:
+  // the teaser is judged across the hand instead, and a card without one must be clean
+  const ties = await page.evaluate(() => S.deck.slice(1, 11).filter(id => BY[id]).map(id => frontTeaser(BY[id])));
+  check('front why-teaser present with bolding', ties.filter(t => t.length > 10 && /<b>/.test(t)).length >= ties.length * .7 && (!front.teaseTxt || front.teaseBold), ties.length);
   // defense in depth: a ranked twin (other edition, other id) keeps its catalog copy out of the deck
   const fpDef = await page.evaluate(() => {
     const target = S.deck.map(id => BY[id]).find(b => b && !b.live);
@@ -217,11 +220,11 @@ const FIX = {
   check('old unexplained tie line is gone', !/rewards the same instinct/.test(await page.content()));
   // get a copy from the back
   await page.locator('.deck .card:last-child [data-buy]').click(); await page.waitForTimeout(700); await shot('g10-sheet-buy');
-  const links = await page.$$eval('.prices .fmts a, .prices a.prow', as => as.map(a => a.href));   // Paper, Audio, Bookshop, library
+  const links = await page.$$eval('.prices .fmts a, .prices a.prow', as => as.map(a => a.href));   // Paper, Ebook, Audio, Bookshop, library
   const usedLinks = await page.$$eval('.ulinks a', as => as.map(a => a.href));
   check('Amazon first', /amazon\.com/.test(links[0] || ''));
-  check('Amazon audio second', /amazon\.com\/s\?.*i=audible/.test(links[1] || ''));
-  check('Bookshop after Amazon', /bookshop\.org/.test(links[2] || ''));
+  check('Amazon ebook second, audio third', /amazon\.com\/s\?.*i=digital-text/.test(links[1] || '') && /amazon\.com\/s\?.*i=audible/.test(links[2] || ''));
+  check('Bookshop after Amazon', /bookshop\.org/.test(links[3] || ''));
   check('used row has both sellers', usedLinks.length === 2 && /abebooks/.test(usedLinks[0]) && /thriftbooks/.test(usedLinks[1]));
   const whySheet = await page.locator('#why').innerHTML();
   check('sheet why has bolding', /<b>/.test(whySheet));
@@ -297,7 +300,7 @@ const FIX = {
   const missLine = await page.textContent('#missline').catch(() => '');
   check('drop-list reports misses', /Totally Made Up/.test(missLine || ''));
   check('drop-list offers apply actions', await page.isVisible('#readall'));
-  if(await page.isVisible('#readall')){ await page.click('#readall'); await page.waitForTimeout(600); }
+  if(await page.isVisible('#readall')){ await page.click('#readall'); await page.click('#applyb'); await page.waitForTimeout(600); }
   else if(await page.$('.sheetx')){ await page.click('.sheetx'); await page.waitForTimeout(300); }
   // sharpen
   if(await page.$('#sharpen')){

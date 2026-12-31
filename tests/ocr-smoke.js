@@ -55,12 +55,12 @@ const TITLES = ['The Silent Patient', 'Project Hail Mary', 'Lessons in Chemistry
   await page.setInputFiles('#dropfile', imgPath);
   await page.screenshot({path: path.join(__dirname, 'shots', 'ocr1-progress.png')});
   // OCR + matching; wait for the confirm sheet
-  await page.waitForSelector('#found .rowb', {timeout: 120000});
+  await page.waitForSelector('#found .rowb', {timeout: 120000}); await page.waitForSelector('#applyb', {state: 'visible', timeout: 60000});
   await page.waitForTimeout(2500);               // let all matches land
   const ocrMs = Date.now() - t0;
   await page.screenshot({path: path.join(__dirname, 'shots', 'ocr2-confirm.png')});
   const found = await page.$$eval('#found .rowb .t', els => els.map(e => e.textContent));
-  await page.click('#readall');
+  await page.click('#readall'); await page.click('#applyb');
   await page.waitForTimeout(600);
   await page.screenshot({path: path.join(__dirname, 'shots', 'ocr3-applied.png')});
   const ranked = await page.evaluate(() => rankAll().length);

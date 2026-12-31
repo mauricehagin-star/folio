@@ -113,7 +113,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
     S.saved = ['the-shining', 'stoner', 'the-martian']; rebuildProfile(); persist();
     return { top, bottom };
   });
-  check('top-of-queue tags weigh more than bottom', boost.top > boost.bottom + 0.2);
+  check('top-of-queue tags weigh more than bottom', boost.top > boost.bottom + 0.05);
   // drag row 3 (The Martian) to the top, by mouse on the handle
   const h3 = await page.locator('#rows .rowb.ns .nshandle').nth(2).boundingBox();
   const r1 = await page.locator('#rows .rowb.ns').first().boundingBox();

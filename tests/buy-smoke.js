@@ -59,7 +59,7 @@ const cors = {'access-control-allow-origin':'*'};
   check('title agreed: the open sheet upgrades to /dp/', good.a[0].h === `https://www.amazon.com/dp/${picks.good.i10}?tag=handed0a-20`, good.a[0].h);
   check('title disagreed: stays a search', /\/s\?k=.*i=stripbooks&tag=/.test(wrong.a[0].h), wrong.a[0].h);
   check('isbn10 is not vouched for by a failed isbn13', /i=stripbooks/.test(split.a[0].h), split.a[0].h);
-  check('sheet offers exactly Paper and Audio', good.a.map(x => x.t).join() === 'Paper,Audio' && /i=audible/.test(good.a[1].h));
+  check('sheet offers exactly Paper, Ebook and Audio', good.a.map(x => x.t).join() === 'Paper,Ebook,Audio' && /\/s\?k=.*i=digital-text/.test(good.a[1].h) && /i=audible/.test(good.a[2].h));
   await boot();
   check('the check is remembered after a reload', await page.evaluate(id => /\/dp\//.test(buyLinks(BY[id]).paper), picks.good.id));
   const ex = await page.evaluate(() => ({
