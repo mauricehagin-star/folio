@@ -4933,7 +4933,17 @@ async function boot(){
   render();
   if(sessionStorage.getItem("handed-restored")){ sessionStorage.removeItem("handed-restored"); toast("Restored. Everything's back in its place."); }
   if("serviceWorker" in navigator && location.protocol === "https:"){
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    navigator.serviceWorker.register("sw.js").then(reg => {
+      /* iOS restores a suspended tab without a navigation, so no update check runs
+         on its own: ask for one whenever the tab wakes, at most once a minute */
+      let lastCheck = 0;
+      const check = () => {
+        if(document.visibilityState !== "visible" || Date.now() - lastCheck < 60000) return;
+        lastCheck = Date.now(); reg.update().catch(() => {});
+      };
+      document.addEventListener("visibilitychange", check);
+      window.addEventListener("pageshow", check);
+    }).catch(() => {});
     /* when a new version takes control, swap to it right away (once per load,
        and only after a controller existed, so a first install never reloads) */
     let hadSW = !!navigator.serviceWorker.controller, swapped = false;
