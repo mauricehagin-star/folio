@@ -3058,7 +3058,7 @@ function wireNsRow(row, b, doRemove, rows, repaint){
     const items = [...rows.querySelectorAll(".rowb.ns")];
     const myIdx = items.indexOf(row);
     const rects = items.map(r => r.getBoundingClientRect());
-    const slot = rects[myIdx].height + 12;
+    const slot = rects[myIdx].height;   // rows sit flush, a hairline between them
     const startY = e.clientY;
     let tgt = myIdx;
     row.classList.add("dragging");
@@ -3561,8 +3561,8 @@ function fitHint(c){
 }
 const byLine = b => `${b.author}${b.year ? " · " + b.year : ""}`;
 function drawDeck(area){
-  area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>`;
-  const deckEl = area.querySelector("#deck");
+  area.innerHTML = `<div class="handline"></div><div class="deckwrap"><div class="deck" id="deck"></div></div>`;
+  const deckEl = area.querySelector("#deck"), handline = area.querySelector(".handline");
   const paint = () => {
     deckEl.innerHTML = "";
     area.querySelectorAll(".rewind").forEach(x => x.remove());
@@ -3576,6 +3576,9 @@ function drawDeck(area){
       area.querySelector(".deckwrap").appendChild(rw);
     }
     readyFacing();
+    // set before the cards go in: the line takes its room from the deck
+    handline.innerHTML = inHand() && S.deckPos < S.deck.length
+      ? `<span class="handmark">Hand ${handState().n + 1} of ${HAND_SIZE} · today</span>` : "";
     if(handDone()){
       deckEl.innerHTML = `<div class="empty handclose">
         <div class="hc-title h-display">That's today's hand.</div>
@@ -3632,12 +3635,11 @@ function drawDeck(area){
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
       const tease = frontTeaser(b, { hunch: wager });
       const hint = firstHand();
-      const mark = top && inHand() ? `Hand ${handState().n + 1} of ${HAND_SIZE} · today` : "";
       c.innerHTML = `
         <div class="cardinner">
           <div class="cface cfront">
             <span class="badge fold">Save</span><span class="badge pass">Pass</span>
-            <div class="ritual"><span class="htyou">Handed to you</span><span class="ritr">${wager ? `<span class="seal2">a hunch</span>` : ""}${mark ? `<span class="handmark">${mark}</span>` : ""}</span></div>
+            ${wager ? `<div class="ritual"><span class="seal2">a hunch</span></div>` : ""}
             <div class="top">
               <div class="cov">${cover(b)}</div>
               <div class="tcol">
@@ -3889,6 +3891,11 @@ function openSheet(b, { scrollBuy = false } = {}){
       </div>
     </div>
 
+    <div class="actions">
+      ${read ? `<button class="btn ghost" id="rerank">Re-rank it</button>` : `<button class="btn ghost" id="readb">I read it</button>`}
+      <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
+    </div>
+
     <h3>Why you</h3>
     <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
 
@@ -3900,11 +3907,7 @@ function openSheet(b, { scrollBuy = false } = {}){
       ${buyHtml(b)}
     </div>
 
-    <div class="actions">
-      ${read ? `<button class="btn ghost" id="rerank">Re-rank it</button>` : `<button class="btn ghost" id="readb">I read it</button>`}
-      <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
-    </div>
-    <div style="display:flex;justify-content:center;margin-top:12px">
+    <div style="display:flex;justify-content:center;margin-top:22px">
       <button class="chip achip" id="likeb">More like this</button>
     </div>
     <div class="quietacts">
