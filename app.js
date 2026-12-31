@@ -372,33 +372,76 @@ function backRateHtml(b){
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
    direct product page. AFF holds affiliate tags — fill in later, links work without. */
 const AFF = { amazon: "" };   // e.g. "handed0a-20" once the affiliate account exists
-function isbn10of(b){
-  if(b.isbn10) return b.isbn10;
-  const s = b.isbn13;
-  if(!s || !/^978\d{10}$/.test(s)) return null;
-  const core = s.slice(3, 12); let sum = 0;
+const AMAZON = "https://www.amazon.com";   // the one place the marketplace lives
+/* An ISBN is only linked when we can vouch for it, because the snapshot's numbers often
+   belong to some other book. Two ways to earn that: be on the hand-checked premium shelf
+   (minus the numbers below), or have Open Library confirm the title for that very number. */
+const CURATED = new Set();      // ids from books.json, filled at boot
+const ISBN_FLAGGED = new Set(["the-hobbit"]);   // premium books whose number Open Library files under another work
+const ISBN_OK_KEY = "handed-isbn-ok-v1", ISBN_OK_CAP = 600;
+let ISBN_OK = new Set();        // isbn13s whose Open Library title matched the book
+try { ISBN_OK = new Set(JSON.parse(localStorage.getItem(ISBN_OK_KEY)) || []); } catch(e){}
+function vouchIsbn(i13){
+  if(ISBN_OK.has(i13)) return;
+  ISBN_OK.add(i13);
+  if(ISBN_OK.size > ISBN_OK_CAP) ISBN_OK.delete(ISBN_OK.values().next().value);
+  try { localStorage.setItem(ISBN_OK_KEY, JSON.stringify([...ISBN_OK])); } catch(e){}
+}
+function isbn10of(i13){
+  if(!/^978\d{10}$/.test(i13 || "")) return null;
+  const core = i13.slice(3, 12); let sum = 0;
   for(let i = 0; i < 9; i++) sum += (10 - i) * +core[i];
   const r = (11 - sum % 11) % 11;
   return core + (r === 10 ? "X" : r);
 }
+function isbn13of(i10){
+  const core = "978" + i10.slice(0, 9); let sum = 0;
+  for(let i = 0; i < 12; i++) sum += +core[i] * (i % 2 ? 3 : 1);
+  return core + (10 - sum % 10) % 10;
+}
+/* The ISBN-13 we stand behind, or null. The two columns can disagree (the isbn13s were
+   rounded in the snapshot): the premium shelf goes by its isbn10; everywhere else only
+   the number that was itself checked counts, never its neighbor column. */
+function trustedIsbn(b){
+  if(CURATED.has(b.id)) return ISBN_FLAGGED.has(b.id) ? null : b.isbn10 ? isbn13of(b.isbn10) : b.isbn13 || null;
+  return b.isbn13 && ISBN_OK.has(b.isbn13) ? b.isbn13 : null;
+}
+const urlq = s => encodeURIComponent(s).replace(/'/g, "%27");
+/* Every Amazon link is built here. format: "paper" | "audio". A search can't land on the
+   wrong book; post-snapshot books search too, since their edition may not be sold in the US. */
+function amazonLink(b, format){
+  const i10 = format === "paper" && !b.live_ratings ? isbn10of(trustedIsbn(b)) : null;
+  const url = i10 ? `${AMAZON}/dp/${i10}`
+    : `${AMAZON}/s?k=${urlq(`${b.title} ${b.author || ""}`.trim())}&i=${format === "audio" ? "audible" : "stripbooks"}`;
+  return AFF.amazon ? url + (i10 ? "?" : "&") + "tag=" + urlq(AFF.amazon) : url;
+}
 function buyLinks(b){
-  const i13 = b.isbn13, i10 = isbn10of(b);
-  const q = encodeURIComponent(b.title + " " + (b.author || ""));
-  // post-snapshot books carry a verified edition ISBN, but not always the US printing:
-  // an ISBN search always lands (and shows every edition); /dp/ could dead-end
-  let amz = i10 && !b.live_ratings ? `https://www.amazon.com/dp/${i10}` : `https://www.amazon.com/s?k=${i13 || q}`;
-  if(AFF.amazon) amz += (amz.includes("?") ? "&" : "?") + "tag=" + AFF.amazon;
+  const i13 = trustedIsbn(b), q = urlq(`${b.title} ${b.author || ""}`.trim());
   return {
-    main: [
-      { name:"Amazon", note:"new · fast shipping", url: amz },
-      { name:"Bookshop.org", note:"new · supports local bookshops", url:`https://bookshop.org/search?keywords=${i13 || q}` },
-    ],
+    paper: amazonLink(b, "paper"),
+    audio: amazonLink(b, "audio"),
+    bookshop: `https://bookshop.org/search?keywords=${i13 || q}`,
     used: [
       { name:"AbeBooks", url: i13 ? `https://www.abebooks.com/servlet/SearchResults?isbn=${i13}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q}&sortby=17` },
       { name:"ThriftBooks", url:`https://www.thriftbooks.com/browse/?b.search=${i13 || q}` },
     ],
     lib: `https://search.worldcat.org/search?q=${q}`,
   };
+}
+function buyHtml(b){
+  const links = buyLinks(b);
+  return `<div class="prow hero">
+        <span class="pn"><b>Amazon</b><small>new · read or listen</small></span>
+        <span class="fmts"><a class="chip achip" data-fmt="paper" target="_blank" rel="noopener" href="${esc(links.paper)}" aria-label="On paper, at Amazon">Paper</a><a class="chip achip" data-fmt="audio" target="_blank" rel="noopener" href="${esc(links.audio)}" aria-label="Audiobook, at Amazon">Audio</a></span>
+      </div>
+      <a class="prow" target="_blank" rel="noopener" href="${esc(links.bookshop)}">
+        <span class="pn"><b>Bookshop.org</b><small>new · supports local bookshops</small></span><span class="go">Open →</span></a>
+      <div class="prow usedrow">
+        <span class="pn"><b>Used copies</b><small>usually the cheapest way in</small></span>
+        <span class="ulinks">${links.used.map(s => `<a target="_blank" rel="noopener" href="${esc(s.url)}">${esc(s.name)}</a>`).join("")}</span>
+      </div>
+      <a class="prow librow" target="_blank" rel="noopener" href="${esc(links.lib)}">
+        <span class="pn"><b>Your library</b><small>or borrow it free</small></span><span class="go">Check →</span></a>`;
 }
 function shortT(t){ const s = String(t || "").split(":")[0].trim(); return s.length > 22 ? s.slice(0, 21).trimEnd() + "…" : s; }
 function modeLabel(){
@@ -761,12 +804,14 @@ const COMPANION_RE = new RegExp([
   String.raw`\bmaking of\b.*\b(?:movie|film|motion picture|tv series)\b`,
 ].join("|"), "i");
 const COMPANION_FIC_RE = /(?:^|: ?)the art of\b|\bmaking of\b|:.*\bcookbook\b|\b(?:ultimate|insider'?s|tribute|fan) guide\b|\bsketchbook\b/i;
+/* "(Movie Tie-In Edition)" on the end is a jacket, not a genre: the novel inside is the novel */
+const TIEIN_EDITION_RE = /\s*(?:[:(\[]|\s[-\u2013\u2014])\s*(?:the\s+)?(?:official\s+)?(?:(?:movie|film|tv|television|media|motion picture)[- ])?tie[- ]?in(?:\s+edition)?\s*[)\]]?\s*$/i;
 const COMPANION_CACHE = new WeakMap();
 function isCompanion(b){
   if(!b) return false;
   let c = COMPANION_CACHE.get(b);
   if(c === undefined){
-    const t = b.title || "";
+    const t = (b.title || "").replace(TIEIN_EDITION_RE, "");
     c = COMPANION_RE.test(t) || has(b, "fantasy", "sci-fi", "YA") && COMPANION_FIC_RE.test(t);
     COMPANION_CACHE.set(b, c);
   }
@@ -1497,6 +1542,17 @@ function sameTitle(b, t){
   const a = plain(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")), c = plain(t);
   return !!a && !!c && (` ${a} `.includes(` ${c} `) || ` ${c} `.includes(` ${a} `));
 }
+/* Copy can live with a loose match; a buy link can't ("Dune" is inside "Dune Messiah").
+   Same title once series note and leading article are off; when both sides carry a
+   subtitle those must agree too ("Star Wars: This" is not "Star Wars: That"). */
+function exactTitle(b, t, sub){
+  const cut = s => {
+    const [head, ...rest] = String(s ?? "").replace(/\s*\([^)]*\)\s*$/, "").split(":");
+    return [plain(head).replace(/^(?:the|an?) /, ""), plain(rest.join(" "))];
+  };
+  const [h1, s1] = cut(b.title), [h2, s2] = cut(sub ? `${t}: ${sub}` : t);
+  return !!h1 && h1 === h2 && (!s1 || !s2 || s1.includes(s2) || s2.includes(s1));
+}
 async function findWork(b){
   const last = plain(b.author).split(" ").pop() || "";
   const j = await (await fetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(plain(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")))}&author=${encodeURIComponent(last)}&fields=key,title,author_name&limit=5`)).json();
@@ -1526,6 +1582,7 @@ async function jacketLine(b){
     let work = b.olid ? "/works/" + b.olid : null;
     if(!work){
       const ed = await (await fetch(`https://openlibrary.org/isbn/${b.isbn13}.json`)).json();
+      if(ed.title && exactTitle(b, ed.title, ed.subtitle)) vouchIsbn(b.isbn13);
       if(ed.title && !sameTitle(b, ed.title)) work = await findWork(b);   // someone else's number: look the book up by name
       else {
         txt = descOf(ed);
@@ -3122,7 +3179,9 @@ function drawDeck(area){
   const paint = () => {
     deckEl.innerHTML = "";
     area.querySelectorAll(".rewind").forEach(x => x.remove());
+    deckEl.classList.remove("undoable");
     if(LAST_SWIPE){
+      deckEl.classList.add("undoable");
       const rw = document.createElement("button");
       rw.className = "rewind"; rw.title = "Undo last swipe"; rw.setAttribute("aria-label", "Undo last swipe");
       rw.innerHTML = "&#10554;";
@@ -3425,7 +3484,6 @@ function noteSheet(b){
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const read = readSet().has(b.id);
-  const links = buyLinks(b);
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
@@ -3449,14 +3507,7 @@ function openSheet(b, { scrollBuy = false } = {}){
 
     <h3 id="buy">Get a copy</h3>
     <div class="prices compact">
-      ${links.main.map((s, i) => `<a class="prow${i === 0 ? " hero" : ""}" target="_blank" rel="noopener" href="${esc(s.url)}">
-        <span class="pn"><b>${esc(s.name)}</b><small>${esc(s.note)}</small></span><span class="go">Open →</span></a>`).join("")}
-      <div class="prow usedrow">
-        <span class="pn"><b>Used copies</b><small>usually the cheapest way in</small></span>
-        <span class="ulinks">${links.used.map(s => `<a target="_blank" rel="noopener" href="${esc(s.url)}">${esc(s.name)}</a>`).join("")}</span>
-      </div>
-      <a class="prow librow" target="_blank" rel="noopener" href="${esc(links.lib)}">
-        <span class="pn"><b>Your library</b><small>or borrow it free</small></span><span class="go">Check →</span></a>
+      ${buyHtml(b)}
     </div>
 
     <div class="actions">
@@ -3486,13 +3537,16 @@ function openSheet(b, { scrollBuy = false } = {}){
     d.querySelector("[data-shrate]").innerHTML = sheetRateHtml(b);
     d.querySelector("[data-shdist]").innerHTML = sheetDistHtml(b);
   });
+  const vouched = trustedIsbn(b);
   if(!b.sell) jacketLine(b).then(txt => {
     const slot = d.isConnected && txt ? d.querySelector("[data-jacket]") : null;
+    // the title check may just have vouched for this ISBN: the links can now be direct
+    if(d.isConnected && trustedIsbn(b) !== vouched) d.querySelector(".prices").innerHTML = buyHtml(b);
     if(slot) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(txt)}</div>`;
   });
   if(scrollBuy) requestAnimationFrame(() => {
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
-    if(inner && h) inner.scrollTop = h.offsetTop - 14;
+    if(inner && h) inner.scrollTop += h.getBoundingClientRect().top - inner.getBoundingClientRect().top - 10;
   });
   d.querySelector("#readb")?.addEventListener("click", () => { close();
     tierSheet(b, tier => { seedToTier(b.id, tier);
@@ -3543,7 +3597,9 @@ function openSheet(b, { scrollBuy = false } = {}){
 async function boot(){
   try {
     const r = await fetch("books.json");
-    registerCatalog(await r.json());
+    const premium = await r.json();
+    premium.forEach(b => CURATED.add(b.id));
+    registerCatalog(premium);
   } catch(e){
     app.innerHTML = `<div class="empty">The shelf wobbled. Give us a second, then reload.</div>`;
     return;

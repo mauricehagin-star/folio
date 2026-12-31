@@ -21,7 +21,7 @@
 - The deck visibly learns: after every 4th swipe the undealt remainder re-sorts against your updated profile (the card on top never jumps), and "For you" gives books from the last three years a bounded nudge (at most +0.12, fading with age — never enough to beat a better taste match).
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
 - **Shelf-photo / screenshot import**: drop a photo of a shelf or a screenshot of any list and titles are read **on-device** (vendored [tesseract.js](https://github.com/naptha/tesseract.js), nothing leaves the phone), then matched against Open Library with a confirm step. The OCR runtime (~14 MB in `vendor/`) loads lazily on first use and is cached by the service worker; clean screenshots read near-perfectly, angled shelf photos are best-effort.
-- Buy links: a **direct Amazon product page** (for books, ISBN-10 = ASIN) and Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Affiliate tags: fill in `AFF` at the top of `app.js` when accounts exist.
+- Buy links: Amazon as **Paper · Audio**, Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Paper is a direct product page (ISBN-10 = ASIN) only when the ISBN is vouched for: the premium shelf's own isbn10, or a number whose Open Library title matched the book. Everything else is a title + author search, which can't open the wrong book; Audio always searches Audible. All Amazon links come from `amazonLink()` in `app.js`; the marketplace is the `AMAZON` constant and the affiliate tag goes in `AFF`.
 - Everything persists in `localStorage`. Installable as a PWA (Add to Home Screen) and works offline once loaded.
 
 ## Run it
