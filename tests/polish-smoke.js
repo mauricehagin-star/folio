@@ -83,7 +83,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   const q = await page.evaluate(n => [noteSnippet(n), noteSnippet('Gorgeous from start to finish. I read it on a train.')], NOTE);
   check('C21 the quote picks the line that says something, verbatim', q[0] === 'The sentences are gorgeous and the ending devastated me in a way I did not see coming.' && q[1] === 'Gorgeous from start to finish.', q.join(' | '));
   /* ---------- C19 every sheet's × ---------- */
-  const SHEETS = { detail: () => openSheet(BY['the-remains-of-the-day']), buy: () => openSheet(BY['the-remains-of-the-day'], { scrollBuy: true }), read: () => openSheet(BY.circe),
+  const SHEETS = { detail: () => openSheet(BY['the-remains-of-the-day']), buy: () => openSheet(BY['the-remains-of-the-day'], { scrollBuy: true }), read: () => openSheet(BY.circe), send: () => sendSheet(BY.circe), invite: () => inviteSheet(),
     note: () => noteSheet(BY['sapiens-a-brief-history-of-humankind']), plate: () => bookplate(plateFour()), list: () => { confirmList([{ title: 'Dune', author: '' }]); },
     mood: () => document.querySelector('[data-m="mood"]').click(), scan: () => { window.BarcodeDetector = class { detect(){ return []; } }; navigator.mediaDevices ??= {}; navigator.mediaDevices.getUserMedia = () => new Promise(() => {}); scanFlow(); } };
   for(const [w, h] of [[390, 660], [375, 550], [320, 568]]){ await size(w, h);
@@ -126,7 +126,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     mood: async () => { await reset(); await page.click('[data-m="mood"]'); await W(400); await page.fill('.moodsheet input,.moodsheet textarea', 'a haunted house in winter'); await page.click('#mgo'); await page.waitForSelector('.moodsheet .rowb'); await W(200); await page.locator('.moodsheet .rowb').first().click(); } };
   for(const [w, h] of [[390, 660], [375, 550]]){ await size(w, h); const bad = [];
     for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet #why'); await W(400); const o = await order();
-      const want = k === 'library' ? 'rerank,saveb' : 'readb,saveb';
+      const want = k === 'library' ? 'rerank' : 'readb,saveb';
       if(!(o.head === 0 && o.act === 1 && o.rows === 1 && o.why > o.act && o.jac > o.why && o.dist > o.jac && o.buy > o.dist && o.like > o.buy && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
     check(`R2 ${w}x${h}: actions sit between the head and Why you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
 
@@ -202,7 +202,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   check('D7 …and never again, that day or the next', hint.over && !hint.browse && !hint.next && hint.mark && !hint.left, JSON.stringify(hint));
   await reset(); await page.evaluate(() => { handState().n = 5; render(); });
   const close = await page.evaluate(() => document.querySelector('.handclose').innerText);
-  check('E2 closing card', /^That's today's hand\.\s+Five more tomorrow\. Or keep going\.\s+Keep browsing$/.test(close.trim()), close);
+  check('E2 closing card', /^That's today's hand\.\s+Five more tomorrow\. Or keep going\.\s+Keep browsing\s+Someone you'd trade shelves with\? Hand them an invitation\.$/.test(close.trim()), close);
   const back = await page.evaluate(() => { handState().n = 0; render(); return [...document.querySelectorAll('.deck .card:last-child .cback button')].map(x => x.textContent.trim()).join(); });
   check('E3 the card back has one of everything', back === '‹ Cover,Get a copy,More like this,Full details', back);
 

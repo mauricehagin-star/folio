@@ -746,3 +746,30 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .how em{font-style:normal}
 .margoff{font-size:12px; font-style:italic; color:var(--ink2); margin:14px 0 2px; padding-top:12px; border-top:1px solid var(--line)}
 .margrow:has(+ .margoff){border-bottom:0}
+
+/* ---------- handing something to someone ---------- */
+.sharerow{display:flex;justify-content:center;flex-wrap:wrap;gap:12px 10px;margin-top:22px}
+.sendsheet h2{font-size:22px;padding-right:44px}
+.sendcard{width:min(250px,68%);aspect-ratio:4/5;margin:14px auto 0;border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px var(--line),0 8px 22px rgba(0,0,0,.2);
+  display:flex;align-items:center;justify-content:center;font-family:var(--disp);font-style:italic;font-size:15px}
+.sendcard[hidden]{display:none}
+.sendcard img{width:100%;height:100%;display:block}
+.sendcard img[hidden]{display:none}
+.linepick{display:flex;flex-direction:column;margin-top:14px;border-top:1px solid var(--line)}
+.linepick button{position:relative;text-align:left;padding:12px 26px 12px 0;border-bottom:1px solid var(--line);font-family:var(--disp);font-style:italic;font-size:16.5px;line-height:1.35;color:var(--ink2)}
+.linepick button[aria-pressed="true"]{color:var(--ink)}
+.linepick button[aria-pressed="true"]::after{content:"";position:absolute;right:6px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--brass)}
+.platesheet .linepick{margin-top:2px}
+.notetoggle{display:flex;gap:12px;align-items:flex-start;padding:14px 0 4px;cursor:pointer}
+.notetoggle input{flex:none;width:20px;height:20px;margin:1px 0 0;accent-color:var(--brass)}
+.notetoggle b{display:block;font-size:14.5px;font-weight:600}
+.notetoggle small{display:block;font-family:var(--disp);font-style:italic;font-size:14px;line-height:1.4;color:var(--ink2);margin-top:2px}
+.sendfoot{flex:none;display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 22px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--line);text-align:center}
+.sendfoot .btn{width:100%}
+.sendfoot .muted{font-size:12.5px;line-height:1.4}
+.sendfoot .morelink{font-size:12.5px;color:var(--ink2);text-decoration:underline;text-underline-offset:3px}
+.sendfoot .morelink[hidden]{display:none}
+.plate-trait.said{font-family:var(--disp);font-style:italic;font-size:16.5px;line-height:1.35;color:var(--brass);text-wrap:balance}
+.handclose .hc-invite{margin-top:10px;font-family:var(--body);font-style:normal;font-size:13.5px;line-height:1.5;color:var(--ink2);max-width:27ch;padding:6px 0}
+.hc-invite b{font-weight:600;color:var(--brass)}
+.tpfriend{font-size:13.5px;font-weight:600;color:var(--brass);margin-bottom:20px}

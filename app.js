@@ -674,6 +674,7 @@ const DEALT_FROM = new RegExp(`^(?:For you|Surprise me|New|Like .+|the shelves|$
 function seedToTier(id, tier){
   if(DEALT_FROM.test(S.savedMeta[id]?.m || "") && S.saved.includes(id)) (S.handed = S.handed || {})[id] = 1;
   if(tier === "dnf"){ markDnf(id); return; }
+  if(S.pending?.id === id) S.pending = null;
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.tiers[tier].push(id);
@@ -743,7 +744,17 @@ function showReasonStrip(entry){
 }
 
 /* Place a book in its tier with pairwise duels — binary insertion, log2(n) questions. */
+/* A friend's link can open a sheet over a duel. Whatever that sheet starts, the book being
+   placed keeps its spot so far, and its place in line. */
+function parkPlacing(id){
+  const p = S.pending; if(!p) return;
+  S.pending = null;
+  if(p.id === id || !BY[p.id] || readSet().has(p.id)) return;
+  S.tiers[p.tier].splice((p.lo + p.hi) >> 1, 0, p.id);
+  S.seeded[p.id] = true; S.placeQueue = [...(S.placeQueue || []).filter(e => e.id !== p.id), { id: p.id, tier: p.tier }];
+}
 function beginPlace(id, tier, retView){
+  parkPlacing(id);
   if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted. We won't deal it again."); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
@@ -2855,7 +2866,8 @@ function render(){
    "type" is the name alone, "rule" adds a printer's swelled rule, "wall" sets it over the
    faintest shelf of spines. The first is one word away from the others. */
 let SPLASH = "rule";
-const RULE_SVG = `<svg class="swell" viewBox="0 0 160 8" width="160" height="8" aria-hidden="true"><path d="M0 4C46 3.8 62 2.4 80 2.4S114 3.8 160 4C114 4.2 98 5.6 80 5.6S46 4.2 0 4Z"/></svg>`;
+const SWELL = "M0 4C46 3.8 62 2.4 80 2.4S114 3.8 160 4C114 4.2 98 5.6 80 5.6S46 4.2 0 4Z";
+const RULE_SVG = `<svg class="swell" viewBox="0 0 160 8" width="160" height="8" aria-hidden="true"><path d="${SWELL}"/></svg>`;
 const WALL_TITLES = ["Middlemarch","The Waves","Beloved","Dune","Emma","The Odyssey","Persuasion","Ulysses","Walden","Rebecca","Kindred","Dracula","Stoner","Possession","The Trial","Frankenstein"];
 /* How it works, under the splash and nowhere else. The pledge is the fine print. */
 const HOW = [
@@ -2895,6 +2907,7 @@ const VIEWS = {
     el.innerHTML = `
       ${SPLASH === "wall" ? `<div class="tpwall" aria-hidden="true">${WALL_TITLES.map((t, i) => `<i style="background:${SPINE_HUES[i]}">${t}</i>`).join("")}</div>` : ""}
       <div class="tphead">
+        ${FROM_FRIEND ? `<p class="tpfriend">A friend handed you this.</p>` : ""}
         <h1 class="wordmark">${APP}<span class="dot"></span></h1>
         ${SPLASH === "rule" ? RULE_SVG : ""}
         <p class="tagline">Like a friend would.</p>
@@ -3016,7 +3029,7 @@ const VIEWS = {
       if(queueCount()) setView("rankintro");
       else { S.view = "main"; render(); }
     };
-    setTimeout(() => q.focus(), 300);
+    setTimeout(() => { if(!document.querySelector(".sheet")) q.focus(); }, 300);
   },
 
   /* the interstitial between adding and dueling */
@@ -3692,23 +3705,110 @@ function plateWrap(x, text, maxW, maxLines = 3){
   if(cur) lines.push(cur);
   return lines.slice(0, maxLines);
 }
-async function plateBlob(four){
-  four = (four && four.length ? four : plateFour()).filter(id => BY[id]);
-  const css = getComputedStyle(document.documentElement);
-  const C = (n, fb) => (css.getPropertyValue(n) || "").trim() || fb;
-  const paper = C("--paper", "#0E1410"), ink = C("--ink", "#F2E9D3"), ink2 = C("--ink2", "#A3B2A0"),
-        brass = C("--brass", "#E0AC5E"), soft = C("--brass-soft", "#CDA54E"), line = C("--line", "#2B3C30");
-  const disp = `"Source Serif 4",Georgia,serif`, body = `"Figtree",system-ui,sans-serif`;
-  try { await document.fonts.ready; } catch(e){}
-  const W = 1080, H = 1350;
-  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
-  const x = cv.getContext("2d");
-  x.fillStyle = paper; x.fillRect(0, 0, W, H);
-  x.strokeStyle = soft; x.lineWidth = 3; x.strokeRect(46, 46, W - 92, H - 92);
-  x.lineWidth = 1.25; x.strokeRect(64, 64, W - 128, H - 128);
+/* ---------- the card stock ----------
+   Every picture we hand out is cut from the same sheet: 1080 by 1350, the paper and ink of
+   whichever room the reader is in, a double brass frame, and the mark at the foot. */
+const CARD_W = 1080, CARD_H = 1350, DISP = `"Source Serif 4",Georgia,serif`, SANS = `"Figtree",system-ui,sans-serif`;
+async function cardStock(){
+  const css = getComputedStyle(document.documentElement), C = n => css.getPropertyValue(n).trim();
+  // a face the page hasn't used yet isn't loaded, and a canvas won't wait for it
+  await Promise.race([Promise.all([`600 40px ${DISP}`, `italic 500 40px ${DISP}`, `700 40px ${SANS}`, `400 40px ${SANS}`].map(f => document.fonts.load(f))).catch(() => {}), new Promise(r => setTimeout(r, 3000))]);
+  const cv = document.createElement("canvas"); cv.width = CARD_W; cv.height = CARD_H;
+  const x = cv.getContext("2d"), c = { cv, x, paper: C("--paper"), ink: C("--ink"), ink2: C("--ink2"), brass: C("--brass"), soft: C("--brass-soft"), line: C("--line") };
+  x.fillStyle = c.paper; x.fillRect(0, 0, CARD_W, CARD_H);
+  x.strokeStyle = c.soft; x.lineWidth = 3; x.strokeRect(46, 46, CARD_W - 92, CARD_H - 92);
+  x.lineWidth = 1.25; x.strokeRect(64, 64, CARD_W - 128, CARD_H - 128);
   x.textAlign = "center"; x.textBaseline = "alphabetic";
+  return c;
+}
+const cardPng = c => new Promise(r => c.cv.toBlob(r, "image/png"));
+function cardMark({ x, ink, brass }, y, size = 30){
+  const k = size / 30, mark = "H A N D E D", dot = 4.5 * k, cx = CARD_W / 2 - dot - 3 * k;
+  x.fillStyle = ink; x.font = `700 ${size}px ${SANS}`;
+  const mw = x.measureText(mark).width;
+  x.fillText(mark, cx, y);
+  x.fillStyle = brass; x.beginPath(); x.arc(cx + mw / 2 + 11 * k, y - dot, dot, 0, 7); x.fill();   // a full stop, on the baseline
+}
+function cardSwell({ x, brass }, y, w){
+  x.save(); x.translate((CARD_W - w) / 2, y); x.scale(w / 160, w / 160); x.translate(0, -4);
+  x.fillStyle = brass; x.fill(new Path2D(SWELL)); x.restore();
+}
+/* A cover where CORS allows, a painted spine where it doesn't. The type on a spine grows with
+   it and gives way to the longest word. */
+function cardCover({ x, line }, b, img, x0, y0, w, h, r = 8){
+  const box = () => { x.beginPath(); if(x.roundRect) x.roundRect(x0, y0, w, h, r); else x.rect(x0, y0, w, h); };
+  x.save(); box(); x.clip();
+  if(img){
+    const s = Math.max(w / img.width, h / img.height);
+    x.drawImage(img, x0 + (w - img.width * s) / 2, y0 + (h - img.height * s) / 2, img.width * s, img.height * s);
+  } else {
+    const [c1, c2] = SPINE_COLORS[hash32(b.id) % SPINE_COLORS.length], k = w / 192, room = w - 28 * k, t = coverTitle(b.title);
+    const g = x.createLinearGradient(x0, y0, x0 + w, y0 + h);
+    g.addColorStop(0, c1); g.addColorStop(1, c2);
+    x.fillStyle = g; x.fillRect(x0, y0, w, h);
+    let fs = 19 * k; x.font = `600 ${fs}px ${DISP}`;
+    const widest = Math.max(...t.split(/\s+/).map(q => x.measureText(q).width));
+    if(widest > room) x.font = `600 ${fs *= room / widest}px ${DISP}`;
+    x.fillStyle = "#F6EDD8";
+    cardFit(x, t, () => x.font, fs, fs, room, 5).ls.slice(0, 5).forEach((l, i) => x.fillText(l, x0 + w / 2, y0 + 92 * k + i * fs * 1.32));
+    x.font = `italic ${15 * k}px ${DISP}`; x.globalAlpha = .85;
+    x.fillText(plateWrap(x, b.author, room, 1)[0] || "", x0 + w / 2, y0 + h - 42 * k);
+  }
+  x.restore();
+  x.strokeStyle = line; x.lineWidth = 1; box(); x.stroke();
+}
+/* Words that have to fit: the size comes down until they take no more than `most` lines, then
+   the lines are evened out, so nothing ends on a word alone. */
+function cardFit(x, text, font, from, to, maxW, most){
+  let size = from, ls;
+  for(;; size -= 2){ x.font = font(size); ls = plateWrap(x, text, maxW, 99);
+    if(size <= to || ls.length <= most && ls.every(l => x.measureText(l).width <= maxW)) break; }
+  for(let w = maxW - 12; w > maxW * .45; w -= 12){ const t = plateWrap(x, text, w, 99); if(t.length > ls.length || t.some(l => x.measureText(l).width > w)) break; ls = t; }
+  return { ls, size, font: font(size) };
+}
+function cardLines(x, f, y, lead, color){ x.font = f.font; x.fillStyle = color; f.ls.forEach((l, i) => x.fillText(l.replace(/(\S)'/g, "$1\u2019"), CARD_W / 2, y + i * f.size * lead)); }
+
+/* One book, one line, one person. The line comes first, the way you'd write inside a cover. */
+async function handedCard(b, line, quote, imgP = plateImg(coverCandidates(b))){
+  const [c, img] = await Promise.all([cardStock(), imgP]), { x } = c, TOP = 128, END = CARD_H - 176;
+  const say = cardFit(x, line, s => `italic 500 ${s}px ${DISP}`, 62, 44, 780, 2);
+  const ttl = cardFit(x, fullT(b.title), s => `600 ${s}px ${DISP}`, 46, 32, 800, 2);
+  const by = cardFit(x, b.author || "", s => `400 ${s}px ${SANS}`, 27, 20, 800, 1);
+  const q = quote && cardFit(x, `\u201C${quote}\u201D`, s => `italic 400 ${s}px ${DISP}`, 34, 27, 760, 3);
+  const sayH = say.ls.length * say.size * 1.18, ttlH = ttl.ls.length * ttl.size * 1.2, qH = q ? 92 + q.ls.length * q.size * 1.36 : 0;
+  const rest = sayH + 40 + 52 + 46 + ttlH + 44 + qH;   // everything but the cover, gaps included
+  const h = Math.max(300, Math.min(590, END - TOP - rest)), w = h * (img ? Math.min(.78, Math.max(.6, img.width / img.height)) : 2 / 3);
+  let y = TOP + Math.max(0, (END - TOP - rest - h) / 2);
+  cardLines(x, say, y + say.size * .82, 1.18, c.ink);
+  y += sayH + 40; cardSwell(c, y, 210);
+  y += 52;
+  x.save(); x.shadowColor = "rgba(0,0,0,.38)"; x.shadowBlur = 46; x.shadowOffsetY = 20; x.fillStyle = c.paper; x.fillRect((CARD_W - w) / 2 + 5, y + 5, w - 10, h - 10); x.restore();
+  cardCover(c, b, img, (CARD_W - w) / 2, y, w, h, 12);
+  y += h + 46;
+  cardLines(x, ttl, y + ttl.size * .8, 1.2, c.ink);
+  y += ttlH; cardLines(x, by, y + 27, 1.2, c.ink2);
+  y += 44;
+  if(q){
+    x.font = `600 24px ${SANS}`; x.fillStyle = c.brass; x.fillText("In my own words", CARD_W / 2, y + 48);
+    cardLines(x, q, y + 48 + q.size * 1.45, 1.36, c.ink);
+  }
+  cardMark(c, CARD_H - 112, 26);
+  return cardPng(c);
+}
+async function inviteCard(){
+  const c = await cardStock(), { x } = c;
+  cardMark(c, 575, 84);
+  cardSwell(c, 662, 330);
+  cardLines(x, cardFit(x, "You've been handed an invitation.", s => `italic 500 ${s}px ${DISP}`, 60, 44, 640, 2), 780, 1.25, c.ink);
+  return cardPng(c);
+}
+/* What the plate can say besides itself. The first says nothing. */
+const PLATE_LINES = ["", "A few of these were your doing. Thank you.", "My shelf, so far. You'd like some of it."];
+async function plateBlob(four, say = ""){
+  four = (four && four.length ? four : plateFour()).filter(id => BY[id]);
+  const c = await cardStock(), { x, ink, ink2, brass, line } = c, W = CARD_W, H = CARD_H, disp = DISP, body = SANS;
   x.fillStyle = brass; x.font = `600 25px ${body}`;
-  x.fillText("H A N D E D  ·  R E A D E R   F I L E".toUpperCase(), W / 2, 178);
+  x.fillText("H A N D E D  ·  R E A D E R   F I L E", W / 2, 178);
   const title = S.tasteTitle || localTasteTitle() || "a reader, read closely";
   x.fillStyle = ink; x.font = `italic 600 56px ${disp}`;
   const tl = plateWrap(x, title, 760);
@@ -3720,33 +3820,14 @@ async function plateBlob(four){
   const y0 = 282 + tl.length * 72 + 20;
   for(const id of four){
     const b = BY[id];
-    const img = await plateImg(coverCandidates(b));
-    x.save();
-    if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.clip(); }
-    if(img){
-      const s = Math.max(cw / img.width, ch / img.height);
-      x.drawImage(img, cx0 + (cw - img.width * s) / 2, y0 + (ch - img.height * s) / 2, img.width * s, img.height * s);
-    } else {
-      const [c1, c2] = SPINE_COLORS[hash32(b.id) % SPINE_COLORS.length];
-      const g = x.createLinearGradient(cx0, y0, cx0 + cw, y0 + ch);
-      g.addColorStop(0, c1); g.addColorStop(1, c2);
-      x.fillStyle = g; x.fillRect(cx0, y0, cw, ch);
-      x.fillStyle = "#F6EDD8"; x.font = `600 19px ${disp}`;
-      plateWrap(x, b.title, cw - 28, 4).forEach((l, i) => x.fillText(l, cx0 + cw / 2, y0 + 92 + i * 25));
-      x.font = `italic 15px ${disp}`; x.globalAlpha = .85;
-      x.fillText(plateWrap(x, b.author, cw - 28, 1)[0] || "", cx0 + cw / 2, y0 + ch - 42);
-      x.globalAlpha = 1;
-    }
-    x.restore();
-    x.strokeStyle = line; x.lineWidth = 1;
-    if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.stroke(); } else x.strokeRect(cx0, y0, cw, ch);
+    cardCover(c, b, await plateImg(coverCandidates(b)), cx0, y0, cw, ch);
     cx0 += cw + gap;
   }
   const fy = H - 250;   // the date has to clear both frame lines
   // the four by name, set like a contents page: it fills the lower half with something to read
-  const top = topOfShelf(), ly = y0 + ch + 78, step = Math.min(62, (fy - 96 - ly) / Math.max(1, four.length - 1 || 1));
+  const top = topOfShelf(), ly = y0 + ch + 78, step = Math.min(62, (fy - (say ? 134 : 96) - ly) / Math.max(1, four.length - 1 || 1));
   four.forEach((id, i) => {
-    const b = BY[id], a = `  ${String(b.author || "").split(",")[0]}`, y = ly + i * step;
+    const b = BY[id], a = `  ${String(b.author || "").split(",")[0].replace(/\s+/g, " ")}`, y = ly + i * step;
     x.font = `22px ${body}`; const aw = x.measureText(a).width;
     x.font = `600 31px ${disp}`;
     let t = String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "");
@@ -3756,41 +3837,144 @@ async function plateBlob(four){
     x.font = `22px ${body}`; x.fillStyle = ink2; x.fillText(a, x0 + tw, y);
     x.textAlign = "center";
   });
-  x.fillStyle = brass; x.font = `italic 25px ${disp}`;
-  if(top) x.fillText("Top of the shelf: " + cutWords(top.title.split(":")[0], 46), W / 2, fy - 36);
+  // a line for someone takes the place of the one about the shelf
+  if(say) cardLines(x, cardFit(x, say, s => `italic 500 ${s}px ${disp}`, 38, 30, 800, 1), fy - 40, 1.2, brass);
+  else if(top){ x.fillStyle = brass; x.font = `italic 25px ${disp}`; x.fillText("Top of the shelf: " + cutWords(top.title.split(":")[0], 46), W / 2, fy - 36); }
   // foot: rule, wordmark, tagline, date
   x.strokeStyle = line; x.lineWidth = 1;
   x.beginPath(); x.moveTo(140, fy); x.lineTo(W - 140, fy); x.stroke();
-  x.fillStyle = ink; x.font = `700 30px ${body}`;
-  const mark = "H A N D E D", mw = x.measureText(mark).width, dot = 4.5;
-  x.fillText(mark, W / 2 - dot - 3, fy + 58);
-  x.fillStyle = brass; x.beginPath(); x.arc(W / 2 - dot - 3 + mw / 2 + 11, fy + 58 - dot, dot, 0, 7); x.fill();   // a full stop, on the baseline
+  cardMark(c, fy + 58);
   x.fillStyle = ink2; x.font = `italic 24px ${disp}`;
   x.fillText("Like a friend would.", W / 2, fy + 96);
   x.font = `20px ${body}`;
   x.fillText(new Date().toLocaleDateString(undefined, { month: "long", year: "numeric" }), W / 2, fy + 132);
-  return await new Promise(r => cv.toBlob(r, "image/png"));
+  return cardPng(c);
 }
-async function sharePlate(btn, four){
-  const old = btn.textContent;
+function saveFile(blob, name){
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const canHand = file => !!(navigator.canShare && navigator.canShare({ files:[file] }));
+let PLATE_SET = null;   // {key, blob}: a plate already drawn, for when the phone wants a second tap
+async function sharePlate(btn, four, say = ""){
+  const old = "Share the card", key = JSON.stringify([four, say, isLight(), S.tasteTitle]);
   btn.textContent = "Setting the type…"; btn.disabled = true;
   try {
-    const blob = await plateBlob(four);
+    const blob = PLATE_SET?.key === key ? PLATE_SET.blob : await plateBlob(four, say);
     if(!blob) throw new Error("no blob");
+    PLATE_SET = { key, blob };
     const file = new File([blob], "handed-bookplate.png", { type: "image/png" });
-    if(navigator.canShare && navigator.canShare({ files: [file] })){
+    if(canHand(file)){
       await navigator.share({ files: [file] });
       btn.textContent = "Shared ✓";
     } else {
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob); a.download = "handed-bookplate.png";
-      document.body.appendChild(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+      saveFile(blob, "handed-bookplate.png");
       btn.textContent = "Saved ✓";
     }
-  } catch(e){ btn.textContent = e && e.name === "AbortError" ? old : "Couldn't render. Screenshot instead."; }
+  } catch(e){ btn.textContent = e && e.name === "AbortError" ? old
+    : e && e.name === "NotAllowedError" ? "Ready. Tap to share" : "Couldn't render. Screenshot instead."; }   // the covers took longer than a tap lasts
   btn.disabled = false;
 }
+
+/* ---------- handing something to someone ----------
+   One reader to one reader: a card, a line, a link, and the phone's own share sheet. The card
+   is drawn before the tap, because a phone only opens its share sheet straight off one. */
+const linePick = (lines, on = 0) => `<div class="linepick" role="group" aria-label="Choose a line">${lines.map((l, i) => `<button data-line="${i}" aria-pressed="${i === on}">${esc(l)}</button>`).join("")}</div>`;
+function wireLines(d, pick){
+  const all = d.querySelectorAll("[data-line]");
+  all.forEach(x => x.onclick = () => { all.forEach(y => y.setAttribute("aria-pressed", String(y === x))); pick(+x.dataset.line); });
+}
+async function handOver(btn, blob, name, text){
+  const say = t => { btn.textContent = t; clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = btn.dataset.say; }, 2800); };
+  const file = blob && new File([blob], name, { type:"image/png" });
+  try {
+    if(navigator.share){ await navigator.share(file && canHand(file) ? { files:[file], text } : { text }); say("Handed over ✓"); return; }
+  } catch(e){ if(e && e.name === "AbortError") return; }
+  try { await navigator.clipboard.writeText(text); say("Copied, ready to paste"); }
+  catch(e){ say("Couldn't copy. Screenshot instead."); }
+}
+/* o: head, name, go (the button), lines, quote, draw(line, quote), text(line, quote), hint */
+function handSheet(o, back){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet sendsheet";
+  d.setAttribute("role", "dialog"); d.setAttribute("aria-label", o.head);
+  const lines = o.lines || [];
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
+    <h2 class="h-display">${o.head}</h2>
+    <div class="sendcard"><span class="muted">Setting the type…</span><img alt="" hidden></div>
+    ${lines.length ? linePick(lines) : ""}
+    ${o.quote ? `<label class="notetoggle"><input type="checkbox" data-withnote><span><b>Add my own words</b><small>\u201C${esc(o.quote)}\u201D</small></span></label>` : ""}
+  </div>
+  <div class="sendfoot"><button class="btn" data-send data-say="${o.go}" disabled>${o.go}</button>
+    <span class="muted">${o.hint}</span><button class="morelink" data-savecard hidden>Save the card</button></div>`;
+  const img = d.querySelector(".sendcard img"), btn = d.querySelector("[data-send]"), keep = d.querySelector("[data-savecard]");
+  let i = 0, withNote = false, turn = 0, blob = null;
+  const now = () => [lines[i] || "", withNote ? o.quote : ""];
+  const draw = async () => {
+    const mine = ++turn; btn.disabled = true;
+    const b = await o.draw(...now()).catch(() => null);
+    if(mine !== turn || !d.isConnected) return;
+    blob = b; btn.disabled = false;   // no picture is no reason not to send the words
+    d.querySelector(".sendcard").hidden = !b;
+    if(!b) return;
+    URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(b); img.hidden = false; img.previousElementSibling.hidden = true;
+    img.alt = "The card: " + (o.lines ? now().filter(Boolean).join(" ") : o.alt);
+    keep.hidden = canHand(new File([b], o.name, { type:"image/png" }));
+  };
+  const close = () => { URL.revokeObjectURL(img.src); veil.remove(); d.remove(); back?.(); };   // opened from a book: back to that book
+  veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = close;
+  wireLines(d, n => { i = n; draw(); });
+  d.querySelector("[data-withnote]")?.addEventListener("change", e => { withNote = e.target.checked; draw(); });
+  btn.onclick = () => handOver(btn, blob, o.name, o.text(...now()));
+  keep.onclick = () => saveFile(blob, o.name);
+  app.append(veil, d); draw();
+  return d;
+}
+/* A link only names a book the other phone will have too. One found in a search lives on this
+   phone alone, so it travels with the friend's welcome instead. */
+const appLink = q => new URL("./", location.href).href + q;
+const onEveryShelf = b => !S.extra[b.id] && !b.live && !b.ol;
+const bookLink = b => appLink(onEveryShelf(b) ? "?b=" + encodeURIComponent(b.id) : "?from=friend");
+const HAND_LINES = {
+  read: ["I thought of you when I read this.", "This has you all over it.", "Read this so we can talk about it."],
+  unread: ["I saw this and thought of you.", "This has you all over it.", "Read this with me?"],   // nobody says they read what they haven't
+};
+function sendSheet(b, back){
+  const note = String(S.notes?.[b.id]?.text || "").trim(), img = plateImg(coverCandidates(b));
+  return handSheet({ head: "Send it to someone", go: "Send it", name: "handed-a-book.png",
+    lines: HAND_LINES[readSet().has(b.id) ? "read" : "unread"],
+    quote: note && (noteSnippet(note) || cutWords(notePreview(note), 150)),
+    draw: (line, quote) => handedCard(b, line, quote, img),
+    text: (line, quote) => `${line}\n\n${fullT(b.title)} by ${String(b.author || "").replace(/\s+/g, " ")}${quote ? `\nIn my own words: \u201C${quote}\u201D` : ""}\n${bookLink(b)}`,
+    hint: onEveryShelf(b) ? "The link opens this book for them." : "Goes with a link to the shop.",
+  }, back);
+}
+const INVITE_LINE = "I found a bookseller who knows me. It might get to know you too.";
+const inviteSheet = back => handSheet({ head: "Invite a friend", go: "Hand it over", name: "handed-invitation.png",
+  alt: "You've been handed an invitation.", draw: inviteCard, text: () => `${INVITE_LINE}\n${appLink("?from=friend")}`,
+  hint: `Goes with a line from you: \u201C${INVITE_LINE}\u201D` }, back);
+
+/* ---------- arriving by a friend's link ----------
+   ?b= opens the book they were handed; ?from=friend warms the title page. Each leaves the
+   address once it's been answered. The book waits for the shelf it lives on, for a newcomer to
+   get past the title page, and for any sheet already up. */
+let HANDED_ID = new URLSearchParams(location.search).get("b"), FROM_FRIEND = new URLSearchParams(location.search).get("from") === "friend";
+let SHELVED_ALL = false;   // the second shelf has come in, or isn't going to
+function dropParam(k){
+  const u = new URL(location.href); if(!u.searchParams.has(k)) return;
+  u.searchParams.delete(k); history.replaceState(history.state, "", u);
+}
+function openHanded(){
+  if(HANDED_ID === null || !BOOTED || !SHELVED_ALL && !CURATED.has(HANDED_ID)) return;
+  const b = Object.hasOwn(BY, HANDED_ID) ? BY[HANDED_ID] : null;
+  if(b && (S.view === "intro" || !app.firstChild || document.querySelector(".sheet"))) return;
+  HANDED_ID = null; dropParam("b");
+  if(b) openSheet(b);
+}
+new MutationObserver(openHanded).observe(app, { childList: true });
 const PICK_FIRST = 20;   // four rows of the shelf, then the rest on request
 function bookplate(four){
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -3814,13 +3998,17 @@ function bookplate(four){
       <button class="btn" id="shareplate" style="flex:1">Share the card</button>
       <button class="btn ghost" id="copyplate">Copy as text</button>
     </div>
+    <h3>Put a line on it</h3>
+    ${linePick(["Just the shelf", ...PLATE_LINES.slice(1)])}
     <h3>Choose your four</h3>
     <div class="pickgrid" role="group" aria-label="Choose your four"></div>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   // the picker: every shelved book, best first. Whatever is on the plate is lit; a tap takes it off or puts it on
   const grid = d.querySelector(".pickgrid"), shelf = rankAll().filter(id => BY[id]);
-  let open = false;
+  let open = false, say = "";
+  wireLines(d, i => { say = PLATE_LINES[i]; const t = d.querySelector(".plate-trait"); t.classList.toggle("said", !!say);
+    t.textContent = say || `Top of the shelf: ${topOfShelf()?.title || ""}`; });
   const sync = () => {
     d.querySelector(".plate-four").innerHTML = [0, 1, 2, 3].slice(0, Math.min(4, shelf.length)).map(i => four[i] ? `<span>${cover(BY[four[i]])}</span>` : `<span class="gap"></span>`).join("");
     grid.querySelectorAll("[data-pick]").forEach(c => { const i = four.indexOf(c.dataset.pick);
@@ -3842,9 +4030,9 @@ function bookplate(four){
   };
   lay();
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
-  d.querySelector("#shareplate").onclick = e => sharePlate(e.target, four);
+  d.querySelector("#shareplate").onclick = e => sharePlate(e.target, four, say);
   d.querySelector("#copyplate").onclick = async e => {
-    const txt = `My ${APP} reader file: ${title}\nTop of my shelf: ${topOfShelf()?.title || ""}\nMy four: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
+    const txt = (say ? say + "\n\n" : "") + `My ${APP} reader file: ${title}\nTop of my shelf: ${topOfShelf()?.title || ""}\nMy four: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
     try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied ✓"; }
     catch(err){ e.target.textContent = "Couldn't copy. Screenshot instead."; }
   };
@@ -4270,6 +4458,7 @@ function refitDeck(){
 const DECK_RO = "ResizeObserver" in window ? new ResizeObserver(refitDeck) : null;
 document.fonts?.addEventListener?.("loadingdone", refitDeck);
 const byLine = b => `${b.author}${b.year ? " · " + yearN(b.year) : ""}`;
+const INVITE_AT = 8;   // nobody vouches for a shop on their first visit
 function drawDeck(area){
   area.innerHTML = `<div class="handline"></div><div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck"), handline = area.querySelector(".handline");
@@ -4300,7 +4489,9 @@ function drawDeck(area){
         <div class="hc-title h-display">That's today's hand.</div>
         <p class="hc-line">Five more tomorrow. Or keep going.</p>
         <button class="btn ghost" id="keepb">Keep browsing</button>
+        ${rankAll().length >= INVITE_AT ? `<button class="hc-invite" id="inviteb">Someone you'd trade shelves with? <b>Hand them an invitation.</b></button>` : ""}
       </div>`;
+      deckEl.querySelector("#inviteb")?.addEventListener("click", () => inviteSheet());
       deckEl.querySelector("#keepb").onclick = () => { handState().free = true; persist(); paint(); };
       return;
     }
@@ -4614,7 +4805,7 @@ function openSheet(b, { scrollBuy = false } = {}){
 
     <div class="actions">
       ${read ? `<button class="btn ghost" id="rerank">Re-rank it</button>` : `<button class="btn ghost" id="readb">I read it</button>`}
-      <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
+      ${read ? "" : `<button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : "Save it"}</button>`}
     </div>
 
     ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off. We'll steer around it.") : ""}
@@ -4637,7 +4828,8 @@ function openSheet(b, { scrollBuy = false } = {}){
       ${buyHtml(b)}
     </div>
 
-    <div style="display:flex;justify-content:center;margin-top:22px">
+    <div class="sharerow">
+      <button class="chip achip" id="sendb">Send it to someone</button>
       <button class="chip achip" id="likeb">More like this</button>
     </div>
     <div class="quietacts">
@@ -4688,8 +4880,9 @@ function openSheet(b, { scrollBuy = false } = {}){
     repaintHere();
     toastUndo(wasRead ? "Off your shelf" : "Off your saved list", () => { restoreShelf(sn); repaintHere(); });
   });
+  d.querySelector("#sendb").onclick = () => { close(); sendSheet(b, () => openSheet(b)); };
   d.querySelector("#likeb")?.addEventListener("click", () => {
-    close();
+    close(); parkPlacing();
     S.likeId = b.id; S.mode = "like"; S.genre = null; S.tab = "discover";
     buildDeck();
     S.view = "main"; render();
@@ -4700,16 +4893,11 @@ function openSheet(b, { scrollBuy = false } = {}){
     else muteAuthor(b);
     const v = document.querySelector(".view.main"); if(v) paintTab(v);
   });
-  d.querySelector("#saveb").onclick = async e => {
-    if(readSet().has(b.id)){
-      try { await navigator.clipboard.writeText(`I think this one has your name on it: ${b.title} by ${b.author}`);
-        e.target.textContent = "Copied ✓"; } catch(err){ e.target.textContent = "Screenshot it"; }
-      return;
-    }
+  d.querySelector("#saveb")?.addEventListener("click", e => {
     if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.unshift(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
       S.passes = S.passes.filter(x => x !== b.id);
       rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved"); bumpBadge(); }
-  };
+  });
 }
 
 /* ---------- the counter's notes: shared by the Library and Settings ---------- */
@@ -4748,7 +4936,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 15;   // moves with the shell cache in sw.js
+const VERSION = 16;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -4900,10 +5088,7 @@ async function saveBackup(){
     try { await navigator.share({ files:[file] }); return true; }
     catch(e){ if(e && e.name === "AbortError") return false; }
   }
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  saveFile(blob, name);
   return true;
 }
 
@@ -5145,12 +5330,13 @@ const SET_PAGES = {
   about: () => setPage("about", "About", () => { const os = platformOf(); return `
       <p class="setlead">A bookseller who gets to know you, and never minds how long you browse.</p>
       ${FEEDBACK_EMAIL ? setRow("Tell us", "What worked, what didn't. A person reads it.", `<a class="chip achip" data-feedback style="text-decoration:none" href="mailto:${esc(FEEDBACK_EMAIL)}?subject=${encodeURIComponent(APP + " feedback")}">Write</a>`) : ""}
+      ${setRow("Invite a friend", "For someone you'd trade books with.", `<button class="chip achip" data-invite>Invite</button>`)}
       ${isInstalled() ? "" : `<h3>Keep it on your home screen</h3>
       <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
         ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
         ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up in Your data first, then restore there.</p>` : ""}</div>`}
       <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>`; },
-    (on, redo, { d, draw }) => on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); })),
+    (on, redo, { d, draw, close }) => { on("[data-invite]", () => { close(); inviteSheet(SET_PAGES.about); }); on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); }); }),
 };
 
 /* ---------- boot ---------- */
@@ -5206,6 +5392,7 @@ async function boot(){
   S.tasteTitle = rankAll().length || S.saved.length || S.lifeAns.length ? localTasteTitle() : "";
   arriveIfNewDay(); BOOTED = true;
   render();
+  dropParam("from");
   if(sessionStorage.getItem("handed-restored")){ sessionStorage.removeItem("handed-restored"); toast("Restored. Everything's back in its place."); }
   if("serviceWorker" in navigator && location.protocol === "https:"){
     navigator.serviceWorker.register("sw.js").then(reg => {
@@ -5276,6 +5463,7 @@ async function loadCatalog2(){
     const v = document.querySelector(".view.main");
     if(v && S.tab === "discover") paintTab(v);
   }
+  SHELVED_ALL = true; openHanded();
 }
 /* Persisted ids are pruned only after the whole catalog has had its chance to load:
    pruning at boot would eat every shelf entry that lives in catalog2.json. */
