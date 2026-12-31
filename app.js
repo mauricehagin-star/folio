@@ -48,6 +48,9 @@ function freshState(){
     nsOrdered:true,                             // nightstand list stored in display (queue) order
     notes:{},                                   // id -> {text, d}: your marginalia, in your own words
     noteAsked:{},                               // id -> true once the note card was answered: kept or skipped (never twice)
+    noteTaught:false,                           // the one-time "why we ask" has been read
+    wordUse:{ notes:{}, life:{} },              // receipts: whose words were quoted on which books ({key: [book ids]})
+    lastVisit:"",                               // local date of the last visit, "YYYY-MM-DD": a new one opens on the threshold
     noteCtx:null,                               // {id, ret} while the note card is up: a reload offers it again
     hand:null,                                  // today's hand: {d:"YYYY-MM-DD", n, free}
     hintDay:null, hintOver:false,               // "Tap for more" shows on the very first hand, then never
@@ -172,13 +175,14 @@ const MARGIN_RULES = [
 
 /* ---------- persistence ---------- */
 let saveT = null;
+let SAVE_HALT = false;    // a restore has just written the file's state: nothing may save over it before the reload
 function saveNow(){
   clearTimeout(saveT); saveT = null;
-  try {
-    const { tagW, lifeW, ...keep } = S;
-    localStorage.setItem("folio-v1", JSON.stringify({ ...keep, stash: stashBooks() }));
-  } catch(e){}
+  if(SAVE_HALT) return;
+  try { localStorage.setItem("folio-v1", JSON.stringify({ ...packState(), stash: stashBooks() })); } catch(e){}
 }
+/* Everything worth keeping: the two weight tables are always rebuilt from the rest. */
+function packState(){ const { tagW, lifeW, ...keep } = S; return keep; }
 function persist(){
   clearTimeout(saveT);
   saveT = setTimeout(saveNow, 250);
@@ -199,6 +203,11 @@ function restore(){
     if(r && r.tiers) S = Object.assign(freshState(), r);
     // the counter's notes grew from one line to many: carry the old single note over
     if(r && r.hintOver === undefined && (r.swipes || 0) >= HAND_SIZE) S.hintOver = true;   // long past their first hand
+    if(r && r.noteTaught === undefined && Object.keys(S.notes || {}).length) S.noteTaught = true;
+    // an install from before visits were dated: its last hand is the best record of one
+    if(r && r.lastVisit === undefined) S.lastVisit = (r.hand && r.hand.d) || todayKey();
+    const wu = S.wordUse;
+    S.wordUse = { notes: (wu && wu.notes) || {}, life: (wu && wu.life) || {} };
     if(S.lifeNote && !(S.lifeNotes || []).includes(S.lifeNote)){ S.lifeNotes = [...(S.lifeNotes || []), S.lifeNote]; S.lifeNote = ""; }
   } catch(e){}
 }
@@ -419,6 +428,7 @@ function backRateHtml(b){
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
    direct product page. AFF holds affiliate tags — fill in later, links work without. */
 const AFF = { amazon: "" };   // e.g. "handed0a-20" once the affiliate account exists
+const FEEDBACK_EMAIL = "";   // where Settings > "Tell us" writes to; while it's empty the row isn't shown
 const AMAZON = "https://www.amazon.com";   // the one place the marketplace lives
 /* An ISBN is only linked when we can vouch for it, because the snapshot's numbers often
    belong to some other book. Two ways to earn that: be on the hand-checked premium shelf
@@ -703,53 +713,124 @@ function afterPlace(id, retView){
   else { S.view = "main"; render(); }
   toast(msg);
 }
-function saveNote(id, text){
+/* raw: what the microphone heard, kept beside the tidied words and never shown unless asked for. */
+function saveNote(id, text, raw){
   text = String(text || "").trim().slice(0, 600);
   if(!text) return false;
-  S.notes[id] = { text, d: Date.now() };
-  S.noteAsked[id] = true;
+  raw = String(raw || "").trim().slice(0, 1200);
+  S.notes[id] = { text, d: Date.now(), ...(raw && raw !== text ? { raw } : {}) };
+  S.noteAsked[id] = true; S.noteTaught = true;
   rebuildProfile(); refreshTasteTitle(); persist();
   return true;
 }
-function deleteNote(id){ delete S.notes[id]; rebuildProfile(); persist(); }
+function deleteNote(id){ delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
+const NOTE_KEPT = "Kept. That sharpens your next hands.";
+const TIDY_LINE = "Tidied for reading. Your meaning untouched.";
+/* ---------- tidying a voice note ----------
+   Speech arrives without capitals or full stops and with every "um" intact. This fixes
+   how it's set, never what it says: anything that could be a real word in its sentence
+   stays. So "you know" only goes when it's plainly an aside, a doubled word only when
+   the pair can't be grammar ("had had", "loved it it was" stay), and nothing is added
+   but capitals and a last full stop. Other languages get only those: "um" is a word in German. */
+const ABBREV = /(?:^|[\s(])(?:mr|mrs|ms|dr|st|vs|etc|no|vol|pp?|e\.g|i\.e)\.$/i;
+const LINKS = /(?:^|\s)(?:is|was|are|were|be|been|and|but|so|or|because|like|just|the|an?|my|of|to|in|with|felt|feels|really|very|it['\u2019]s|that['\u2019]s|i['\u2019]m)$/i;
+function tidyVoice(text, lang = navigator.language || "en"){
+  const said = String(text || "").replace(/\s+/g, " ").trim();
+  let t = said;
+  if(/^en\b/i.test(lang)){
+    // an aside leaves with its commas, unless one of them was holding two thoughts apart
+    const lift = (m, at, all) => { const before = all.slice(0, at);
+      return !before.trim() || /[.!?\u2026,;:]\s*$/.test(before) || LINKS.test(before) || !/,/.test(m) ? " " : ", "; };
+    t = t.replace(/(?:\s*,)?(?<![\w'\u2019-])(?:\s*)(?:[Uu]+[Mm]+|[Uu]+[Hh]+[Mm]*|[Ee]rm+)(?![\w'\u2019-])(?:\s*(?:,|\.{3}|\u2026))?/g,
+      (m, at, all) => /\bU[HM]+\b/.test(m) ? m : lift(m, at, all));   // UM is a university
+    t = t.replace(/\s+/g, " ").trim();
+    t = t.replace(/(^|[.!?]\s+)you know,\s+/gi, "$1");
+    t = t.replace(/,\s*you know,\s*/gi, (m, at, all) => {
+      const clause = all.slice(0, at).split(/[.!?;]/).pop().trim();
+      if(/\bknow$/i.test(clause) || /^(?:if|once|when|whenever|after|before|by|until|till|then|because|as|since|while|unless)\b/i.test(clause)) return m;
+      return lift(m, at, all);
+    });
+    t = t.replace(/\b((?:it|he|she|that|this|i) was|they were|it is|it['\u2019]s) you know (?=(?:really|very|so|pretty|quite|just|kind of|sort of|an?)\b)/gi, "$1 ");
+    t = t.replace(/(?<!\b(?:and|do|did|am|than|as|was|have|had|can|could|will|would) )\b(the|an?|i|i['\u2019]m|my|and|but|because)((?:,?\s+\1\b(?!['\u2019-]))+)/gi,
+      (m, w, rest) => /^(?:i|i['\u2019]m)$/i.test(w) || !/[A-Z]/.test(rest) ? w : m);   // The The is a band
+    t = t.replace(/\bi(?=$|[\s,.!?;:]|['\u2019](?:m|ve|ll|d)\b)(?!\.e\b)/g, "I");
+  }
+  t = t.replace(/\s+([,.!?;:])/g, "$1").replace(/,+(?=[.!?;:])/g, "").replace(/^[\s,;:]+/, "").replace(/[\s,;:]+$/, "").replace(/\s+/g, " ");
+  if(!/[\p{L}\p{N}]/u.test(t)) return said;   // nothing left but noise: hand back what was heard
+  const up = w => /\p{Lu}/u.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1);   // iPhone keeps its own shape
+  t = t.replace(/^\S+/, up);
+  t = t.replace(/([.!?])\s+(\p{Ll}\S*)/gu, (m, p, w, at, all) => {
+    const before = all.slice(0, at + 1);
+    return ABBREV.test(before) || /\.\.$/.test(before) ? m : p + " " + up(w);
+  });
+  return /[.!?\u2026]["'\u201D\u2019)]?$/.test(t) ? t : t + ".";
+}
 /* Voice first, honestly: the browser's own speech service, live transcript into the
-   field, text as the always-there fallback. No audio is kept — only your words. */
+   field, text as the always-there fallback. No audio is kept — only your words, tidied
+   when the microphone stops. What was typed is never touched. Returns stop(); stop.raw()
+   is the transcript as heard, or null when nothing in the field was spoken. */
 function speechCtor(){ return window.SpeechRecognition || window.webkitSpeechRecognition || null; }
-function wireMic(root, field){
+function wireMic(root, field, raw = null){
+  const line = root.querySelector("[data-tidied]");
+  let on = false;
+  const showLine = () => { if(line) line.hidden = !raw || on; };
+  field.addEventListener("input", () => { if(!field.value.trim()) raw = null; showLine(); });
+  showLine();
+  const idle = () => {}; idle.raw = () => raw;
   const btn = root.querySelector("[data-mic]");
-  if(!btn) return () => {};
+  if(!btn) return idle;
   const SRC = speechCtor();
-  if(!SRC){ btn.closest(".micarea")?.remove(); return () => {}; }
-  let rec = null, on = false, base = "";
+  if(!SRC){ btn.closest(".micarea")?.remove(); return idle; }
+  let rec = null, finish = null;
   const live = root.querySelector("[data-miclive]");
   const stop = () => {
-    on = false; btn.classList.remove("rec"); if(live) live.hidden = true;
+    const was = on; on = false;
+    if(was && finish) finish();
+    btn.classList.remove("rec"); if(live) live.hidden = true;
     const r = rec; rec = null;
     try { r && r.stop(); } catch(e){}
   };
+  stop.raw = () => raw;
   btn.onclick = () => {
     if(on){ stop(); return; }
-    try { rec = new SRC(); } catch(e){ return; }
+    let mine;
+    try { mine = rec = new SRC(); } catch(e){ return; }
     rec.lang = navigator.language || "en-US";
     rec.interimResults = true;
     rec.continuous = true;
-    base = field.value ? field.value.replace(/\s+$/, "") + " " : "";
-    rec.onresult = ev => {
+    const base = field.value ? field.value.replace(/\s+$/, "") + " " : "";
+    const rawBase = raw !== null ? raw + " " : base;
+    let heard = "", put = null;
+    const write = done => {
+      raw = (rawBase + heard).replace(/\s+/g, " ").trim();
+      let t = heard.trimStart();
+      if(done && t){
+        t = tidyVoice(t, rec?.lang || mine.lang);
+        // carrying on mid-sentence from something typed: no capital in the middle of it
+        if(base && !/[.!?\u2026]["'\u201D\u2019)]?\s*$/.test(base) && !/^(?:I\b|\p{Lu}{2})/u.test(t) && /^\p{Ll}/u.test(heard.trim())) t = t.charAt(0).toLowerCase() + t.slice(1);
+      }
+      put = field.value = (base + t).trimStart();
+      field.dispatchEvent(new Event("input"));
+    };
+    finish = () => { if(heard.trim()) write(true); };
+    mine.onresult = ev => {
+      if(rec !== mine && put !== null && field.value !== put) return;   // a late result never overwrites an edit
       let fin = "", inter = "";
       for(let i = 0; i < ev.results.length; i++){
         const r = ev.results[i];
         if(r.isFinal) fin += r[0].transcript; else inter += r[0].transcript;
       }
-      field.value = (base + fin + inter).replace(/\s+/g, " ").trimStart();
-      field.dispatchEvent(new Event("input"));
+      heard = (fin + inter).replace(/\s+/g, " ");
+      if(heard.trim()) write(rec !== mine);
     };
-    rec.onerror = stop;
-    rec.onend = stop;
+    mine.onerror = mine.onend = () => { if(rec === mine) stop(); };
     try { rec.start(); on = true; btn.classList.add("rec"); if(live) live.hidden = false; }
     catch(e){ stop(); }
   };
   return stop;
 }
+const QUILL_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.7"><path d="M20 4c-7.5.6-12.6 4.6-14 12.4"/><path d="M20 4c-.3 6.8-4.2 11-12.6 11.4"/><path d="M4.5 20c.4-1.8.8-2.8 1.5-3.8"/></svg>`;
+const SETTINGS_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M4 8h8.5M17.5 8H20M4 16h2.5M11.5 16H20"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></svg>`;
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2Z"/></svg>`;
 const MIC_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>`;
 function noteFieldHtml(val){
@@ -757,9 +838,12 @@ function noteFieldHtml(val){
   return `<div class="notewrap">
     ${sr ? `<div class="micarea"><button type="button" class="micbtn" data-mic aria-label="Record a voice note">${MIC_SVG}</button><span class="miclive" data-miclive hidden>listening\u2026</span></div>` : ""}
     <textarea data-notetext rows="${Math.min(9, Math.max(3, Math.ceil(String(val || "").length / 36) + 1))}" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
+    <p class="tidynote" data-tidied hidden>${TIDY_LINE}</p>
     ${sr ? `<p class="micnote">Transcription runs through your browser\u2019s speech service.</p>` : ""}
   </div>`;
 }
+/* The first note, and only the first, says why it's worth the thirty seconds. */
+const teachNote = () => S.noteTaught ? "" : `<p class="noteteach"><b>Why we ask.</b> Stars say how much. Your words say why, and why is what finds the next one.</p>`;
 
 /* ---------- taste engine ---------- */
 const LIFE_DOM = new Set();   // the life domains in play; a book truly about one gets the lift
@@ -1845,6 +1929,7 @@ function migrateDupes(){
     if(S.seeded[from]){ S.seeded[to] = true; delete S.seeded[from]; }
     if(S.savedMeta[from]){ S.savedMeta[to] ??= S.savedMeta[from]; delete S.savedMeta[from]; }
     for(const k of ["notes", "noteAsked", "shelvedAt"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
+    if(S.wordUse.notes[from]){ S.wordUse.notes[to] ??= S.wordUse.notes[from]; delete S.wordUse.notes[from]; }
     if(S.noteCtx?.id === from) S.noteCtx.id = to;
     delete S.extra[from]; delete BY[from];
   }
@@ -2370,6 +2455,13 @@ function setView(v){ S.view = v; render(); }
 /* A view can resolve state synchronously while painting (a queued duel that needs no
    question) and trigger a nested render. The sequence token lets the outer, stale
    pass detect that and skip appending its now-empty view on top of the fresh one. */
+const isLight = () => document.documentElement.getAttribute("data-theme") === "light";
+function setTheme(next){
+  const r = document.documentElement;
+  if(next === "dark") r.removeAttribute("data-theme"); else r.setAttribute("data-theme", "light");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", next === "light" ? "#F7EFDE" : "#0E1410");
+  try{ localStorage.setItem("handed-theme", next); }catch(e){}
+}
 let renderSeq = 0;
 function render(){
   const seq = ++renderSeq;
@@ -2382,19 +2474,59 @@ function render(){
   persist();
 }
 
+const spinesHtml = () => `<div class="spines" aria-hidden="true">${
+  [["#7C2F2A",52],["#235040",66],["#CDA54E",44],["#2A281D",60],["#7C2F2A",48],["#235040",70],["#7A5A1E",56]]
+    .map(([c,h],i) => `<i class="spine" style="background:${c};height:${h}px;animation-delay:${i*70}ms"></i>`).join("")}</div>`;
+/* How it works, in one place: under the splash and in Settings. Step three is the pledge. */
+const HOW = [
+  ["Shelve what you've read.", "Add your books, rank favorites in quick head-to-heads."],
+  ["Say why, in your words.", "Thirty seconds, voice or text. It sharpens everything."],
+  ["Get handed your next book.", "Picked for you, explained, and yours to buy anywhere: paper or audio, new or used, any store. Some links earn us a small commission. The app is free and always will be, and the recommendation never depends on where you buy."],
+];
+const howHtml = () => `<section class="how" aria-label="How ${APP} works">
+    <p class="howval">Your personal bookstore, with a bookseller who truly knows you.</p>
+    <ol>${HOW.map(([t, d]) => `<li><b>${t}</b><span>${d.replace("head-to-heads", `<em class="nw">$&</em>`)}</span></li>`).join("")}</ol></section>`;
+/* A new calendar day, by the reader's own date and nothing finer. It only ever greets
+   someone arriving at the shelves: a duel, a note or an open sheet is left in peace. */
+function arriveIfNewDay(){
+  const t = todayKey();
+  if(S.lastVisit === t) return false;
+  const due = !!S.lastVisit && S.view === "main" && !document.querySelector(".sheet");
+  S.lastVisit = t; persist();
+  if(due) S.view = "arrive";
+  return due;
+}
+document.addEventListener("visibilitychange", () => { if(!document.hidden && BOOTED && arriveIfNewDay()) render(); });
+let BOOTED = false;
+
 const VIEWS = {
   intro(el){
     el.classList.add("splash");
-    const spines = [["#7C2F2A",52],["#235040",66],["#CDA54E",44],["#2A281D",60],["#7C2F2A",48],["#235040",70],["#7A5A1E",56]]
-      .map(([c,h],i) => `<i class="spine" style="background:${c};height:${h}px;animation-delay:${i*70}ms"></i>`).join("");
     el.innerHTML = `
-      <div class="spines" aria-hidden="true">${spines}</div>
+      ${spinesHtml()}
       <div class="wordmark" style="font-size:30px">${APP}<span class="dot"></span></div>
       <p class="tagline">Like a friend would.</p>
       <button class="btn" id="go">Build my shelf</button>
-      <button class="btn quiet alt" id="skip">Just show me books</button>`;
+      <button class="btn quiet alt" id="skip">Just show me books</button>
+      ${howHtml()}`;
     el.querySelector("#go").onclick = () => setView("build");
     el.querySelector("#skip").onclick = () => { S.view = "main"; render(); };
+  },
+
+  /* the threshold: the first visit of a new day opens here, on the way to today's hand */
+  arrive(el){
+    el.classList.add("splash");
+    el.innerHTML = `
+      ${spinesHtml()}
+      <span class="kicker">${esc(new Date().toLocaleDateString(undefined, { weekday:"long", month:"long", day:"numeric" }))}</span>
+      <h1 class="h-display" style="font-size:30px;max-width:16ch">Today's hand is ready.</h1>
+      <p class="tagline" style="font-size:17px">${rankAll().length ? "Five books, picked with your shelf in mind." : "Five books to start from."}</p>
+      <button class="btn" id="openhand">See today's hand</button>`;
+    el.onclick = () => {   // anywhere will do
+      S.view = "main"; S.tab = "discover";
+      if(S.mode !== "foryou"){ S.mode = "foryou"; S.genre = null; S.likeId = null; buildDeck(); }
+      render();
+    };
   },
 
   /* add what you've read: real search + imports. No duels here — batch first, rank after. */
@@ -2592,6 +2724,7 @@ const VIEWS = {
       <span class="kicker">${esc(shortT(b.title))} is on the shelf</span>
       <h1 class="h-display" style="font-size:24px;max-width:22ch">${fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
       <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">Tell it like you would to a friend. We quote you back word for word.</p>
+      ${teachNote()}
       ${noteFieldHtml("")}
       <button class="btn" id="keepnote" disabled>Keep it</button>
       <button class="btn quiet" id="skipnote">Skip</button>`;
@@ -2600,14 +2733,15 @@ const VIEWS = {
     field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
     const stopMic = wireMic(el, field);
     const leave = () => {
-      stopMic(); NOTE_CTX = S.noteCtx = null; S.noteAsked[b.id] = true; persist();
+      stopMic(); NOTE_CTX = S.noteCtx = null; S.noteAsked[b.id] = true; S.noteTaught = true; persist();
       if(ctx.ret === "build") setView("build");
       else { S.view = "main"; render(); }
     };
     keep.onclick = () => {
-      if(!saveNote(b.id, field.value)) return;
+      stopMic();   // still listening? what was heard is tidied before it's kept
+      if(!saveNote(b.id, field.value, stopMic.raw())) return;
       leave();
-      toast("Kept. We\u2019ll quote you on it.");
+      toast(NOTE_KEPT);
     };
     el.querySelector("#skipnote").onclick = leave;
   },
@@ -2618,7 +2752,8 @@ const VIEWS = {
         <span class="brandcol"><span class="wordmark">${APP}<span class="dot"></span></span><span class="tagline-s">Like a friend would.</span></span>
         <span style="display:flex;gap:2px;align-items:center">
           <button class="btn quiet" id="addbk" style="padding:6px 10px;font-weight:600">+ Add</button>
-          <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 10px">${MOON_SVG}</button>
+          <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 8px">${MOON_SVG}</button>
+          <button class="btn quiet" id="settingsb" aria-label="Settings" style="padding:6px 8px">${SETTINGS_SVG}</button>
         </span>
       </div>
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
@@ -2628,13 +2763,8 @@ const VIEWS = {
         <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 19.5V5.6a1.1 1.1 0 0 1 1.1-1.1h2.6a1.1 1.1 0 0 1 1.1 1.1v13.9"/><path d="M9.3 19.5V7.4a1.1 1.1 0 0 1 1.1-1.1H13a1.1 1.1 0 0 1 1.1 1.1v12.1"/><path d="m14.9 7.9 2.5-.6a1.1 1.1 0 0 1 1.3.8l2.4 10.3-4 1.1Z"/><path d="M3.5 19.5h17"/></svg>Library</button>
       </nav>`;
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
-    el.querySelector("#themeb").onclick = () => {
-      const r = document.documentElement;
-      const next = r.getAttribute("data-theme") === "light" ? "dark" : "light";
-      if(next === "dark") r.removeAttribute("data-theme"); else r.setAttribute("data-theme", "light");
-      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", next === "light" ? "#F7EFDE" : "#0E1410");
-      try{ localStorage.setItem("handed-theme", next); }catch(e){}
-    };
+    el.querySelector("#themeb").onclick = () => setTheme(isLight() ? "dark" : "light");
+    el.querySelector("#settingsb").onclick = settingsSheet;
     el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); S.tab = t.dataset.tab; paintTab(el); });
     paintTab(el);
     if(S.saved.length) bumpBadge();
@@ -2831,7 +2961,8 @@ const TABS = {
     w.innerHTML = `
       <div class="scroll">
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
-          <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1></div>
+          <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1>
+          <button class="morelink filelink" id="fileb">How we know →</button></div>
         ${qn ? `<div class="pad" style="padding-top:0;padding-bottom:4px">
           <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b>, two at a time →</button></div>` : ""}
         ${all.length ? `
@@ -2912,8 +3043,9 @@ const TABS = {
             <div class="rowslide"><span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
               <div class="t">${esc(b.title)}</div>
               <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
-            </div>
+            </div>${t !== "nope" && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}</button>` : ""}
             </div>`;
+          row.querySelector("[data-quill]")?.addEventListener("click", () => noteSheet(b));
           const doRemove = b2 => {
             const sn = removeBook(b2.id);
             paintTab(w.closest(".view"));
@@ -2957,6 +3089,7 @@ const TABS = {
       toast(`${name} is back in the running.`);
       paintTab(w.closest(".view"));
     });
+    w.querySelector("#fileb").onclick = readerFile;
     w.querySelector("#runq")?.addEventListener("click", runQueue);
     w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
@@ -2967,18 +3100,13 @@ const TABS = {
       const input = lf.querySelector("input");
       const v = input.value.trim();
       if(!v) return;
-      S.lifeNotes = S.lifeNotes || [];
-      if(S.lifeNotes.length >= 8){ toast("The notes are full. Remove one to add another."); return; }
-      if(S.lifeNotes.some(n => n.toLowerCase() === v.toLowerCase())){ input.value = ""; toast("Already in the notes."); return; }
-      S.lifeNotes.push(v);
-      input.value = "";
-      rebuildProfile(); refreshTasteTitle(); persist();
-      paintTab(w.closest(".view"));
-      toast("Noted. We'll remember.");
+      const kept = addLifeNote(v);
+      if(kept !== "full") input.value = "";
+      if(kept === "kept") paintTab(w.closest(".view"));
+      toast(LIFE_SAY[kept]);
     };
     w.querySelectorAll("[data-ln]").forEach(x => x.onclick = () => {
-      S.lifeNotes.splice(+x.dataset.ln, 1);
-      rebuildProfile(); refreshTasteTitle(); persist();
+      dropLifeNote(+x.dataset.ln);
       paintTab(w.closest(".view"));
     });
     const gf = w.querySelector("#grfile2");
@@ -3591,6 +3719,7 @@ function drawDeck(area){
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
     if(next.length){
       noteShown(next[0]); FACED = next[0];
+      if(BY[next[0]]) tallyWords(BY[next[0]], frontTeaser(BY[next[0]], { hunch: S.hunches.includes(next[0]) }));
       if((BY[next[0]] && evidenceFor(BY[next[0]], { hunch: S.hunches.includes(next[0]) }))?.kind === "note") spendQuote(BY[next[0]]);
       persist();
     }
@@ -3713,6 +3842,7 @@ function drawDeck(area){
           whyAsked = true;
           const why = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager, noBook: !!b.sell });
           c.querySelector("[data-why]").innerHTML = why;
+          tallyWords(b, why);
           if(!why) c.querySelector(".whyk").style.display = "none";
           requestAnimationFrame(updFade);
         });
@@ -3838,7 +3968,7 @@ function sheetDistHtml(b){
       return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>`;
 }
 /* A small sheet to add, edit or delete the note on one book. */
-function noteSheet(b){
+function noteSheet(b, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const cur = (S.notes || {})[b.id];
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -3846,7 +3976,9 @@ function noteSheet(b){
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
     <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(shortT(b.title))}</h3>
     <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Tell it like you would to a friend. We quote you back word for word.</p>
+    ${teachNote()}
     ${noteFieldHtml(cur ? cur.text : "")}
+    ${cur?.raw ? `<div class="asheard"><button class="morelink" data-heard aria-expanded="false">See it as spoken</button><p data-rawtext hidden>${esc(cur.raw)}</p></div>` : ""}
     <div class="actions" style="margin-top:14px">
       ${cur ? `<button class="btn ghost" data-delnote>Delete it</button>` : ""}
       <button class="btn" data-keepnote ${cur ? "" : "disabled"}>Keep it</button>
@@ -3855,16 +3987,22 @@ function noteSheet(b){
   const field = d.querySelector("[data-notetext]");
   const keep = d.querySelector("[data-keepnote]");
   field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
-  const stopMic = wireMic(d, field);
+  const stopMic = wireMic(d, field, cur?.raw || null);
   const repaintYou = () => { const v = document.querySelector(".view.main"); if(v && S.tab === "you") paintTab(v); };
-  const close = () => { stopMic(); veil.remove(); d.remove(); };
+  const close = () => { stopMic(); veil.remove(); d.remove(); back?.(); };   // opened from a book: back to that book
+  d.querySelector("[data-heard]")?.addEventListener("click", e => {
+    const p = d.querySelector("[data-rawtext]"); p.hidden = !p.hidden;
+    e.target.setAttribute("aria-expanded", String(!p.hidden));
+    e.target.textContent = p.hidden ? "See it as spoken" : "Hide it";
+  });
   veil.onclick = close;
   d.querySelector(".sheetx").onclick = close;
   d.querySelector(".grab").onclick = close;
   keep.onclick = () => {
-    if(!saveNote(b.id, field.value)) return;
+    stopMic();
+    if(!saveNote(b.id, field.value, stopMic.raw())) return;
     close(); repaintYou();
-    toast("Kept. We\u2019ll quote you on it.");
+    toast(NOTE_KEPT);
   };
   d.querySelector("[data-delnote]")?.addEventListener("click", () => {
     deleteNote(b.id); close(); repaintYou();
@@ -3875,7 +4013,9 @@ function noteSheet(b){
 
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
-  const read = readSet().has(b.id);
+  const read = readSet().has(b.id), note = (S.notes || {})[b.id];
+  const why = whyHtml(b, { hunch: S.hunches.includes(b.id) });
+  tallyWords(b, why);
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
@@ -3887,7 +4027,7 @@ function openSheet(b, { scrollBuy = false } = {}){
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
         ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished. It won't be dealt again.</div>` : ""}
-        ${read ? `<button class="chip achip" id="noteb" style="margin-top:9px;font-size:12.5px">${(S.notes || {})[b.id] ? "✎ Edit your note" : "✎ Add a note"}</button>` : ""}
+        ${read && !note ? `<button class="chip achip" id="noteb" style="margin-top:9px;font-size:12.5px">${QUILL_SVG}Add a note</button>` : ""}
       </div>
     </div>
 
@@ -3896,13 +4036,21 @@ function openSheet(b, { scrollBuy = false } = {}){
       <button class="btn" id="saveb">${S.saved.includes(b.id) ? "Saved ✓" : read ? "Share it" : "Save it"}</button>
     </div>
 
+    ${note ? `<h3>Your words</h3>
+    <blockquote class="mynote"><p>${esc(note.text)}</p>
+      <footer><span>${[note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
+
     <h3>Why you</h3>
-    <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
+    <div class="whylive" id="why">${why}</div>
 
     <div data-jacket></div>
     <div data-shdist>${sheetDistHtml(b)}</div>
 
+    <h3>What readers tell us <span class="mocktag">Preview</span></h3>
+    <p class="readersay">Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.</p>
+
     <h3 id="buy">Get a copy</h3>
+    <p class="pledge">Buy it anywhere. Some links earn us a small commission; the pick never depends on it.</p>
     <div class="prices compact">
       ${buyHtml(b)}
     </div>
@@ -3942,7 +4090,7 @@ function openSheet(b, { scrollBuy = false } = {}){
   });
   d.querySelector("#readb")?.addEventListener("click", () => { close();
     tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
-  d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b); });
+  d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b, () => openSheet(b)); });
   d.querySelector("#undnfb")?.addEventListener("click", () => {
     unDnf(b.id); close();
     repaintHere();
@@ -3979,6 +4127,280 @@ function openSheet(b, { scrollBuy = false } = {}){
       S.passes = S.passes.filter(x => x !== b.id);
       rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved"); bumpBadge(); }
   };
+}
+
+/* ---------- the counter's notes: shared by the Library and Settings ---------- */
+const LIFE_SAY = { kept:"Noted. We'll remember.", full:"The notes are full. Remove one to add another.", twin:"Already in the notes." };
+function addLifeNote(v){
+  S.lifeNotes = S.lifeNotes || [];
+  if(S.lifeNotes.length >= 8) return "full";
+  if(S.lifeNotes.some(n => n.toLowerCase() === v.toLowerCase())) return "twin";
+  S.lifeNotes.push(v);
+  rebuildProfile(); refreshTasteTitle(); persist();
+  return "kept";
+}
+function dropLifeNote(i){
+  const [gone] = S.lifeNotes.splice(i, 1);
+  delete S.wordUse.life[gone];
+  rebuildProfile(); refreshTasteTitle(); persist();
+}
+
+/* ---------- receipts: when the reader's own words are really quoted ----------
+   Counted from the line that was shown, not from what the engine meant to say: a note is
+   used on a book when its quote is there on the card, its back or its sheet. Each book
+   counts once, however often it's looked at. */
+function tallyWords(b, html){
+  if(!html) return;
+  const mark = (at, key) => { const l = at[key] = at[key] || []; if(!l.includes(b.id)){ l.push(b.id); persist(); } };
+  const said = q => q && html.includes(`\u201C${esc(q)}\u201D`);
+  for(const [id, n] of Object.entries(S.notes || {})) if(id !== b.id && said(noteSnippet(n && n.text))) mark(S.wordUse.notes, id);
+  (S.lifeNotes || []).forEach(n => { if(said(cutWords(n, 48))) mark(S.wordUse.life, n); });
+  S.lifeAns.map(askNow).forEach(a => { if(a.line && html.includes(`<b>${esc(a.line)}</b>`)) mark(S.wordUse.life, a.label); });
+}
+function usedLine(ids){
+  const n = (ids || []).length; if(!n) return "";
+  const last = BY[ids[n - 1]], t = last ? esc(shortT(last.title)) : "";
+  return n === 1 ? (t ? `Quoted once, for ${t}.` : "Quoted once.")
+    : t ? `Quoted for ${t} and ${n - 1} more.` : `Quoted on ${n} books.`;
+}
+
+/* ---------- sheets that are whole pages: Settings and the reader file ---------- */
+function pageSheet(cls, label, head){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
+  const veil = document.createElement("div"); veil.className = "sheetveil";
+  const d = document.createElement("div"); d.className = "sheet pagesheet " + cls;
+  d.setAttribute("role", "dialog"); d.setAttribute("aria-label", label);
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="pagehead">${head}</div><div class="inner"></div>`;   // the head stays put, so nothing scrolls behind the ×
+  const close = () => { veil.remove(); d.remove(); };
+  veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = close;
+  app.append(veil, d);
+  return { d, inner: d.querySelector(".inner"), close };
+}
+
+/* ---------- the reader file: receipts ----------
+   Everything we think we know, each with the books or the words it came from. A lean
+   or a thread that can't name its evidence isn't on the page. */
+const AX_SAY = [
+  ["You like a book that leaves a light on.", "You don't flinch from the dark ones."],
+  ["You like a story with both feet on the ground.", "You're happiest when the world tilts a little."],
+  ["You read to find out what happens next.", "You'll follow a good sentence anywhere."],
+  ["You like a book that gets moving.", "You lean toward books that earn their endings."],
+];
+function listNames(names, max = 2, and = "and"){
+  const n = names.length;
+  if(n <= 1) return names.join("");
+  if(n <= max) return names.slice(0, -1).join(", ") + ` ${and} ` + names[n - 1];
+  return names.slice(0, max).join(", ") + ` and ${n - max} more`;
+}
+const titlesOf = (books, max) => listNames(books.map(b => esc(shortT(b.title))), max);
+const threadName = t => { const s = t === "sci-fi" ? t : t.replace(/-/g, " "); return s.charAt(0).toUpperCase() + s.slice(1); };
+function fileLeans(){
+  const pool = [...S.tiers.loved, ...S.tiers.fine, ...S.saved].map(id => BY[id]).filter(b => b && b.axes);
+  return S.ax.map((v, i) => ({ v, i, hi: v > .5, off: Math.abs(v - .5) }))
+    .filter(x => x.off >= .08)
+    .map(x => ({ ...x, on: pool.filter(b => x.hi ? b.axes[x.i] >= .6 : b.axes[x.i] <= .4) }))
+    .filter(x => x.on.length).sort((a, z) => z.off - a.off)
+    .map(x => ({ say: AX_SAY[x.i][+x.hi], from: `Going by ${titlesOf(x.on, 2)}.` }));
+}
+function fileThreads(){
+  const pool = [...S.tiers.loved, ...S.tiers.fine, ...S.saved].map(id => BY[id]).filter(Boolean);
+  return Object.keys(S.tagW).filter(t => !GENERIC_TAGS.has(t) && shelfW(t) > .8).sort((a, z) => shelfW(z) - shelfW(a))
+    .map(t => ({ t, on: pool.filter(b => (b.tags || []).includes(t)) })).filter(x => x.on.length > 1)   // once is a book, twice is a thread
+    .slice(0, 5).map(x => ({ say: esc(threadName(x.t)), from: titlesOf(x.on, 3) }));
+}
+/* Does this note move the profile, or only wait to be quoted? The page says which. */
+const noteWorks = (id, text) => MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id)));
+function readerFile(){
+  rebuildProfile();
+  const { d, inner, close } = pageSheet("filesheet", "Reader file", `<span class="kicker">Reader file</span>`);
+  const row = (say, from) => `<div class="filerow"><b>${say}</b><small>${from}</small></div>`;
+  const leans = fileLeans(), threads = fileThreads();
+  const uses = id => (S.wordUse.notes[id] || []).length;
+  const noted = Object.entries(S.notes || {}).filter(([id, n]) => BY[id] && n && n.text)
+    .sort((a, z) => uses(z[0]) - uses(a[0]) || (z[1].d || 0) - (a[1].d || 0));
+  const life = [...(S.lifeNotes || []).map(n => [n, n]), ...S.lifeAns.map(a => [a.label, a.label])];
+  const words = noted.slice(0, 6).map(([id, n]) => `<button class="wordrow" data-w="${esc(id)}">
+      <q>${esc(notePreview(n.text))}</q>
+      <small>On ${esc(shortT(BY[id].title))}. ${usedLine(S.wordUse.notes[id])
+        || (noteWorks(id, n.text) ? "Already steering your picks. Not quoted yet." : "On file for the right book.")}</small></button>`)
+    .concat(life.map(([t, k]) => `<div class="wordrow"><q>${esc(t)}</q>
+      <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));
+  const dn = (S.dnf || []).map(id => BY[id]).filter(Boolean), no = S.tiers.nope.map(id => BY[id]).filter(Boolean), mu = S.mutedAuthors || [];
+  const strong = [
+    dn.length && row(`You set down ${titlesOf(dn, 2)}.`, "Our loudest hint. We steer away from more like it."),
+    no.length && row(`${titlesOf(no, 2)}: not for you.`, "We lean the other way."),
+    mu.length && row(`No more ${listNames(mu.map(esc), 3, "or")}.`, "Your word is final. Change it in Settings."),
+    S.compLog.length && row(`You've settled ${S.compLog.length === 1 ? "one head-to-head" : S.compLog.length + " head-to-heads"}.`, "They set the order of your shelf."),
+  ].filter(Boolean);
+  // the book most worth a first note: the highest one without
+  const ask = noted.length ? null : BY[[...S.tiers.loved, ...S.tiers.fine].find(id => BY[id])];
+  const any = leans.length || threads.length || words.length || strong.length || ask;
+  inner.innerHTML = `
+    <h2 class="h-display filetitle" data-tastetitle>${esc(S.tasteTitle || "still reading you\u2026")}</h2>
+    ${any ? "" : `<p class="muted fileline">Nothing on file yet. Shelve a few books and the receipts collect here.</p>
+      <button class="btn" data-addbooks style="margin-top:18px">Add books</button>`}
+    ${leans.length ? `<h3>How you read</h3>${leans.map(x => row(x.say, x.from)).join("")}` : ""}
+    ${threads.length ? `<h3>What keeps turning up</h3>${threads.map(x => row(x.say, x.from)).join("")}` : ""}
+    ${words.length || ask ? `<h3>Your words at work</h3>${words.join("")}` : ""}
+    ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."} Tell us why ${esc(shortT(ask.title))} landed and watch it get used.</p>
+      <button class="chip achip" data-firstnote style="margin-top:10px">${QUILL_SVG}Add a note</button>` : ""}
+    ${strong.length ? `<h3>Said plainly</h3>${strong.join("")}` : ""}
+    <p class="ondevice">Everything lives on this device.</p>`;
+  inner.querySelectorAll("[data-w]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.w], readerFile));
+  inner.querySelector("[data-firstnote]")?.addEventListener("click", () => noteSheet(ask, readerFile));
+  inner.querySelector("[data-addbooks]")?.addEventListener("click", () => { close(); S.addFrom = S.tab; setView("build"); });
+  return d;
+}
+
+/* ---------- backup: one sealed file, for restoring ----------
+   Not a data export: a header, a checksum and an encoded blob that only Restore reads.
+   Line one names the format and its version, so a later app can still open an older file. */
+const BACKUP_V = 1, BACKUP_HEAD = "HANDED-BACKUP/";
+const BACKUP_BAD = { alien:"That isn't a Handed backup.", broken:"That backup is damaged, so we left your shelf alone.",
+  newer:"That backup is from a newer Handed. Reload the app, then try again." };
+function fnv(str){ let h = 0x811c9dc5; for(let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 0x01000193); return (h >>> 0).toString(16).padStart(8, "0"); }
+function packBackup(){
+  const bytes = new TextEncoder().encode(JSON.stringify({ v: BACKUP_V, at: Date.now(), state: packState() }));
+  let bin = "";
+  for(let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  const body = btoa(bin);
+  return `${BACKUP_HEAD}${BACKUP_V}\n${fnv(body)}\n${body}\n`;
+}
+/* The state inside a backup, or a throw whose message is a key of BACKUP_BAD. */
+function readBackup(text){
+  const [head, sum, ...rest] = String(text || "").trim().split(/\r?\n/), v = head.startsWith(BACKUP_HEAD) ? +head.slice(BACKUP_HEAD.length) : 0;
+  if(!Number.isInteger(v) || v < 1) throw new Error("alien");
+  if(v > BACKUP_V) throw new Error("newer");
+  const body = rest.join("");
+  let st;
+  try {
+    if(fnv(body) !== sum) throw 0;
+    st = JSON.parse(new TextDecoder("utf-8", { fatal:true }).decode(Uint8Array.from(atob(body), c => c.charCodeAt(0)))).state;
+    if(!["loved", "fine", "nope"].every(t => Array.isArray(st.tiers[t]))) throw 0;
+  } catch(e){ throw new Error("broken"); }
+  // only fields this app knows, each of the kind it expects; whatever was mid-air stays behind
+  const kind = x => Array.isArray(x) ? "list" : typeof x, out = freshState();
+  for(const k of Object.keys(out)) if(out[k] !== null && k in st && st[k] !== null && kind(st[k]) === kind(out[k])) out[k] = st[k];
+  if(st.hand && typeof st.hand.d === "string") out.hand = { d: st.hand.d, n: +st.hand.n || 0, free: !!st.hand.free };
+  if(typeof st.hintDay === "string") out.hintDay = st.hintDay;
+  if(st.pending && out.tiers[st.pending.tier] && !out.tiers[st.pending.tier].includes(st.pending.id)) out.tiers[st.pending.tier].push(st.pending.id);
+  return Object.assign(out, { view:"main", tab:"you", mode:"foryou", deck:[], deckPos:0, hunches:[], lastVisit: todayKey() });
+}
+function restoreBackup(st){
+  try { localStorage.setItem("folio-v1", JSON.stringify(st)); }
+  catch(e){ return false; }
+  SAVE_HALT = true;
+  try { sessionStorage.setItem("handed-restored", "1"); } catch(e){}
+  location.reload();   // boot is the one path that knows how to bring a saved shelf up
+  return true;
+}
+async function saveBackup(){
+  const name = `handed-backup-${todayKey()}.handed`, blob = new Blob([packBackup()], { type:"application/octet-stream" });
+  const file = new File([blob], name, { type: blob.type });
+  // an installed iPhone app can't download, but its share sheet has Save to Files
+  if(platformOf() !== "desktop" && navigator.canShare && navigator.canShare({ files:[file] })){
+    try { await navigator.share({ files:[file] }); return true; }
+    catch(e){ if(e && e.name === "AbortError") return false; }
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return true;
+}
+
+/* ---------- the home screen ---------- */
+let INSTALL_ASK = null;   // Chrome's own install prompt, held until the reader asks for it
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); INSTALL_ASK = e; });
+addEventListener("appinstalled", () => { INSTALL_ASK = null; });
+const isInstalled = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+function platformOf(){
+  const ua = navigator.userAgent;
+  if(/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return "ios";
+  return /Android/.test(ua) ? "android" : "desktop";
+}
+const INSTALL_STEPS = {
+  ios: ["Open Handed in Safari and tap Share.", "Choose Add to Home Screen."],
+  android: ["Open your browser's menu, the three dots.", "Choose Install app or Add to Home screen."],
+  desktop: ["Open Handed on your phone.", "Add it to your home screen from the browser's menu."],
+};
+
+/* ---------- settings ---------- */
+function settingsSheet(){
+  const { d, inner, close } = pageSheet("setsheet", "Settings", `<h2 class="h-display">Settings</h2>`);
+  const set = (name, line, act) => `<div class="setrow"><div class="ipn"><b>${name}</b>${line ? `<small>${line}</small>` : ""}</div>${act || ""}</div>`;
+  const say = msg => { d.querySelector("[data-bkmsg]").textContent = msg; };
+  const draw = () => {
+    const at = inner.scrollTop, mu = S.mutedAuthors || [], os = platformOf();
+    const chips = [...S.lifeAns.map((a, i) => ["sa", i, a.label]), ...(S.lifeNotes || []).map((n, i) => ["sn", i, n])];
+    inner.innerHTML = `
+      ${set("Theme", "", `<span class="themepick"><button class="chip" data-theme-to="dark" aria-pressed="${!isLight()}">Green</button><button class="chip" data-theme-to="light" aria-pressed="${isLight()}">Cream</button></span>`)}
+      ${set("Reader file", "What we know about your taste, and how.", `<button class="chip achip" data-file>Open</button>`)}
+
+      <h3>The counter's notes</h3>
+      <p class="muted setline">${chips.length ? "What we keep in mind. Tap one to forget it." : "Anything we should know about you?"}</p>
+      ${chips.length ? `<div class="tagrow">${chips.map(([k, i, t]) => `<button class="chip" data-${k}="${i}" aria-label="Forget: ${esc(t)}">${esc(t)} <span style="opacity:.7">\u00D7</span></button>`).join("")}</div>` : ""}
+      <form data-lform><input type="text" class="lnotein" autocomplete="off" aria-label="Add to the counter's notes" placeholder="e.g. &#8220;I do triathlons&#8221;"><button class="chip achip" style="flex:none">Keep it</button></form>
+
+      <h3>Muted authors</h3>
+      ${mu.length ? mu.map((a, i) => set(esc(a), "", `<button class="chip achip" data-um="${i}" aria-label="Unmute ${esc(a)}">Unmute</button>`)).join("")
+        : `<p class="muted setline">Nobody. You can mute an author from any of their books.</p>`}
+
+      <h3>Backup</h3>
+      ${set("Backup", "One file, to restore from later.", `<button class="chip achip" data-backup>Back up</button>`)}
+      ${set("Restore", "Puts a backup in place of what's here.", `<label class="chip achip" style="cursor:pointer">Choose file<input type="file" data-restore hidden></label>`)}
+      <div class="setline" data-bkmsg role="status"></div>
+
+      ${isInstalled() ? "" : `<h3>On your home screen</h3>
+      <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
+        ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
+        ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up here first, then restore there.</p>` : ""}</div>`}
+
+      ${FEEDBACK_EMAIL ? `<h3>Feedback</h3>
+      ${set("Tell us", "What worked, what didn't.", `<a class="chip achip" data-feedback style="text-decoration:none" href="mailto:${esc(FEEDBACK_EMAIL)}?subject=${encodeURIComponent(APP + " feedback")}">Write</a>`)}` : ""}
+
+      <h3>How ${APP} works</h3>
+      <div class="setcard">${howHtml()}</div>
+
+      <h3>About</h3>
+      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><i>Like a friend would.</i></p>
+      <p class="ondevice">Everything lives on this device.</p>`;
+    inner.scrollTop = at;
+    const on = (q, fn) => inner.querySelectorAll(q).forEach(x => x.addEventListener("click", () => fn(x)));
+    const redo = () => { draw(); repaintHere(); };
+    on("[data-theme-to]", x => { setTheme(x.dataset.themeTo); draw(); });
+    on("[data-file]", () => { close(); readerFile(); });
+    on("[data-sn]", x => { dropLifeNote(+x.dataset.sn); redo(); });
+    on("[data-sa]", x => { const [gone] = S.lifeAns.splice(+x.dataset.sa, 1); delete S.wordUse.life[gone.label];
+      rebuildProfile(); refreshTasteTitle(); persist(); redo(); });
+    on("[data-um]", x => { const name = S.mutedAuthors[+x.dataset.um]; unmuteAuthor(name); redo(); toast(`${name} is back in the running.`); });
+    inner.querySelector("[data-lform]").onsubmit = e => {
+      e.preventDefault();
+      const f = e.target.querySelector("input"), v = f.value.trim(); if(!v) return;
+      const kept = addLifeNote(v);
+      if(kept !== "full") f.value = "";
+      if(kept === "kept") redo();
+      toast(LIFE_SAY[kept]);
+    };
+    on("[data-backup]", async () => { if(await saveBackup()) say("Backed up. Keep that file somewhere safe."); });
+    // no accept filter: phones gray out a file type they've never heard of. The header decides.
+    inner.querySelector("[data-restore]").onchange = async e => {
+      const f = e.target.files[0]; e.target.value = ""; if(!f) return;
+      let st;
+      try { st = readBackup(await f.text()); } catch(err){ say(BACKUP_BAD[err.message] || BACKUP_BAD.broken); return; }
+      const go = () => { if(!restoreBackup(st)) say("There wasn't room to restore it. Nothing changed."); };
+      if(!rankAll().length && !S.saved.length && !Object.keys(S.notes).length){ go(); return; }
+      const n = st.tiers.loved.length + st.tiers.fine.length + st.tiers.nope.length, box = d.querySelector("[data-bkmsg]");
+      const books = k => `${k} book${k === 1 ? "" : "s"}`;
+      box.innerHTML = `<p>This backup has ${books(n)} on the shelf. It replaces the ${books(rankAll().length)} here now.</p>
+        <span class="tagrow"><button class="chip achip" data-rgo>Restore it</button><button class="chip" data-rno>Keep what's here</button></span>`;
+      box.querySelector("[data-rgo]").onclick = go;
+      box.querySelector("[data-rno]").onclick = () => { box.innerHTML = ""; };
+    };
+    on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); });
+  };
+  draw();
+  return d;
 }
 
 /* ---------- boot ---------- */
@@ -4030,7 +4452,9 @@ async function boot(){
   if(S.view !== "build") S.addFrom = null;
   rebuildProfile();
   S.tasteTitle = rankAll().length || S.saved.length || S.lifeAns.length ? localTasteTitle() : "";
+  arriveIfNewDay(); BOOTED = true;
   render();
+  if(sessionStorage.getItem("handed-restored")){ sessionStorage.removeItem("handed-restored"); toast("Restored. Everything's back in its place."); }
   if("serviceWorker" in navigator && location.protocol === "https:"){
     navigator.serviceWorker.register("sw.js").catch(() => {});
     /* when a new version takes control, swap to it right away (once per load,

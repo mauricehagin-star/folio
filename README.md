@@ -10,6 +10,9 @@
 - **The counter asks.** Now and then one question is dealt into the deck ("When you're not reading, where would we find you?"). Answers, plus a free-text note ("I do triathlons"), feed a life-context channel that visibly re-deals the shelves.
 - **Today's hand.** Each day the "For you" deal opens as a hand of five (a line under the tabs reads *Hand 2 of 5 · today*), and after the fifth a closing card says so plainly, with **Keep browsing** as a first-class way to continue. Honest on purpose: no streaks, no guilt, and a missed day is simply never mentioned; tomorrow deals a new hand. Box sets, omnibuses and study bibles are held off the deck entirely (their inflated averages otherwise crowd out real books); they stay searchable.
 - **Your reader file.** The full stack rank, taste axes, a living taste label, and a shareable bookplate: choose your four from the picker inside it, then **Share the card** renders a real PNG (drawn on canvas, cover art where licensing allows and painted spines where it doesn't) through the system share sheet.
+- **The threshold.** The first visit of a new calendar day opens on a quiet page that leads into today's hand. It goes by the reader's local date and nothing finer.
+- **The receipts.** "How we know" in the Library opens the reader file: each lean and thread with the books it came from, the reader's own words with a count of the books they were really quoted on, and the plain signals (set down, not for me, muted).
+- **Settings.** Theme, the counter's notes, muted authors, Backup and Restore, home-screen steps, how Handed works. The feedback row stays hidden until `FEEDBACK_EMAIL` in `app.js` is set.
 
 ## What's real
 
@@ -22,6 +25,8 @@
 - Goodreads CSV import (goodreads.com → My Books → Import/Export).
 - **Shelf-photo / screenshot import**: drop a photo of a shelf or a screenshot of any list and titles are read **on-device** (vendored [tesseract.js](https://github.com/naptha/tesseract.js), nothing leaves the phone), then matched against Open Library with a confirm step. The OCR runtime (~14 MB in `vendor/`) loads lazily on first use and is cached by the service worker; clean screenshots read near-perfectly, angled shelf photos are best-effort.
 - Buy links: Amazon as **Paper · Audio**, Bookshop.org for new copies, AbeBooks and ThriftBooks for used (usually cheapest), plus a WorldCat library lookup. Paper is a direct product page (ISBN-10 = ASIN) only when the ISBN is vouched for: the premium shelf's own isbn10, or a number whose Open Library title matched the book. Everything else is a title + author search, which can't open the wrong book; Audio always searches Audible. All Amazon links come from `amazonLink()` in `app.js`; the marketplace is the `AMAZON` constant and the affiliate tag goes in `AFF`.
+- Voice notes are tidied on the device by `tidyVoice()`: capitals, a last full stop, clear fillers and stutters out. It never adds or guesses; anything that could be a real word stays, and the transcript as heard is kept beside the tidied text. Typed notes are left alone.
+- Backup is one `.handed` file: a version header, a checksum and an encoded blob, made for Restore and nothing else. It is encoded, not encrypted.
 - Everything persists in `localStorage`. Installable as a PWA (Add to Home Screen) and works offline once loaded.
 
 ## Run it
@@ -38,7 +43,7 @@ Deploys to GitHub Pages automatically on push to `main` (see `.github/workflows/
 
 ### Where marginalia is headed
 
-Marginalia is the long game: everyone records their thirty seconds for a selfish reason (your own recommendations get sharper) and nobody has to publish anything. In a future backend, those private notes aggregate across readers as themes with counts ("From 214 readers' private notes: the word that keeps coming up is *devastating*"), surfacing only past a k-threshold of independent notes (25+), and never quoting any individual reader to anyone else. If enough readers record, public reviews stop being necessary at all. This build is single-player by design and shows no aggregate numbers: inventing them would be staged data, and this app never does that; today your words come back only to you, verbatim, in your own whys.
+Marginalia is the long game: everyone records their thirty seconds for a selfish reason (your own recommendations get sharper) and nobody has to publish anything. In a future backend, those private notes aggregate across readers as themes with counts ("From 214 readers' private notes: the word that keeps coming up is *devastating*"), surfacing only past a k-threshold of independent notes (25+), and never quoting any individual reader to anyone else. If enough readers record, public reviews stop being necessary at all. This build is single-player by design: book sheets carry a labeled preview of the section ("Based on 0 recordings so far") and no aggregate numbers: inventing them would be staged data, and this app never does that; today your words come back only to you, verbatim, in your own whys.
 
 
 - A year in books. The data layer is ready for it now: every shelf placement (`shelvedAt`), save (`savedMeta`), marginalia note and comparison carries a timestamp, so December can replay the year (what you shelved, what you loved, your own words about it) without any new recording. The review itself ships when a year's worth of readers have a year to look back on.
