@@ -1,6 +1,6 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v9";
+const SHELL = "handed-shell-v10";
 const COVERS = "handed-covers-v1";
 const COVERS_MAX = 240;              // opaque responses count heavily against the storage quota: keep the recent ones
 const VENDOR = "handed-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)

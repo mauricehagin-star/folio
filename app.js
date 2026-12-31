@@ -172,6 +172,13 @@ const MARGIN_RULES = [
   [/slow burn|slow but worth|worth the patience/i, { ax:[3,.06] }],
   [/dragged|too long|a slog|lost me/i, { fineOnly:true, tags:-.15, ax:[3,-.04] }],
 ];
+/* Praise for the PROSE belongs to whoever wrote it, so it follows the author to their other
+   books. Read clause by clause: "the writing was clumsy" is about the writing, not for it. */
+const PROSE_RE = /\b(?:sentences|every sentence|prose|(?:the|her|his|their|such|(?:\w+(?:ful|ous|ant|ing))) writing(?! (?:an?|his|her|their|process|desk|on the wall)\b)|(?:beautifully|gorgeously|brilliantly|wonderfully|exquisitely|elegantly|superbly|well|so)[ -]written|writes (?:so|like|beautifully|with))\b/i;
+const PROSE_KNOCK = /\b(?:not|never|no|nothing|without|despite|hat(?:e|ed)|dislik\w*|bad|badly|poor|poorly|weak|worse|worst|awful|terrible|clunky|clumsy|flat|dull|stiff|awkward|choppy|dry|lazy|boring|bored|repetitive|annoy\w*|irritat\w*|distract\w*|dragged|slog|over(?:wrought|written|done)|purple|pretentious|okay|ok|fine|average|plain|meh|so-so|struggled|skimmed|skipped|too)\b|n['\u2019]t\b/i;
+const HOOKED = /\b(?:could|can)(?:n['\u2019]t|not| not) (?=(?:put|stop|get over|get enough)\b)/gi;
+const praisesProse = text => String(text || "").replace(HOOKED, "").split(/[.!?;,\u2014\u2013\n]+|\b(?:but|though|although|yet)\b/i)
+  .some(c => PROSE_RE.test(c) && !PROSE_KNOCK.test(c));
 
 /* ---------- persistence ---------- */
 let saveT = null;
@@ -435,7 +442,7 @@ const AMAZON = "https://www.amazon.com";   // the one place the marketplace live
    (minus the numbers below), or have Open Library confirm the title for that very number. */
 const CURATED = new Set();      // ids from books.json, filled at boot
 const ISBN_FLAGGED = new Set(["the-hobbit"]);   // premium books whose number Open Library files under another work
-const ISBN_OK_KEY = "handed-isbn-ok-v1", ISBN_OK_CAP = 600;
+const ISBN_OK_KEY = "handed-isbn-ok-v2", ISBN_OK_CAP = 600;
 let ISBN_OK = new Set();        // isbn13s whose Open Library title matched the book
 try { ISBN_OK = new Set(JSON.parse(localStorage.getItem(ISBN_OK_KEY)) || []); } catch(e){}
 function vouchIsbn(i13){
@@ -846,6 +853,55 @@ function noteFieldHtml(val){
 const teachNote = () => S.noteTaught ? "" : `<p class="noteteach"><b>Why we ask.</b> Stars say how much. Your words say why, and why is what finds the next one.</p>`;
 
 /* ---------- taste engine ---------- */
+/* Author affinity: a loved author's other books get a modest lift, a Fine one's a whisper,
+   and a Not for me or an abandoned book leans the other way. The lift is whole for the first
+   unread book and halves for each one after, so a deck never turns into a backlist; a book
+   already saved or passed on holds its place in that line. The dealer's one-per-author
+   window still has the last word. Rebuilt from the shelf, never stored. */
+const AUTHOR_W = .3;
+const AUTHOR = { lean: new Map(), line: new Map(), books: new Map(), n: -1, fresh: null };
+const NOBODY = new Set(["", "anonymous", "unknown", "various", "various authors"]);
+const AUTHOR_KEYS = new WeakMap();
+function leanKey(b){
+  let k = AUTHOR_KEYS.get(b);
+  if(k === undefined){ k = authorKey(b); AUTHOR_KEYS.set(b, k = NOBODY.has(k) ? "" : k); }
+  return k;
+}
+/* {loved, fine, nope, dnf, prose: [books]} for one author, and what they add up to. */
+function readAuthors(){
+  const by = new Map(), at = b => { const k = leanKey(b); if(!k) return null;
+    if(!by.has(k)) by.set(k, { name: b.author, loved:[], fine:[], nope:[], dnf:[], prose:[], w: 0 }); return by.get(k); };
+  [...["loved", "fine", "nope"].map(t => [t, S.tiers[t]]), ["dnf", S.dnf || []]].forEach(([t, ids]) => ids.forEach(id => {
+    const b = BY[id], a = b && at(b); if(!a) return;
+    a[t].push(b);
+    if((t === "loved" || t === "fine") && praisesProse(S.notes?.[id]?.text)) a.prose.push(b);
+  }));
+  const stack = (n, first, more) => n ? first + (n - 1) * more : 0;
+  by.forEach(a => a.w = Math.max(-1.4, Math.min(1.5, Math.min(1.4, stack(a.loved.length, 1, .2)) + Math.min(.45, stack(a.fine.length, .25, .1))
+    - stack(a.nope.length, .8, .3) - stack(a.dnf.length, 1.2, .2) + (a.prose.length ? .35 : 0))));
+  AUTHOR.lean = by; AUTHOR.line.clear();
+}
+/* Where a book stands among its author's unread ones: 0 is next up. */
+function authorPlace(b, k){
+  if(AUTHOR.n !== CATALOG.length || AUTHOR.fresh !== FRESH){
+    AUTHOR.n = CATALOG.length; AUTHOR.fresh = FRESH; AUTHOR.books.clear(); AUTHOR.line.clear();
+    [...CATALOG, ...FRESH].forEach(x => { const a = leanKey(x); if(a) AUTHOR.books.has(a) ? AUTHOR.books.get(a).push(x) : AUTHOR.books.set(a, [x]); });
+  }
+  let line = AUTHOR.line.get(k);
+  if(!line){
+    const done = new Set([...rankAll(), ...(S.dnf || [])].map(id => BY[id]).filter(Boolean).map(fpOf));
+    const met = new Set([...S.saved, ...S.passes].map(id => BY[id]).filter(Boolean).map(fpOf));
+    const fps = (AUTHOR.books.get(k) || []).filter(x => !done.has(fpOf(x)) && !heldOff(x))
+      .map(x => [met.has(fpOf(x)) ? 1 : 0, tasteScore(x), fpOf(x)]).sort((a, z) => z[0] - a[0] || z[1] - a[1]).map(x => x[2]);
+    AUTHOR.line.set(k, line = new Map([...new Set(fps)].map((f, i) => [f, i])));
+  }
+  return line.get(fpOf(b)) ?? line.size;
+}
+function authorBoost(b, wild){
+  const k = AUTHOR.lean.size ? leanKey(b) : "", w = k && AUTHOR.lean.get(k)?.w || 0;
+  if(w <= 0) return w * AUTHOR_W;
+  return wild ? 0 : w * AUTHOR_W * .5 ** authorPlace(b, k);   // a surprise isn't more of the same
+}
 const LIFE_DOM = new Set();   // the life domains in play; a book truly about one gets the lift
 function rebuildProfile(){
   const tw = {}; let ax = [0,0,0,0], n = 0;
@@ -907,8 +963,10 @@ function rebuildProfile(){
   });
   rAx.forEach((v, i) => { if(v) S.ax[i] = Math.min(1, Math.max(0, S.ax[i] + Math.max(-.08, Math.min(.08, v)))); });
   S.lifeW = lw; S.tagW = tw;
+  readAuthors();
 }
-function score(b, {wild=false, mood=null, recency=false} = {}){
+function score(b, opts){ return tasteScore(b, opts) + authorBoost(b, !!opts?.wild); }
+function tasteScore(b, {wild=false, mood=null, recency=false} = {}){
   let target = S.ax;
   if(mood) target = [mood.heavy ?? S.ax[0], S.ax[1], S.ax[2], mood.slow ?? S.ax[3]];
   const axes = b.axes || [0.5,0.5,0.5,0.5];
@@ -1105,7 +1163,7 @@ function arrange(cands, slots, pins = new Map()){
       const b = BY[pool[k]], e = chooseEvidence(b, optsOf(b), recent);
       let c = k + 2.2 * e.cost + (e.starved ? 3 : 0);
       if(e.ev && e.ev.kind === "note") c -= 30;                            // your own words open the hand
-      if(taken.has(authorKey(b))) c += 1000;
+      if(taken.has(authorKey(b))) c += 1e5;                                  // outweighs everything below put together
       if(b.sell && sellCites(b).some(id => recent.some(r => r.c.includes(id)))) c += 300;
       if(isWordless(b)) c += meetsStandard(b, e.ev) ? 300 : 900;
       if(S.mode === "surprise" && i < 6 && !hasCopy(b)) c += 400;          // a surprise must come with words
@@ -1469,6 +1527,19 @@ function duelBridge(W, L, C){
   }
   return best;
 }
+/* The loved books that let a card name its author. Who wrote it is never the whole case: the
+   card must also say something about the book, and an author who has since let this reader
+   down isn't quoted as a reason. */
+function authorKin(b){
+  const k = leanKey(b);
+  if(!k || !(hasCopy(b) || b.hook || (b.tags || []).length) || isMuted(b) || !(AUTHOR.lean.get(k)?.w > 0)) return [];
+  return S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id && leanKey(x) === k);
+}
+/* "A different key" is for a different book, not for the next one in the same series. */
+function ownRoad(b, x){
+  const [, name, n] = String(b.series || "").match(/^(.+?),? #([\d.]+)/) || [];
+  return !name || +n <= 1 && !String(x.series || "").startsWith(name);
+}
 function tieCandidates(b, ban = citeBan(b)){
   const bt = new Set(b.tags || []);
   const out = [], T = esc(b.title), free = x => !ban.has(x);
@@ -1476,6 +1547,16 @@ function tieCandidates(b, ban = citeBan(b)){
   if(noteQuoteCard() === b.id){
     const nq = noteQuoteFor(b);
     if(nq && nq.cites.every(free)) out.push({ kind:"note", cites:nq.cites, html:nq.html });
+  }
+  // said once a card: if the front already named the author, the back argues from something else
+  const by = PLAN.ev.get(b.id)?.kind === "author" ? null : authorKin(b).find(x => free(x.id));
+  if(by){
+    const A = `<b>${esc(b.author)}</b>`, n = `<b>${esc(by.title)}</b>`;
+    out.push({ kind:"author", cites:[by.id], html: say("author", [
+      `${A} also wrote ${n}, and you loved that one.`,
+      `You loved ${n}. The same hands made this.`,
+      ...(ownRoad(b, by) ? [`This is ${A} again, in a different key. You loved ${n}.`,
+        `You loved ${n}. Same hands, new ${has(b, "nonfiction") ? "subject" : "story"}.`] : [])]) });
   }
   for(const [w, l] of S.compLog.slice(-10).reverse()){
     const W = BY[w], L = BY[l], key = w + "|" + l;
@@ -1617,12 +1698,12 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   }
   const loved = S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id);
   // an author you loved is the most specific tie there is
-  const ak = authorKey(b);
-  if(ak) loved.filter(x => authorKey(x) === ak).slice(0, 3).forEach((x, i) => {
+  authorKin(b).slice(0, 3).forEach((x, i) => {
     const A = esc(b.author), n = `<b>${esc(shortT(x.title))}</b>`;
     out.push({ kind:"author", cites:[x.id], strong:true, w:.5 + i * .1, say: ["author", [
       `More ${A}. You loved ${n}.`, `You loved ${n}. This is the same author.`,
-      `${A} again, because ${n} made your Loved shelf.`, `From the hand that wrote ${n}, which you loved.`]] });
+      `${A} again, because ${n} made your Loved shelf.`, `From the hand that wrote ${n}, which you loved.`,
+      ...(ownRoad(b, x) ? [`This is <b>${A}</b> again, in a different key.`, `You loved ${n}. Same hands, new ${has(b, "nonfiction") ? "subject" : "story"}.`] : [])]] });
   });
   const shared = specific([...bt]).filter(t => shelfW(t) > .5);
   if(shared.length){
@@ -1687,13 +1768,15 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     `Picked with this in mind: <b>${esc(ans.line)}</b>.`, `One more reason: <b>${esc(ans.line)}</b>.`]] });
   return out;
 }
+/* A shortened title at the end of a sentence has already stopped: "The Girl…", not "The Girl….". */
+const oneStop = s => s.replace(/…((?:<\/[bi]>)?)\.(?!\.)/g, "…$1");
 /* One evidence, several honest phrasings: this reader's pick for this book, stepping
    past any the last few cards already used. */
 function phrase(b, ev, used = []){
   const [kind, list] = ev.say;
   let i = pickI(list.length, b.id, kind);
   for(let n = 1; n < list.length && used.includes(kind + i); n++) i = (i + 1) % list.length;
-  return { ...ev, line: list[i], tpl: kind + i };
+  return { ...ev, line: oneStop(list[i]), tpl: kind + i };
 }
 /* The line a card leads with: the dealer's plan for a card in the deck, the plain best
    for any other book. */
@@ -1764,7 +1847,7 @@ function localSearch(q){
    book's detail sheet lazily asks Open Library for its real description — the
    jacket's own words, trimmed to a taste, cached in localStorage, silently absent
    when the shelves don't have it. */
-const DESC_KEY = "old-desc-v2", DESC_CAP = 150;   // v2: v1 cached copy without checking whose it was
+const DESC_KEY = "old-desc-v3", DESC_CAP = 150;   // v3: the isbn13s were rebuilt, and some old numbers now belong to another book
 /* The snapshot's ISBNs are noisy: about a quarter point at some other book on Open
    Library. Copy is only believed when the record's own title is this book's title. */
 const plain = s => normT(String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/&/g, " and "));
@@ -1948,6 +2031,7 @@ function migrateDupes(){
    reader pastes their own free API key. Fetched client-side, merged, deduped
    against the catalog, cached 12h. One source down never empties the shelf. */
 const FRESH_TTL = 12 * 3600 * 1000;
+const FRESH_KEY = "fresh-v2";   // v2: v1 holds catalog twins with their old, wrong numbers
 let FRESH = [], freshAt = 0, freshP = null;
 function normKey(t, a){
   const n = s => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -2077,7 +2161,8 @@ function mergeFresh(lists){
     }
     const axes = [0.5, 0.5, 0.5, 0.5];
     (b.tags || []).forEach(t => { const m = TAG2AX[t]; if(m) axes[m[0]] = Math.min(1, Math.max(0, axes[m[0]] + m[1])); });
-    out.push({ ...b, id: "lv" + hash32(b.isbn13 || k), live: true, fresh: true, axes });
+    out.push({ ...b, id: "lv" + hash32(b.src !== "editorial" && b.isbn13 || k),   // an editor's pick keeps its id when we learn its number
+      live: true, fresh: true, axes });
     if(out.length >= 72) break;
   }
   return out;
@@ -2101,7 +2186,7 @@ async function loadEditorial(){
 }
 function loadFreshCache(){
   try {
-    const c = JSON.parse(localStorage.getItem("fresh-v1") || "null");
+    const c = JSON.parse(localStorage.getItem(FRESH_KEY) || "null");
     if(c && Array.isArray(c.books)){
       FRESH = c.books.filter(b => b && b.id);
       freshAt = c.t || 0;
@@ -2112,7 +2197,7 @@ function loadFreshCache(){
 function saveFresh(){
   if(!FRESH.length) return;
   // a "no copy" answer isn't kept: a new book's page may be filled in by the next visit
-  try { localStorage.setItem("fresh-v1", JSON.stringify({ t: freshAt, books: FRESH.map(b => b.desc === null ? { ...b, desc: undefined } : b) })); } catch(e){}
+  try { localStorage.setItem(FRESH_KEY, JSON.stringify({ t: freshAt, books: FRESH.map(b => b.desc === null ? { ...b, desc: undefined } : b) })); } catch(e){}
 }
 function ensureFresh(){
   if(FRESH.length && Date.now() - freshAt < FRESH_TTL) return Promise.resolve(FRESH);
@@ -2131,7 +2216,7 @@ function ensureFresh(){
 }
 function dropFreshCache(){
   FRESH = []; freshAt = 0; freshP = null;
-  try { localStorage.removeItem("fresh-v1"); } catch(e){}
+  try { localStorage.removeItem(FRESH_KEY); } catch(e){}
 }
 /* A live book someone acts on has to survive reloads: copy it into S.extra. */
 function keepLive(id){
@@ -3654,12 +3739,23 @@ function readyFacing(){
     const id = S.deck[S.deckPos], b = BY[id];
     if(!b) break;
     const hunch = S.hunches.includes(id), wild = hunch || S.mode === "surprise";
-    if(wild ? hasCopy(b) : !isWordless(b) || id === FACED && meetsStandard(b, evidenceFor(b))) break;
     const last = S.dealt.slice(-(DEAL_WINDOW - 1)).map(r => r.a);
+    const again = id !== FACED && last.includes(authorKey(b));   // a short stack can run out of other names
+    const fit = wild ? hasCopy(b) : !isWordless(b) || id === FACED && meetsStandard(b, evidenceFor(b));
+    if(fit && !again) break;
     const ok = (x, i) => i > S.deckPos && BY[x] && !S.hunches.includes(x)
       && (wild ? hasCopy(BY[x]) : !isWordless(BY[x]));
     let j = NOCOPY.size ? S.deck.findIndex((x, i) => ok(x, i) && hasCopy(BY[x]) && !last.includes(authorKey(BY[x]))) : -1;   // lookups are failing: go for words already in hand
     if(j < 0) j = S.deck.findIndex((x, i) => ok(x, i) && !last.includes(authorKey(BY[x])));
+    // only the same author again: someone else comes down from the shelves before a name repeats
+    const relief = () => {
+      const have = new Set(S.deck), soon = S.hunches.filter(h => { const at = S.deck.indexOf(h); return at > S.deckPos && at < S.deckPos + DEAL_WINDOW; }).map(h => authorKey(BY[h]));
+      const sub = poolForMode().filter(x => (wild ? hasCopy(x) : !isWordless(x)) && !have.has(x.id) && !cooledOut(x.id) && !last.includes(authorKey(x)) && !soon.includes(authorKey(x)))
+        .map(x => [dealRank(x), x.id]).sort((a, z) => z[0] - a[0])[0];
+      if(sub){ S.deck.splice(S.deckPos, 0, sub[1]); moved = true; }
+      return !!sub;
+    };
+    if(j < 0 && !hunch && (again || S.deck.some(ok)) && (relief() || fit)) break;
     if(j < 0) j = S.deck.findIndex(ok);
     if(hunch){ S.hunches = S.hunches.filter(x => x !== id); S.deck.splice(S.deckPos, 1); }
     else if(j > 0){ const [lift] = S.deck.splice(j, 1); S.deck.splice(S.deckPos, 0, lift); }
@@ -3673,7 +3769,9 @@ function readyFacing(){
     }
     else {                           // nothing worded left anywhere: whatever still meets the standard may face
       if(meetsStandard(b, evidenceFor(b))) break;
-      j = S.deck.findIndex((x, i) => i > S.deckPos && BY[x] && meetsStandard(BY[x], evidenceFor(BY[x])));
+      const fair = (x, i) => i > S.deckPos && BY[x] && meetsStandard(BY[x], evidenceFor(BY[x]));
+      j = S.deck.findIndex((x, i) => fair(x, i) && !last.includes(authorKey(BY[x])));
+      if(j < 0){ j = S.deck.findIndex(fair); if(j >= 0 && relief()) break; }
       if(j < 0) break;
       const [lift] = S.deck.splice(j, 1); S.deck.splice(S.deckPos, 0, lift);
       break;
@@ -4208,13 +4306,23 @@ function fileThreads(){
     .map(t => ({ t, on: pool.filter(b => (b.tags || []).includes(t)) })).filter(x => x.on.length > 1)   // once is a book, twice is a thread
     .slice(0, 5).map(x => ({ say: esc(threadName(x.t)), from: titlesOf(x.on, 3) }));
 }
+/* One loved book is a book. Trust takes a second one, or praise for the writing itself. */
+function fileAuthors(){
+  const sat = l => `${titlesOf(l, 2)} ${l.length > 1 ? "were" : "was"} fine by you.`;
+  return [...AUTHOR.lean.values()].filter(a => a.w > 1.1 && a.loved.length && !isMuted({ author: a.name })).sort((a, z) => z.w - a.w).slice(0, 4)
+    .map(a => ({ say: esc(a.name), from: [a.loved.length === 1 && a.prose[0] === a.loved[0] ? `You loved ${titlesOf(a.loved)} and praised the writing.` : `You loved ${titlesOf(a.loved, 3)}.`, a.fine.length && sat(a.fine),
+      a.prose.length && !(a.loved.length === 1 && a.prose[0] === a.loved[0]) && `You praised the writing in ${titlesOf(a.prose, 2)}.`].filter(Boolean).join(" ") }));
+}
+/* When a set-down or disliked book really does weigh on its author, the page says so. */
+const authorToo = books => { const n = new Set(books.map(leanKey).filter(k => k && AUTHOR.lean.get(k)?.w < 0)).size;
+  return n ? `, ${n > 1 ? "authors" : "author"} included` : ""; };
 /* Does this note move the profile, or only wait to be quoted? The page says which. */
-const noteWorks = (id, text) => MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id)));
+const noteWorks = (id, text) => praisesProse(text) && readSet().has(id) && !S.tiers.nope.includes(id) || MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id)));
 function readerFile(){
   rebuildProfile();
   const { d, inner, close } = pageSheet("filesheet", "Reader file", `<span class="kicker">Reader file</span>`);
-  const row = (say, from) => `<div class="filerow"><b>${say}</b><small>${from}</small></div>`;
-  const leans = fileLeans(), threads = fileThreads();
+  const row = (say, from) => `<div class="filerow"><b>${oneStop(say)}</b><small>${oneStop(from)}</small></div>`;
+  const leans = fileLeans(), threads = fileThreads(), trusted = fileAuthors();
   const uses = id => (S.wordUse.notes[id] || []).length;
   const noted = Object.entries(S.notes || {}).filter(([id, n]) => BY[id] && n && n.text)
     .sort((a, z) => uses(z[0]) - uses(a[0]) || (z[1].d || 0) - (a[1].d || 0));
@@ -4227,20 +4335,21 @@ function readerFile(){
       <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));
   const dn = (S.dnf || []).map(id => BY[id]).filter(Boolean), no = S.tiers.nope.map(id => BY[id]).filter(Boolean), mu = S.mutedAuthors || [];
   const strong = [
-    dn.length && row(`You set down ${titlesOf(dn, 2)}.`, "Our loudest hint. We steer away from more like it."),
-    no.length && row(`${titlesOf(no, 2)}: not for you.`, "We lean the other way."),
+    dn.length && row(`You set down ${titlesOf(dn, 2)}.`, `Our loudest hint. We steer away from more like it${authorToo(dn)}.`),
+    no.length && row(`${titlesOf(no, 2)}: not for you.`, `We lean the other way${authorToo(no)}.`),
     mu.length && row(`No more ${listNames(mu.map(esc), 3, "or")}.`, "Your word is final. Change it in Settings."),
     S.compLog.length && row(`You've settled ${S.compLog.length === 1 ? "one head-to-head" : S.compLog.length + " head-to-heads"}.`, "They set the order of your shelf."),
   ].filter(Boolean);
   // the book most worth a first note: the highest one without
   const ask = noted.length ? null : BY[[...S.tiers.loved, ...S.tiers.fine].find(id => BY[id])];
-  const any = leans.length || threads.length || words.length || strong.length || ask;
+  const any = leans.length || threads.length || trusted.length || words.length || strong.length || ask;
   inner.innerHTML = `
     <h2 class="h-display filetitle" data-tastetitle>${esc(S.tasteTitle || "still reading you\u2026")}</h2>
     ${any ? "" : `<p class="muted fileline">Nothing on file yet. Shelve a few books and the receipts collect here.</p>
       <button class="btn" data-addbooks style="margin-top:18px">Add books</button>`}
     ${leans.length ? `<h3>How you read</h3>${leans.map(x => row(x.say, x.from)).join("")}` : ""}
     ${threads.length ? `<h3>What keeps turning up</h3>${threads.map(x => row(x.say, x.from)).join("")}` : ""}
+    ${trusted.length ? `<h3>Authors you trust</h3>${trusted.map(x => row(x.say, x.from)).join("")}` : ""}
     ${words.length || ask ? `<h3>Your words at work</h3>${words.join("")}` : ""}
     ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."} Tell us why ${esc(shortT(ask.title))} landed and watch it get used.</p>
       <button class="chip achip" data-firstnote style="margin-top:10px">${QUILL_SVG}Add a note</button>` : ""}
@@ -4415,7 +4524,7 @@ async function boot(){
     return;
   }
   const staleCopy = localStorage.getItem("old-desc-v1") !== null;
-  localStorage.removeItem("old-desc-v1");
+  ["old-desc-v1", "old-desc-v2", "handed-isbn-ok-v1", "fresh-v1"].forEach(k => localStorage.removeItem(k));
   loadFreshCache();   // re-register cached live books before persisted state is filtered against BY
   restore();
   if(staleCopy) [...FRESH, ...Object.values(S.extra || {})].forEach(b => { if(b) delete b.desc; });
