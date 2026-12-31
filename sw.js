@@ -1,7 +1,8 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v5";
+const SHELL = "handed-shell-v6";
 const COVERS = "handed-covers-v1";
+const COVERS_MAX = 240;              // opaque responses count heavily against the storage quota: keep the recent ones
 const VENDOR = "handed-vendor-v1";   // OCR runtime, cached on first use (not precached: ~10 MB)
 const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "catalog2.json", "editorial.json", "icon.svg", "icon-192.png", "icon-512.png", "apple-touch-icon.png", "manifest.webmanifest"];
 const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com",
@@ -16,15 +17,21 @@ self.addEventListener("activate", e => {
     Promise.all(keys.filter(k => k !== SHELL && k !== COVERS && k !== VENDOR).map(k => caches.delete(k)))
   ).then(() => self.clients.claim()));
 });
+async function trimCovers(c){
+  const keys = await c.keys();   // oldest first
+  await Promise.all(keys.slice(0, Math.max(0, keys.length - COVERS_MAX)).map(k => c.delete(k)));
+}
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
   if(LIVE_HOSTS.includes(u.hostname)) return;                        // search + live sources: network only
   if(COVER_HOSTS.includes(u.hostname)){                              // covers: cache-first
     e.respondWith(caches.open(COVERS).then(async c => {
+      // an <img> gets an opaque response, and that's fine to keep and replay for another
+      // <img>; the bookplate asks with CORS, where an opaque copy would be an error
       const hit = await c.match(e.request);
-      if(hit) return hit;
+      if(hit && !(hit.type === "opaque" && e.request.mode === "cors")) return hit;
       const r = await fetch(e.request);
-      if(r.ok) c.put(e.request, r.clone());
+      if(r.ok || r.type === "opaque") e.waitUntil(c.put(e.request, r.clone()).then(() => trimCovers(c)).catch(() => {}));
       return r;
     }).catch(() => fetch(e.request)));
     return;

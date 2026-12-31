@@ -47,7 +47,8 @@ function freshState(){
     exposure:{}, dealCount:0, encore:[],        // which books were shown when: repeat cooldowns
     nsOrdered:true,                             // nightstand list stored in display (queue) order
     notes:{},                                   // id -> {text, d}: your marginalia, in your own words
-    noteAsked:{},                               // id -> true once the note card was offered (never twice)
+    noteAsked:{},                               // id -> true once the note card was answered: kept or skipped (never twice)
+    noteCtx:null,                               // {id, ret} while the note card is up: a reload offers it again
     hand:null,                                  // tonight's hand: {d:"YYYY-MM-DD", n, free}
     faves:[],                                   // pinned bookplate favorites, in pin order (max 4)
     shelvedAt:{},                               // id -> when it first landed on the shelf
@@ -170,14 +171,24 @@ const MARGIN_RULES = [
 
 /* ---------- persistence ---------- */
 let saveT = null;
+function saveNow(){
+  clearTimeout(saveT); saveT = null;
+  try {
+    const { tagW, lifeW, ...keep } = S;
+    localStorage.setItem("folio-v1", JSON.stringify({ ...keep, stash: stashBooks() }));
+  } catch(e){}
+}
 function persist(){
   clearTimeout(saveT);
-  saveT = setTimeout(() => {
-    try {
-      const { tagW, lifeW, ...keep } = S;
-      localStorage.setItem("folio-v1", JSON.stringify(keep));
-    } catch(e){}
-  }, 250);
+  saveT = setTimeout(saveNow, 250);
+}
+addEventListener("pagehide", () => { if(saveT) saveNow(); });   // a quick reload never loses the last tap
+/* The books on screen right now, saved whole: most live on the lazy second shelf, and a
+   reload has to be able to show the same card, duel or note before that shelf arrives. */
+function stashBooks(){
+  const p = S.pending, ids = [...S.deck.slice(S.deckPos, S.deckPos + 3), S.noteCtx?.id,
+    ...(p ? [p.id, ...S.tiers[p.tier].slice(p.lo, p.hi)] : [])];
+  return ids.map(id => BY[id]).filter(b => b && !CURATED.has(b.id));
 }
 function restore(){
   try {
@@ -225,7 +236,7 @@ function undoSwipe(){
   const { id, dir, wasSaved, wasPassed, meta } = LAST_SWIPE; LAST_SWIPE = null;
   if(dir > 0 && !wasSaved){ S.saved = S.saved.filter(x => x !== id); delete S.savedMeta[id]; if(meta) S.savedMeta[id] = meta; }
   if(dir < 0 && !wasPassed){ S.passes = S.passes.filter(x => x !== id); if(S.exposure) delete S.exposure[id]; }
-  S.deckPos = Math.max(0, S.deckPos - 1);
+  S.deckPos = Math.max(0, S.deckPos - 1); FACED = id;   // it was good enough to face once
   S.swipes = Math.max(0, (S.swipes || 0) - 1);
   handBack();
   if(S.dealt.length && S.dealt[S.dealt.length - 1].id === id) S.dealt.pop();
@@ -247,12 +258,12 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, seeded:{...S.seeded},
-    dnf:[...(S.dnf || [])],
+    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])],
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
-  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf;
+  S.savedMeta = sn.savedMeta; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves;
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
@@ -265,6 +276,7 @@ function removeBook(id){
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.pending?.id === id) S.pending = null;
+  prunePins();
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();   // the undealt deck re-argues without it
   return sn;
 }
@@ -273,15 +285,14 @@ function removeBook(id){
    deals again, and its tags take a hard negative. It keeps its own corner of the
    Library, because abandoning a book is something the counter should remember. */
 function markDnf(id){
-  keepLive(id);
+  keepLive(id); dropFromDeck(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
-  S.saved = S.saved.filter(x => x !== id);
-  S.passes = S.passes.filter(x => x !== id);
-  delete S.savedMeta[id]; delete S.seeded[id];
+  leaveLists(id); delete S.seeded[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
   if(S.pending?.id === id) S.pending = null;
   if(!(S.dnf || []).includes(id)) S.dnf = [...(S.dnf || []), id];
+  prunePins();
   S.shelvedAt[id] = S.shelvedAt[id] || Date.now();
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
@@ -289,6 +300,21 @@ function unDnf(id){
   S.dnf = (S.dnf || []).filter(x => x !== id);
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
+/* Saved, passed and set-down are all things said about a book you haven't finished.
+   Finishing it overrules every one of them. */
+function leaveLists(id){
+  for(const k of ["saved", "passes", "dnf"]) S[k] = (S[k] || []).filter(x => x !== id);
+  delete S.savedMeta[id];
+  if(LAST_SWIPE?.id === id) LAST_SWIPE = null;   // that swipe is history now: nothing left to undo
+}
+/* A book that just got an answer has no business still waiting in the undealt deck. */
+function dropFromDeck(id){
+  const i = S.deck.indexOf(id, S.deckPos);
+  if(i >= 0) S.deck.splice(i, 1);
+}
+/* A bookplate pin only means something while its book is on the shelf. */
+function prunePins(){ const on = readSet();
+  S.faves = (S.faves || []).filter(id => on.has(id) || S.pending?.id === id); }   // mid-duel, a book is off the shelf for a moment
 const SPINE_COLORS = [
   ["#1F4A38","#143327"],["#6E2B26","#4E1D1A"],["#2C3A58","#1E2A42"],["#7A5A1E","#5C4315"],
   ["#4A2E4D","#362039"],["#2A3439","#1C2428"],["#5B3A29","#42291D"],["#44503A","#303A29"],
@@ -300,7 +326,8 @@ function coverCandidates(b){
   if(b.cover) c.push(b.cover);
   if(b.cover_m) c.push(b.cover_m);
   if(b.cover_i) c.push(`https://covers.openlibrary.org/b/id/${b.cover_i}-L.jpg`);
-  if(b.isbn13)  c.push(`https://covers.openlibrary.org/b/isbn/${b.isbn13}-L.jpg?default=false`);
+  const n = coverIsbn(b);
+  if(n) c.push(`https://covers.openlibrary.org/b/isbn/${n}-L.jpg?default=false`);
   return c;
 }
 function cover(b, cls=""){
@@ -317,6 +344,7 @@ document.addEventListener("error", e => {
   const b = BY[t.dataset.bid];
   const next = (+t.dataset.ci || 0) + 1;
   const cands = b ? coverCandidates(b) : [];
+  if(window.caches) caches.open("handed-covers-v1").then(c => c.delete(t.src)).catch(() => {});   // a cover that failed isn't worth keeping
   if(next < cands.length){ t.dataset.ci = next; t.src = cands[next]; }
   else t.remove();
 }, true);
@@ -403,14 +431,21 @@ function isbn13of(i10){
    rounded in the snapshot): the premium shelf goes by its isbn10; everywhere else only
    the number that was itself checked counts, never its neighbor column. */
 function trustedIsbn(b){
+  if(b.live_ratings) return null;   // post-snapshot numbers are often a foreign edition's
   if(CURATED.has(b.id)) return ISBN_FLAGGED.has(b.id) ? null : b.isbn10 ? isbn13of(b.isbn10) : b.isbn13 || null;
   return b.isbn13 && ISBN_OK.has(b.isbn13) ? b.isbn13 : null;
+}
+/* Which number may fetch a cover. The snapshot's isbn13 column was rounded and lands on
+   strangers; its isbn10 column wasn't. A book from an import or a search brought its own. */
+function coverIsbn(b){
+  if(b.gr || b.ol || b.src === "gb-new") return b.isbn13 || null;
+  return trustedIsbn(b) || (!b.live_ratings && !ISBN_FLAGGED.has(b.id) && b.isbn10 ? isbn13of(b.isbn10) : null);
 }
 const urlq = s => encodeURIComponent(s).replace(/'/g, "%27");
 /* Every Amazon link is built here. format: "paper" | "audio". A search can't land on the
    wrong book; post-snapshot books search too, since their edition may not be sold in the US. */
 function amazonLink(b, format){
-  const i10 = format === "paper" && !b.live_ratings ? isbn10of(trustedIsbn(b)) : null;
+  const i10 = format === "paper" ? isbn10of(trustedIsbn(b)) : null;
   const url = i10 ? `${AMAZON}/dp/${i10}`
     : `${AMAZON}/s?k=${urlq(`${b.title} ${b.author || ""}`.trim())}&i=${format === "audio" ? "audible" : "stripbooks"}`;
   return AFF.amazon ? url + (i10 ? "?" : "&") + "tag=" + urlq(AFF.amazon) : url;
@@ -422,7 +457,7 @@ function buyLinks(b){
     audio: amazonLink(b, "audio"),
     bookshop: `https://bookshop.org/search?keywords=${i13 || q}`,
     used: [
-      { name:"AbeBooks", url: i13 ? `https://www.abebooks.com/servlet/SearchResults?isbn=${i13}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q}&sortby=17` },
+      { name:"AbeBooks", url: i13 ? `https://www.abebooks.com/servlet/SearchResults?isbn=${i13}&sortby=17` : `https://www.abebooks.com/servlet/SearchResults?kn=${q}` },
       { name:"ThriftBooks", url:`https://www.thriftbooks.com/browse/?b.search=${i13 || q}` },
     ],
     lib: `https://search.worldcat.org/search?q=${q}`,
@@ -457,6 +492,8 @@ const TIER_LABEL = { loved:"Loved", fine:"Fine", nope:"Not for me", dnf:"Couldn'
 function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope]; }
 function readSet(){ return new Set(rankAll()); }
 function overallRank(id){ return rankAll().indexOf(id) + 1; }
+/* "Already told us about it": such a book is never dealt. Not the same as read: a saved,
+   passed or set-down book can still be marked read, so those surfaces ask readSet(). */
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id) || (S.dnf || []).includes(id); }
 
 /* ---------- tonight's hand: five cards an evening ----------
@@ -488,12 +525,11 @@ function isMuted(b){
 function muteAuthor(b){
   if(!b || !b.author || isMuted(b)) return;
   S.mutedAuthors.push(b.author);
-  // scrub the author from the undealt deck and hunches; everything shelved stays put
-  S.deck = S.deck.filter((id, i) => i <= S.deckPos || String(id).startsWith("ask:") || !isMuted(BY[id]));
+  // scrub the author from the undealt deck, the card facing you included; everything shelved stays put
+  S.deck = S.deck.filter((id, i) => i < S.deckPos || String(id).startsWith("ask:") || !isMuted(BY[id]));
   S.hunches = S.hunches.filter(id => !isMuted(BY[id]));
-  if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
-  resortDeck(); persist();
-  toast(`No more ${b.author} in your deck — change it in Library.`);
+  extendDeck(); resortDeck(); persist();
+  toast(`No more ${b.author} in your deck. Change it in Library.`);
 }
 function unmuteAuthor(name){
   S.mutedAuthors = (S.mutedAuthors || []).filter(a => a !== name);
@@ -504,16 +540,22 @@ function unmuteAuthor(name){
    off the queue — during the rank interstitial or from the You tab. */
 function seedToTier(id, tier){
   if(tier === "dnf"){ markDnf(id); return; }
-  keepLive(id);
+  keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
-  S.saved = S.saved.filter(x => x !== id);
-  S.passes = S.passes.filter(x => x !== id);
   S.tiers[tier].push(id);
   S.shelvedAt[id] = S.shelvedAt[id] || Date.now();   // when it landed: the year review reads this
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.tiers[tier].length > 1){ S.seeded[id] = true; S.placeQueue.push({ id, tier }); }
   else delete S.seeded[id];
   rebuildProfile(); refreshTasteTitle(); persist();
+}
+/* "I read it", wherever it's tapped. If that book is the card facing you, the hand moves
+   on exactly as it does from the card's own button. */
+function markRead(b, tier){
+  const facing = S.view === "main" && S.tab === "discover" && S.deck[S.deckPos] === b.id && !handDone();
+  if(facing) noteDealt(b, false);
+  seedToTier(b.id, tier);
+  if(facing){ extendDeck(); resortDeck(); handTick(); }
 }
 function queueCount(){ return (S.placeQueue || []).filter(e => BY[e.id]).length; }
 function runQueue(){
@@ -528,32 +570,48 @@ function runQueue(){
    at half weight and the reason itself feeds the profile. Tapping nothing is the
    default, costs nothing, and the next pair never waits. */
 let REASON_T = null;
+function dropReasonStrip(){
+  clearTimeout(REASON_T);
+  document.querySelectorAll(".reasonstrip").forEach(x => x.remove());
+}
+/* Not inside the first two comparisons, and never the only thing asked: it waits out the
+   pick, then shows only if the screen it belongs to is still the one up. */
+function offerReason(entry){
+  if(S.compLog.length <= 2) return;
+  clearTimeout(REASON_T);
+  REASON_T = setTimeout(() => showReasonStrip(entry), 700);
+}
+/* The strip takes its own room, never someone else's: a reserved lane under the duel, or a
+   band between the Library and the tab bar. Anywhere else (the note card, the deck) it
+   isn't shown: one question at a time. */
 function showReasonStrip(entry){
   const w = BY[entry[0]];
-  if(!w || entry[2]) return;
-  document.querySelectorAll(".reasonstrip").forEach(x => x.remove());
-  clearTimeout(REASON_T);
+  dropReasonStrip();
+  if(!w || entry[2] || document.querySelector(".sheet")) return;
+  const lane = S.view === "place" ? document.querySelector(".view.place .striplane") : null;
+  const bar = S.view === "main" && S.tab === "you" ? document.querySelector(".view.main .tabbar") : null;
+  if(!lane && !bar) return;
   const d = document.createElement("div");
   d.className = "reasonstrip";
   d.innerHTML = `<button class="rs-x" aria-label="Dismiss">×</button>
-    <span class="rs-q">Picked <b>${esc(shortT(w.title))}</b> — different reasons?</span>
-    <span class="rs-chips">${[["story","the story"],["characters","the characters"],["writing","the writing"],["taught","what it taught me"]]
+    <span class="rs-q">Picked <b>${esc(shortT(w.title))}</b>. Different reasons?</span>
+    <span class="rs-chips">${[["story","story"],["characters","characters"],["writing","writing"],["taught","what I learned"]]
       .map(([k, t]) => `<button class="chip" data-r="${k}">${t}</button>`).join("")}</span>`;
-  d.querySelector(".rs-x").onclick = () => d.remove();
+  d.querySelector(".rs-x").onclick = dropReasonStrip;
   d.querySelectorAll("[data-r]").forEach(c => c.onclick = () => {
     entry[2] = c.dataset.r;
     rebuildProfile(); persist();
-    d.remove();
+    dropReasonStrip();
   });
-  app.appendChild(d);
-  REASON_T = setTimeout(() => { if(d.isConnected) d.remove(); }, 6500);
+  if(lane) lane.appendChild(d); else bar.before(d);
+  REASON_T = setTimeout(dropReasonStrip, 6500);
 }
 
 /* Place a book in its tier with pairwise duels — binary insertion, log2(n) questions. */
 function beginPlace(id, tier, retView){
-  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted — couldn't finish. It won't be dealt again."); return; }
+  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted: couldn't finish. It won't be dealt again."); return; }
+  keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
-  S.saved = S.saved.filter(x => x !== id);
   delete S.seeded[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   const arr = S.tiers[tier];
@@ -564,7 +622,7 @@ function beginPlace(id, tier, retView){
 /* ---------- the note moment: thirty seconds in your own words, always skippable ----------
    Offered once per book, only after Loved/Fine placements. A long ranking session
    (3+ books in one queue run) gets ONE ask at the end, for its highest-placed book. */
-let NOTE_CTX = null;      // {id, ret} while the note card is up (session-only)
+let NOTE_CTX = null;      // {id, ret} while the note card is up (mirrored in S.noteCtx for a reload)
 let queueRun = 0;         // placements finished in the current queue run
 let queueRunIds = [];     // which books that run placed (for the one end-of-run ask)
 function noteWanted(id){
@@ -572,8 +630,8 @@ function noteWanted(id){
     && !(S.dnf || []).includes(id) && !(S.notes || {})[id] && !(S.noteAsked || {})[id];
 }
 function openNoteCard(id, ret, msg){
-  S.noteAsked[id] = true;
-  NOTE_CTX = { id, ret };
+  NOTE_CTX = S.noteCtx = { id, ret };   // asked only counts once it's answered: Keep or Skip
+  dropReasonStrip();
   setView("note");
   if(msg) toast(msg);
 }
@@ -777,18 +835,38 @@ function pruneExposure(){
   if(es.length > 500) es = es.sort((a, z) => z[1].t - a[1].t).slice(0, 500);
   S.exposure = Object.fromEntries(es);
 }
-/* Box sets, omnibuses and study bibles ride inflated averages through any rating prior.
-   They stay searchable and addable — the counter just never deals them. Conservative on
-   purpose: a plain "Complete"/"Trilogy" in a real title (The Complete Maus) doesn't match. */
+/* Box sets, omnibuses, sheet music and mid-series volumes ride inflated averages through
+   any rating prior. They stay searchable and addable, the counter just never deals them.
+   Conservative on purpose: a plain "Complete" in a real title (The Complete Maus) doesn't
+   match, and neither does a date (11/22/63) or a Volume 1, which is where you'd start. */
 const COMPILATION_RE = new RegExp([
   String.raw`\bbox(?:ed)? ?set\b`, String.raw`\bomnibus\b`, String.raw`\bstudy bible\b`,
   String.raw`#\s?\d+\s?[-–—]\s?\d+`,                       // series ranges: (#1-3), #1–64
   String.raw`\bbooks?\s+\d+\s*[-–—&]\s*\d+\b`,             // "Books 1-13"
   String.raw`\bcollection\s+\d+\s*[-–—]\s*\d+\b`, String.raw`^harry potter collection$`,
-  String.raw`\s/\s.+\s/\s`,                               // three novels in one title: "A / B / C"
+  String.raw`\S\s/\s\S`,                                  // two novels in one title: "A / B"
+  String.raw`[a-z]/[^/]*[a-z]/[a-z]`,                      // ...or three, set tight: "A/B/C"
   String.raw`\bcomplete\s+(?:series|collection|set|novels|boxed)\b`,
+  String.raw`\btrilogy\b`, String.raw`\btreasury\b(?! of\b)`, String.raw`\b[\w-]+[- ](?:book|volume) (?:set|collection)\b`,
+  String.raw`^[^:]+ collection$`,                          // "Vampire Academy Collection"
+  String.raw`\bvol(?:ume)?\b\.?\s*(?:0*(?:[2-9]|[1-9]\d+)|two|three|four|five|i[iv]+|v)\b`,
+  String.raw`, book (?:two|three|four|five|[2-9])$`,
+  String.raw`^a song of ice and fire$`,                    // a series wearing its own name
+  String.raw`\bsheet music\b`, String.raw`\b(?:vocal|piano|choral|orchestral) (?:score|arrangements?|selections)\b`,
+  String.raw`\bfor\b[^:]*\b(?:soprano|orchestra|choir|satb|string quartet)\b`,
 ].join("|"), "i");
-function isCompilation(b){ return COMPILATION_RE.test(b?.title || ""); }
+/* "The Iliad/The Odyssey", but not "Magic Kingdom for Sale/Sold": the far side has to read
+   like a title, so capitals count here. */
+const TWO_NOVELS_RE = /[a-z]\/[A-Z][a-z]+ [A-Z]|[a-z]\/(?:The|A|An) [A-Z]/;
+const ONE_BOOK = new Set(["the new york trilogy", "good faeries bad faeries"]);   // sold, read and written as one
+function isCompilation(b){
+  const t = b?.title || "";
+  return (COMPILATION_RE.test(t) || TWO_NOVELS_RE.test(t)) && !ONE_BOOK.has(normT(t));
+}
+/* Scripture and devotionals carry a "history" tag in the snapshot. A short list of titles,
+   never a tag rule: Zealot, The Gnostic Gospels and A History of God are history. */
+const SCRIPTURE_RE = /^(?:the )?(?:holy )?bible\b|^(?:the )?book of mormon\b|\bstudy bible\b|^jesus the christ$|^jesus calling\b|^my utmost for his highest\b|^preach my gospel\b/i;
+const isScripture = b => SCRIPTURE_RE.test(b?.title || "");
 /* Companions, tie-ins and film guides wear a real novel's title and its readers' stars.
    Same deal as the box sets: searchable, addable, never dealt. The loose patterns
    ("art of", "making of", cookbooks, fan guides) only count on a fiction-tagged record,
@@ -817,7 +895,7 @@ function isCompanion(b){
   }
   return c;
 }
-const heldOff = b => isCompilation(b) || isCompanion(b);
+const heldOff = b => isCompilation(b) || isCompanion(b) || isScripture(b);
 function poolForMode(){
   const kf = knownFps();
   let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
@@ -833,12 +911,30 @@ function poolForMode(){
 const DEAL_WINDOW = 5, DEAL_LOOK = 40;
 const isAsk = id => String(id).startsWith("ask:");
 const authorKey = b => normT(b && b.author);
-const NOCOPY = new Set();   // ids whose jacket copy couldn't be had this session (offline, no isbn)
+const NOCOPY = new Map();   // id -> {t, n}: jacket copy that couldn't be fetched (offline, OL down), and how often we tried
+const COPY_RETRY = 45e3;
+addEventListener("online", () => NOCOPY.clear());
+/* One failed fetch isn't a verdict: a book gets one more try later in the session. */
+const mayAskCopy = b => !b.sell && b.desc === undefined
+  && (!NOCOPY.has(b.id) || NOCOPY.get(b.id).n < 2 && Date.now() - NOCOPY.get(b.id).t > COPY_RETRY);
 const hasCopy = b => !!b.sell || typeof b.desc === "string";
 const noCopy = b => !b.sell && (b.desc === null || (b.desc === undefined && NOCOPY.has(b.id)));
-/* The minimum card standard: a sell, jacket copy (or a real chance of it), or a line
-   that names something specific. A life line alone is not a card. */
-const isWordless = (b, ev) => noCopy(b) && !(ev && ev.strong);
+/* A line that only names a neighbor doesn't say what the book is. Without our pitch, a hook
+   or jacket copy (or a real chance of it), a card steps back for one that has them. */
+const isWordless = b => noCopy(b) && !b.hook;
+/* The minimum card standard, everywhere a card is dealt: something about the book, plus a
+   line on why it's here (the tie to this reader, or where we found it). A rating is extra. */
+const aboutLine = b => b.hook || (b.tags || []).slice(0, 3).join(" · ") || (b.year ? `First published in ${b.year}.` : "");
+const showsTie = (b, ev) => !!ev && !(ev.kind === "life" && (!hasCopy(b) || isDark(b)));   // a life line only ever rides along with real words
+const meetsStandard = (b, ev) => hasCopy(b) || !!aboutLine(b) && showsTie(b, ev);
+/* The second line for a card with no tie to show: only what we know for a fact. */
+function spareLine(b){
+  if(hasCopy(b)) return b.rating ? "" : esc(b.sell && b.adjs || aboutLine(b));
+  const [, series, n] = String(b.series || "").match(/^(.+), #(\d+)$/) || [];
+  if(series) return `Book ${n} of <b>${esc(series)}</b>.`;
+  const d = distOf(b), total = (d || []).reduce((a, x) => a + x, 0);
+  return total ? `<b>${Math.round(d[4] / total * 100)}%</b> of its readers gave it five stars${esc(ratedOn(b))}.` : "";
+}
 const dealtWindow = () => (S.dealt || []).slice(-(DEAL_WINDOW - 1));
 function chooseEvidence(b, opts, recent){
   const ban = new Set(recent.flatMap(r => r.c));
@@ -887,7 +983,7 @@ function arrange(cands, slots, pins = new Map()){
       if(e.ev && e.ev.kind === "note") c -= 30;                            // your own words open the hand
       if(taken.has(authorKey(b))) c += 1000;
       if(b.sell && sellCites(b).some(id => recent.some(r => r.c.includes(id)))) c += 300;
-      if(isWordless(b, e.ev)) c += 500;
+      if(isWordless(b)) c += meetsStandard(b, e.ev) ? 300 : 900;
       if(S.mode === "surprise" && i < 6 && !hasCopy(b)) c += 400;          // a surprise must come with words
       if(c < low){ low = c; at = k; pick = e.ev; }
     }
@@ -1112,37 +1208,46 @@ function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; w
    specific thread. At most ONE card per deal carries a self-quote (front and back of
    that same card), decided once per deal so repaints don't shuffle it; rotates among
    your noted books deal by deal. Never paraphrased, never invented. */
+const QUOTE_MIN = 12;   // "x" is not a quote
 function noteSnippet(text){
-  const clauses = String(text || "").split(/[.!?;,\u2014\u2013\n]+/).map(s => s.trim()).filter(s => s.length >= 8 && s.length <= 60);
+  const clauses = String(text || "").split(/[.!?;,\u2014\u2013\n]+/).map(s => s.trim()).filter(s => s.length >= QUOTE_MIN && s.length <= 60);
   const vivid = /gorgeous|beautiful|funny|hilarious|devastat|wreck|fascinat|gripping|wild|tender|smart|brilliant|couldn.?t put|haunt|cried|loved/i;
   const pick = clauses.find(s => vivid.test(s)) || clauses[0];
   if(pick) return pick;
   const raw = String(text || "").trim();
-  if(!raw) return "";
+  if(raw.length < QUOTE_MIN) return "";
   if(raw.length <= 60) return raw;
   const cut = raw.slice(0, 60);
   return cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : 60).trimEnd() + "\u2026";
 }
+/* "You called N …" only reads right around a clause. A quote that opens like a sentence, or
+   runs long, gets the colon instead: You said of N: "…". */
+function quoteFits(q){
+  return /^[^A-Z]/.test(q) && q.length <= 40 && !/^(?:i|i['\u2019]\w+|it|it['\u2019]?s|this|that|the|he|she|they|you|we|there|my)\b/i.test(q);
+}
+/* One quote opens one deal per session: the next tab leads with another of the reader's
+   notes, or with other evidence. book id -> the deal its quote was shown in. */
+const QUOTED = new Map();
+function spendQuote(b){ const q = b && noteQuoteFor(b); if(q) QUOTED.set(q.cites[0], S.dealCount || 0); }
 function noteQuoteFor(b){
   const bt = new Set(specific(b.tags)), read = readSet();   // only a book still on the shelf gets quoted
   const noted = Object.entries(S.notes || {})
-    .map(([id, n]) => ({ nb: BY[id], n }))
-    .filter(x => x.nb && x.nb.id !== b.id && read.has(x.nb.id) && x.n && x.n.text &&
-      specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5));
+    .map(([id, n]) => ({ nb: BY[id], snip: noteSnippet(n && n.text) }))
+    .filter(x => x.nb && x.snip && x.nb.id !== b.id && read.has(x.nb.id)
+      && (!QUOTED.has(x.nb.id) || QUOTED.get(x.nb.id) === (S.dealCount || 0))
+      && specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5));
   if(!noted.length) return null;
-  const pick = noted[(S.dealCount || 0) % noted.length];
-  const snip = noteSnippet(pick.n.text);
-  if(!snip) return null;
-  const n = esc(shortT(pick.nb.title)), q = `\u201C${esc(snip)}\u201D`, t = esc(shortT(b.title));
+  const { nb, snip } = noted[(S.dealCount || 0) % noted.length];
+  const n = esc(shortT(nb.title)), q = `\u201C${esc(snip)}\u201D`, t = esc(shortT(b.title)), fits = quoteFits(snip);
   return {
-    cites: [pick.nb.id],
-    html: `<b>In your own words</b> — you said ${n} was ${q}` + pickT([
-      `, and <i>${t}</i> earns the same words.`,
-      `. We'd hand you <i>${t}</i> on the strength of that.`,
-      `. That's the thread that leads to <i>${t}</i>.`,
-      `, which is why <i>${t}</i> is on the counter.`], b.id, "note-back"),
-    tease: `You called <b>${n}</b> ${q} \u2014 ` + pickT(["same vein.", "this runs close to it.",
-      "we took you at your word.", "that's why this one's here."], b.id, "note"),
+    cites: [nb.id],
+    html: (fits ? `<b>In your own words</b>: you called ${n} ${q}. ` : `<b>In your own words</b>, about ${n}: ${q}. `) + pickT([
+      `<i>${t}</i> earns the same words.`,
+      `We'd hand you <i>${t}</i> on the strength of that.`,
+      `That's the thread that leads to <i>${t}</i>.`,
+      `It's why <i>${t}</i> is on the counter.`], b.id, "note-back"),
+    tease: (fits ? `You called <b>${n}</b> ${q}. ` : `You said of <b>${n}</b>: ${q}. `) + pickT(["Same vein.", "This runs close to it.",
+      "We took you at your word.", "That's why this one's here."], b.id, "note"),
   };
 }
 function noteQuoteCard(){
@@ -1434,6 +1539,12 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     out.push({ kind:"editorial", cites:[], w:1.9, say: ["editorial", [
       `${L}.`, `Where we spotted it: ${L}.`, `Worth knowing: ${L}.`, `It came to us this way: ${L}.`]] });
   }
+  // a live book says where we found it: true, and more to go on than silence
+  const found = { apple: [`On <b>Apple Books\u2019 charts</b> this week${b.apRank ? `, at #${b.apRank}` : ""}.`,
+      `Selling fast right now: <b>${b.apRank ? `#${b.apRank} ` : ""}on Apple Books</b>.`],
+    "ol-trend": [`<b>Trending on Open Library</b> right now.`, `Readers on <b>Open Library</b> keep opening this one.`],
+    "gb-new": [`<b>Newly published</b>.`, `Just out: <b>a new release</b>.`] }[b.src];
+  if(found) out.push({ kind:"source", cites:[], w:2.6, say: ["source", found] });
   // a clear axes story still speaks like a bookseller: only when the reader has a real
   // lean (polarized axis) and the book sits on the same end — never from a cold profile
   const ax = b.axes || [.5, .5, .5, .5], leans = [];
@@ -1474,8 +1585,7 @@ function evidenceFor(b, { hunch = false } = {}){
 }
 function frontTeaser(b, opts){
   const ev = evidenceFor(b, opts);
-  if(!ev || (ev.kind === "life" && (!hasCopy(b) || isDark(b)))) return "";   // a life line only ever rides along with real words
-  return ev.line;
+  return showsTie(b, ev) ? ev.line : "";
 }
 
 /* ---------- Open Library search ---------- */
@@ -1553,53 +1663,86 @@ function exactTitle(b, t, sub){
   const [h1, s1] = cut(b.title), [h2, s2] = cut(sub ? `${t}: ${sub}` : t);
   return !!h1 && h1 === h2 && (!s1 || !s2 || s1.includes(s2) || s2.includes(s1));
 }
+/* 404 is an answer ("we don't have it"); anything else that isn't ok is a miss worth retrying. */
+async function olJson(url){
+  const r = await fetch(url);
+  if(r.status === 404) return {};
+  if(!r.ok) throw new Error("ol " + r.status);
+  return (await r.json()) || {};
+}
 async function findWork(b){
   const last = plain(b.author).split(" ").pop() || "";
-  const j = await (await fetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(plain(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")))}&author=${encodeURIComponent(last)}&fields=key,title,author_name&limit=5`)).json();
-  const hit = (j.docs || []).find(d => sameTitle(b, d.title) && (d.author_name || []).some(n => plain(n).includes(last)));
-  return hit ? hit.key : null;
+  const j = await olJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(plain(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")))}&author=${encodeURIComponent(last)}&fields=key,title,author_name,cover_i,first_publish_year,ratings_average,ratings_count&limit=5`);
+  const own = (j.docs || []).filter(d => sameTitle(b, d.title) && (d.author_name || []).some(n => ` ${plain(n)} `.includes(` ${last} `)));
+  const hit = own.find(d => exactTitle(b, d.title)) || own[0];
+  if(!hit) return null;
+  // the new shelf arrives thin: fill what its feed left out, never overwrite what it said
+  if((b.live || b.fresh) && exactTitle(b, hit.title)){
+    if(!b.year && hit.first_publish_year) b.year = hit.first_publish_year;
+    if(!b.cover && !b.cover_i && hit.cover_i) b.cover_i = hit.cover_i;
+    if(!b.rating && hit.ratings_average && (hit.ratings_count || 0) >= 20){
+      b.rating = Math.round(hit.ratings_average * 100) / 100; b.ratings_count = hit.ratings_count; b.rating_src = "ol";
+    }
+    saveFresh();
+  }
+  return hit.key;
 }
 
 function descOf(j){ const d = j && j.description; return d ? (typeof d === "string" ? d : d.value) : null; }
+/* Where a book's copy is filed: by its number, its Open Library work, or its name. */
+const descKey = b => b.isbn13 ? "i" + b.isbn13 : b.olid ? "w" + b.olid : "t" + fpOf(b);
+function trimCopy(txt){
+  if(!txt) return null;
+  txt = String(txt).split(/\n----|\n\n[A-Z ]+:|(?:^|\n)Source:/)[0]           // OL footers and source notes
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[\d+\]/g, "")  // markdown links, footnote refs
+    .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
+    .replace(/\s+/g, " ").trim();
+  if(txt.length > 300) txt = txt.slice(0, 300).replace(/\s+\S*$/, "") + "…";
+  return txt.length < 40 ? null : txt;   // a stub ("1st ed.") isn't jacket copy
+}
 /* copy fetched on an earlier visit is knowledge we already have: put it on the books */
 function warmDescs(){
   let cache = {};
   try { cache = JSON.parse(localStorage.getItem(DESC_KEY)) || {}; } catch(e){}
   for(const k in cache){
-    const b = k[0] === "i" ? CAT_ISBN.get(k.slice(1)) : null;
+    const b = k[0] === "i" ? CAT_ISBN.get(k.slice(1)) : k[0] === "t" ? CAT_FP.get(k.slice(1)) : null;
     if(b && b.desc === undefined) b.desc = cache[k];
   }
+  FRESH.forEach(b => { if(b.desc === undefined && descKey(b) in cache) b.desc = cache[descKey(b)]; });
 }
-async function jacketLine(b){
-  if(b.desc !== undefined) return b.desc;
-  const key = b.isbn13 ? "i" + b.isbn13 : b.olid ? "w" + b.olid : null;
-  if(!key){ NOCOPY.add(b.id); return null; }
+const descP = new Map();   // lookups in flight, so a card and its sheet share one
+function jacketLine(b){
+  if(b.desc !== undefined) return Promise.resolve(b.desc);
+  const key = descKey(b);
+  if(!descP.has(key)) descP.set(key, fetchJacket(b, key).finally(() => descP.delete(key)));
+  return descP.get(key).then(d => { if(b.desc === undefined && !NOCOPY.has(b.id)) b.desc = d; return d; });
+}
+async function fetchJacket(b, key){
   let cache = {};
   try { cache = JSON.parse(localStorage.getItem(DESC_KEY)) || {}; } catch(e){}
   if(key in cache) return (b.desc = cache[key]);
   let txt = null;
   try {
     let work = b.olid ? "/works/" + b.olid : null;
-    if(!work){
-      const ed = await (await fetch(`https://openlibrary.org/isbn/${b.isbn13}.json`)).json();
+    if(!work && b.isbn13){
+      const ed = await olJson(`https://openlibrary.org/isbn/${b.isbn13}.json`);
       if(ed.title && exactTitle(b, ed.title, ed.subtitle)) vouchIsbn(b.isbn13);
-      if(ed.title && !sameTitle(b, ed.title)) work = await findWork(b);   // someone else's number: look the book up by name
+      if(ed.title ? !sameTitle(b, ed.title) : !ed.works?.length) work = await findWork(b);   // someone else's number, or nobody's: look the book up by name
       else {
         txt = descOf(ed);
         work = ed.works && ed.works[0] && ed.works[0].key;
       }
     }
-    if(!txt && work) txt = descOf(await (await fetch(`https://openlibrary.org${work}.json`)).json());
-  } catch(e){ NOCOPY.add(b.id); return null; }   // offline or OL down: don't cache the miss, try another day
-  if(txt){
-    txt = txt.split(/\n----|\n\n[A-Z ]+:|(?:^|\n)Source:/)[0]           // OL footers and source notes
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[\d+\]/g, "")  // markdown links, footnote refs
-      .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
-      .replace(/\s+/g, " ").trim();
-    if(txt.length > 300) txt = txt.slice(0, 300).replace(/\s+\S*$/, "") + "…";
-    if(txt.length < 40) txt = null;   // a stub ("1st ed.") isn't jacket copy
+    else if(!work) work = await findWork(b);   // no number at all: title and author are enough
+    if(!txt && work) txt = descOf(await olJson(`https://openlibrary.org${work}.json`));
+  } catch(e){   // offline or OL down: don't cache the miss, try another time
+    NOCOPY.set(b.id, { t: Date.now(), n: (NOCOPY.get(b.id)?.n || 0) + 1 });
+    return null;
   }
-  b.desc = txt || null;
+  NOCOPY.delete(b.id);
+  b.desc = trimCopy(txt);
+  if(!b.desc && (b.live || b.fresh)) return null;   // a new book's page may still be filled in: ask again next visit
   const keys = Object.keys(cache);
   if(keys.length >= DESC_CAP) keys.slice(0, keys.length - DESC_CAP + 1).forEach(k => delete cache[k]);
   cache[key] = b.desc;
@@ -1659,10 +1802,14 @@ function migrateDupes(){
   for(const t of ["loved","fine","nope"]) S.tiers[t] = mapU(S.tiers[t]);
   S.saved = mapU(S.saved);
   S.passes = mapU(S.passes);
+  const map1 = arr => [...new Set((arr || []).map(id => remap[id] || id))];
+  S.faves = map1(S.faves); S.dnf = map1(S.dnf);
   S.compLog = S.compLog.map(([w, l]) => [remap[w] || w, remap[l] || l]).filter(([w, l]) => w !== l);
   for(const [from, to] of Object.entries(remap)){
     if(S.seeded[from]){ S.seeded[to] = true; delete S.seeded[from]; }
     if(S.savedMeta[from]){ S.savedMeta[to] ??= S.savedMeta[from]; delete S.savedMeta[from]; }
+    for(const k of ["notes", "noteAsked", "shelvedAt"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
+    if(S.noteCtx?.id === from) S.noteCtx.id = to;
     delete S.extra[from]; delete BY[from];
   }
   S.placeQueue = (S.placeQueue || []).map(e => ({ ...e, id: remap[e.id] || e.id }));
@@ -1703,6 +1850,7 @@ async function fetchOLTrending(){
     title: w.title, author: (w.author_name || [])[0] || "",
     year: w.first_publish_year || "", cover_i: w.cover_i || null,
     isbn13: null, tags: [], src: "ol-trend", _key: w.key || null,
+    ...(/^\/works\/OL\w+$/.test(w.key || "") ? { olid: w.key.slice(7), live_ratings: true } : {}),
   })).filter(b => b.title && b.author && inFreshWindow(b));
   // enrich the top of the list with the work's subjects, so trending books carry
   // tags and can be scored (and injected into For-you) instead of sitting tagless
@@ -1712,6 +1860,7 @@ async function fetchOLTrending(){
       const r2 = await fetch(`https://openlibrary.org${b._key}.json`);
       if(!r2.ok) return;
       const w2 = await r2.json();
+      const d = trimCopy(descOf(w2)); if(d) b.desc = d;
       const subs = (w2.subjects || []).slice(0, 40).map(s => String(s).toLowerCase());
       b.tags = [...new Set(SUBJ2TAG.filter(([k]) => subs.some(s => s.includes(k))).map(x => x[1]))].slice(0, 5);
     } catch(e){}
@@ -1734,7 +1883,8 @@ function gbToBook(v){
   let img = vi.imageLinks?.thumbnail || vi.imageLinks?.smallThumbnail || null;
   if(img) img = img.replace(/^http:/, "https:").replace(/&edge=curl/, "");
   if(!isbn13 && !img) return null;   // too thin to shelve
-  return { title: vi.title, author: (vi.authors || [])[0] || "",
+  const desc = trimCopy(vi.description);
+  return { title: vi.title, author: (vi.authors || [])[0] || "", ...(desc ? { desc } : {}),
     year: +String(vi.publishedDate || "").slice(0, 4) || "", pubDate: vi.publishedDate || "", isbn13, cover: img, tags,
     rating: vi.averageRating || null, ratings_count: vi.ratingsCount || 0, src: "gb-new" };
 }
@@ -1838,6 +1988,11 @@ function loadFreshCache(){
     }
   } catch(e){}
 }
+function saveFresh(){
+  if(!FRESH.length) return;
+  // a "no copy" answer isn't kept: a new book's page may be filled in by the next visit
+  try { localStorage.setItem("fresh-v1", JSON.stringify({ t: freshAt, books: FRESH.map(b => b.desc === null ? { ...b, desc: undefined } : b) })); } catch(e){}
+}
 function ensureFresh(){
   if(FRESH.length && Date.now() - freshAt < FRESH_TTL) return Promise.resolve(FRESH);
   return freshP ??= (async () => {
@@ -1847,7 +2002,7 @@ function ensureFresh(){
     if(merged.length){
       FRESH = merged; freshAt = Date.now();
       FRESH.forEach(b => { BY[b.id] = b; });
-      try { localStorage.setItem("fresh-v1", JSON.stringify({ t: freshAt, books: FRESH })); } catch(e){}
+      saveFresh();
     }
     freshP = null;
     return FRESH;
@@ -1874,6 +2029,7 @@ function srcNote(b){
 
 /* ---------- Goodreads CSV import ---------- */
 function parseCSV(text){
+  text = String(text || "").replace(/^\uFEFF/, "");
   const rows = []; let row = [], cell = "", q = false;
   for(let i = 0; i < text.length; i++){
     const c = text[i];
@@ -1889,46 +2045,91 @@ function parseCSV(text){
   const head = rows[0].map(h => h.trim());
   return rows.slice(1).map(r => Object.fromEntries(head.map((h,i) => [h, r[i] ?? ""])));
 }
+/* Throws when nothing in the file reads like a Goodreads row, so no one is told that
+   "0 shelved" was a success. */
+const NOT_CSV = "That file didn't parse. Is it the Goodreads export CSV?";
 function importGoodreads(text){
-  const recs = parseCSV(text);
+  const recs = parseCSV(text).filter(r => r["Title"] && r["Author"]);
+  if(!recs.length) throw new Error("no Goodreads rows");
+  const seedsByTier = { loved:[], fine:[], nope:[] }, reading = [], toRead = [];
+  const shelved = readSet(), seen = new Set();
   let read = 0, want = 0;
-  const seedsByTier = { loved:[], fine:[], nope:[] };
   recs.forEach(r => {
     const title = r["Title"], author = r["Author"];
-    if(!title || !author) return;
     const my = parseInt(r["My Rating"]) || 0;
     const avg = parseFloat(r["Average Rating"]) || null;
     const isbn13 = (r["ISBN13"] || "").replace(/[="]/g, "") || null;
     const shelf = (r["Exclusive Shelf"] || "read").trim();
+    if(!["read", "currently-reading", "to-read"].includes(shelf)) return;
     const id = adopt({ id: "gr" + (r["Book Id"] || hash32(title+author)), title: title.replace(/\s*\(.*?\)\s*$/, ""),
       author, year: r["Original Publication Year"] || r["Year Published"] || "", cover_i: null, isbn13,
       rating: avg, ratings_count: 0, tags: [], axes: [0.5,0.5,0.5,0.5], gr: true });
-    if(known(id)) return;
-    if(shelf === "to-read"){ S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: "your Goodreads list" }; want++; return; }
-    if(shelf !== "read" && shelf !== "currently-reading") return;
+    if(shelved.has(id)) return;
+    if(shelf !== "read"){ (shelf === "to-read" ? toRead : reading).push(id); return; }
+    if(seen.has(id)) return;   // two editions of one book are one book
+    seen.add(id);
     const tier = my >= 4 ? "loved" : my === 3 || my === 0 ? "fine" : "nope";
     seedsByTier[tier].push({ id, my, avg: avg || 0 });
     read++;
   });
   for(const t of Object.keys(seedsByTier)){
     seedsByTier[t].sort((a,z) => z.my - a.my || z.avg - a.avg)
-      .forEach(s => { S.tiers[t].push(s.id); S.seeded[s.id] = true; S.shelvedAt[s.id] = S.shelvedAt[s.id] || Date.now(); });
+      .forEach(s => { leaveLists(s.id); dropFromDeck(s.id); S.tiers[t].push(s.id); S.seeded[s.id] = true; S.shelvedAt[s.id] = S.shelvedAt[s.id] || Date.now(); });
   }
+  // halfway through is not a verdict: what you're reading now queues ahead of the to-read pile
+  const queue = id => { S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: "your Goodreads list" }; want++; };
+  reading.forEach(id => { if(seen.has(id) || S.saved.includes(id)) return; leaveLists(id); dropFromDeck(id); queue(id); });
+  toRead.forEach(id => { if(!seen.has(id) && !known(id)){ dropFromDeck(id); queue(id); } });
   S.grImported = true;
   rebuildProfile(); refreshTasteTitle(); persist();
   return { read, want };
 }
 
 /* ---------- drop any list (.txt / .csv) ---------- */
+/* Only what is clearly a bullet comes off: "1. ", "2) ", "- ", "• ". A title may start with a
+   number (1984, 11/22/63, 84, Charing Cross Road) and keeps it. */
+const BULLET_RE = /^(?:[-*\u2013\u2014]\s+|[•·▪◦]\s*|\d{1,3}[.)]\s+)/;
+/* A header row is nothing but column names. "Book Lovers" is not a header. */
+const HEADER_RE = /^(?:(?:book |my )?(?:titles?|authors?|books?|names?|ratings?|isbn(?:13)?|years?|date read|reading list)(?: name)?\s*(?:[,;|\t\/&]\s*|$))+$/i;
+let AUTHOR_N = 0, AUTHOR_SET = new Set();
+function isAuthor(name){
+  if(AUTHOR_N !== CATALOG.length){ AUTHOR_N = CATALOG.length; AUTHOR_SET = new Set(CATALOG.map(authorKey)); }
+  return AUTHOR_SET.has(normT(name));
+}
+/* "Dune by Frank Herbert" has an author in it; "Stand by Me" doesn't. The right side has to
+   look like a name: up to four capitalized words, and a single word only if it's an author we know. */
+function nameIn(right, line){
+  const r = right.replace(/\s*[(\[].*$/, "").split(/\s*(?:,|;|&|\band\b|\bwith\b)\s*/i)[0].trim(), words = r.split(/\s+/);
+  if(!r || words.length > 4 || /\d/.test(r) || /^(?:the|an?|my|your|his|her|our|their|its|me|any|some|no|one|this|that)\b/i.test(r)) return null;
+  if(words.length === 1) return isAuthor(r) ? r : null;
+  const lower = line === line.toLowerCase();
+  return words.every(w => lower || /^\p{Lu}/u.test(w) || /^(?:de|del|della|der|den|di|du|da|la|le|van|von|ten|ter|al|el|bin|ibn|y)$/.test(w)) ? r : null;
+}
 function parseTitleLines(text){
   return text.split(/\r?\n/).map(l => l.trim())
-    .filter(l => l.length > 2 && !/^(title|author|book)\b/i.test(l))
+    .filter(l => l.length > 2 && !HEADER_RE.test(l))
     .slice(0, 30)
     .map(l => {
-      const m = l.replace(/^[-*•\d.)\s]+/, "").split(/\s+by\s+/i);
-      return { title: (m[0] || "").trim(), author: (m[1] || "").trim() };
+      const line = l.replace(BULLET_RE, "").trim();
+      const m = localMatch(line) ? null : line.match(/^(.*\S)\s+by\s+(\S.*)$/i);   // the last "by" is the author's
+      const author = m && nameIn(m[2], line);
+      return author ? { title: m[1], author } : { title: line, author: "" };
     })
     .filter(x => x.title);
+}
+/* A listed title we already hold, by its name alone or with its author's. */
+function localMatch(title, author){
+  const bare = t => normT(t).replace(/^(?:the|an?) /, ""), q = bare(title), an = normT(author).split(" ").pop();
+  if(!q) return null;
+  let best = null, top = -1;
+  for(const b of CATALOG){
+    if(an && !` ${normT(b.author)} `.includes(` ${an} `)) continue;
+    const full = bare(b.title), short = bare(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, ""));
+    if(q !== full && q !== short) continue;
+    const s = (q === full ? 2 : 0) + (heldOff(b) ? -3 : 0) + Math.log10((b.ratings_count || 0) + 1) / 10;
+    if(s > top || !best){ top = s; best = b; }
+  }
+  return best;
 }
 async function dropListFlow(file, afterApply){
   if(file.type.startsWith("image/")){
@@ -1938,7 +2139,9 @@ async function dropListFlow(file, afterApply){
   }
   const text = await file.text();
   if(/Exclusive Shelf|My Rating/i.test(text)){
-    const { read, want } = importGoodreads(text);
+    let got;
+    try { got = importGoodreads(text); } catch(e){ toast(NOT_CSV); return; }
+    const { read, want } = got;
     toast(`${read} shelved from your stars · ${want} saved for later`);
     afterApply?.();
     return;
@@ -1959,7 +2162,7 @@ async function confirmList(lines, afterApply){
       <button class="btn ghost" id="saveall">Save for later</button>
       <button class="btn" id="readall">I've read these</button>
     </div>
-    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine” — quick duels sort them properly whenever you like.</p>
+    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine”. Quick duels sort them properly whenever you like.</p>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
@@ -1968,18 +2171,21 @@ async function confirmList(lines, afterApply){
   const matches = [], misses = [];
   for(const ln of lines){
     try {
-      const res = await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 });
-      const best = res[0];
+      // our own shelves answer first, offline included; Open Library only sees what we don't carry
+      const own = localMatch(ln.title, ln.author);
+      const best = own || (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 }))[0];
+      if(!d.isConnected) return;
       if(!best){ misses.push(ln.title); continue; }
-      const id = adopt(best), bb = BY[id];
+      const id = own ? own.id : adopt(best), bb = BY[id];
       if(matches.some(m => m.id === id)) continue;
-      matches.push({ id, off: known(id) });
+      const read = readSet().has(id);   // saved, passed or set down: still free to be marked read
+      matches.push({ id, off: read });
       const row = document.createElement("button");
-      row.className = "rowb" + (known(id) ? " off" : "");
+      row.className = "rowb" + (read ? " off" : "");
       row.innerHTML = `${cover(bb)}<div class="ri"><div class="t">${esc(bb.title)}</div>
         <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
-        <div class="sub offnote" style="font-style:italic">${known(id) ? "already on your shelf" : ""}</div></div>`;
-      if(!known(id)) row.onclick = () => {
+        <div class="sub offnote" style="font-style:italic">${read ? "already on your shelf" : S.saved.includes(id) ? "on your saved list" : ""}</div></div>`;
+      if(!read) row.onclick = () => {
         const m = matches.find(x => x.id === id);
         m.off = !m.off; row.classList.toggle("off", m.off);
         row.querySelector(".offnote").textContent = m.off ? "won't be added" : "";
@@ -1988,20 +2194,20 @@ async function confirmList(lines, afterApply){
     } catch(e){ if(e.name === "AbortError") return; misses.push(ln.title); }
   }
   d.querySelector("h2").textContent = matches.length
-    ? `We matched ${matches.length} of ${lines.length} — tap any that are wrong.`
+    ? `We matched ${matches.length} of ${lines.length}. Tap any that are wrong.`
     : "Couldn't match those against the stacks.";
   if(misses.length) d.querySelector("#missline").textContent = `No luck with: ${misses.slice(0,4).join(", ")}${misses.length>4?"…":""}`;
   if(matches.some(m => !m.off)){
     d.querySelector("#apply").style.display = "";
     d.querySelector("#applyhint").style.display = "";
     const act = mode => {
-      const picked = matches.filter(m => !m.off && !known(m.id));
+      const picked = matches.filter(m => !m.off && !readSet().has(m.id) && (mode === "read" || !S.saved.includes(m.id)));
       picked.forEach(m => {
         if(mode === "read") seedToTier(m.id, "fine");
-        else if(!S.saved.includes(m.id)){ S.saved.push(m.id); S.savedMeta[m.id] = { d: Date.now(), m: "your list" }; }
+        else { leaveLists(m.id); dropFromDeck(m.id); S.saved.push(m.id); S.savedMeta[m.id] = { d: Date.now(), m: "your list" }; }
       });
       rebuildProfile(); refreshTasteTitle(); persist(); close();
-      toast(mode === "read" ? `${picked.length} on your shelf — duel them in whenever` : `${picked.length} saved for later`);
+      toast(mode === "read" ? `${picked.length} on your shelf. Duel them in whenever.` : `${picked.length} saved for later`);
       afterApply?.();
     };
     d.querySelector("#readall").onclick = () => act("read");
@@ -2098,7 +2304,7 @@ async function scanFlow(){
           close();
           toast("Got it — looking it up…");
           const res = await olSearch("isbn:" + isbn, { limit: 3, rank: false });
-          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { seedToTier(id, t); toast(t === "dnf" ? `${BY[id].title} — noted, couldn't finish. It won't be dealt again.` : `${BY[id].title} is on your shelf`); if(S.view === "build") setView("build"); }); }
+          if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { markRead(BY[id], t); repaintHere(); shelvedToast(BY[id], t); }); }
           else toast("Found the barcode but not the book — try typing the title.");
           return;
         }
@@ -2110,6 +2316,20 @@ async function scanFlow(){
 }
 
 /* ---------- views ---------- */
+let BUILD = null;   // the add-books screen's own refresh, while it's up
+/* Repaint whatever is on screen after a library change. Add-books updates in place: a
+   full render would throw away the search the reader is in the middle of. */
+function repaintHere(){
+  const v = document.querySelector(".view.main");
+  if(S.view === "build" && BUILD) BUILD();
+  else if(v){ paintTab(v); bumpBadge(); }
+  else render();
+}
+function shelvedToast(b, tier){
+  toast(tier === "dnf" ? "Noted: couldn't finish. It won't be dealt again."
+    : S.view === "build" ? `${shortT(b.title)} is on your shelf. Ranking comes next.`
+    : "On your shelf. Rank it from your Library whenever.");
+}
 function setView(v){ S.view = v; render(); }
 /* A view can resolve state synchronously while painting (a queued duel that needs no
    question) and trigger a nested render. The sequence token lets the outer, stale
@@ -2180,6 +2400,7 @@ const VIEWS = {
         : m ? `${m} added — ${m >= 5 ? "that's a real shelf. Add more or move on." : "5–10 gives us a real read on you."}` : "Even three books gives us a real start.";
       if(!addMode) el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
     };
+    BUILD = () => { res.querySelectorAll(".rowb").forEach(r => r._sync?.()); bump(); };
     let t = null;
     q.oninput = () => {
       clearTimeout(t);
@@ -2187,20 +2408,21 @@ const VIEWS = {
       if(v.length < 3){ res.innerHTML = ""; return; }
       t = setTimeout(async () => {
         const rowFor = bb => {
-          const row = document.createElement("div"); row.className = "rowb";
+          const row = document.createElement("div"); row.className = "rowb"; row.dataset.bid = bb.id;
           row.innerHTML = `${cover(bb)}<div class="ri">
               <div class="t">${esc(bb.title)}</div>
               <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
               <div class="sub nw">${bb.rating ? `${stars(bb.rating)} ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
             </div>
-            <button class="chip achip" style="flex:none">${known(bb.id) ? "On your shelf ✓" : "I read it"}</button>`;
+            <button class="chip achip" style="flex:none"></button>`;
           const btn = row.querySelector("button");
-          if(!known(bb.id)) btn.onclick = () => tierSheet(bb, tier => {
-            seedToTier(bb.id, tier);
-            btn.textContent = tier === "dnf" ? "Couldn't finish ✓" : "On your shelf ✓"; btn.onclick = null;
-            toast(tier === "dnf" ? `${bb.title} — noted, couldn't finish. It won't be dealt again.` : `${bb.title} — on the shelf. Ranking comes next.`);
-            bump();
-          });
+          // only a book on the shelf is done: saved, passed or set down, it can still be marked read
+          row._sync = () => {
+            const on = readSet().has(bb.id);
+            btn.textContent = on ? "On your shelf ✓" : (S.dnf || []).includes(bb.id) ? "Couldn't finish ✓" : "I read it";
+            btn.onclick = on ? null : () => tierSheet(bb, tier => { markRead(bb, tier); BUILD(); shelvedToast(bb, tier); });
+          };
+          row._sync();
           row.querySelector(".ri").onclick = () => openSheet(bb);
           return row;
         };
@@ -2236,12 +2458,12 @@ const VIEWS = {
       try {
         const { read, want } = importGoodreads(await f.text());
         msg.textContent = `${read} read books shelved by your stars · ${want} saved for later.`;
-        bump();
-      } catch(err){ msg.textContent = "That file didn't parse — is it the Goodreads export CSV?"; }
+        BUILD();
+      } catch(err){ msg.textContent = NOT_CSV; }
     };
     el.querySelector("#dropfile").onchange = e => {
       const f = e.target.files[0]; if(!f) return;
-      dropListFlow(f, bump);
+      dropListFlow(f, BUILD);
     };
     el.querySelector("#done").onclick = () => {
       const back = S.addFrom; S.addFrom = null;
@@ -2295,7 +2517,8 @@ const VIEWS = {
       </div>
       <div class="rankline" style="opacity:.8">${esc(TIER_LABEL[p.tier])} shelf · question ${Math.min(p.asked + 1, total)} of ~${total}</div>
       <button class="btn quiet" id="skip">Too close to call</button>
-      ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px;opacity:.75">Finish the rest later</button>` : ""}`;
+      ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px;opacity:.75">Finish the rest later</button>` : ""}
+      ${S.compLog.length > 1 ? `<div class="striplane"></div>` : ""}`;
     let picked = false;
     el.querySelectorAll(".card2").forEach(btn => btn.onclick = () => {
       if(picked) return; picked = true;
@@ -2308,7 +2531,7 @@ const VIEWS = {
       el.querySelector(`.card2[data-pick="${a ? "B" : "A"}"]`).classList.add("lost");
       setTimeout(render, 550);
       // an optional afterthought, never a gate: the next pair is already on its way
-      if(S.compLog.length > 2) setTimeout(() => showReasonStrip(entry), 700);
+      offerReason(entry);
     });
     el.querySelector("#skip").onclick = () => { if(picked) return; picked = true;
       arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView); };
@@ -2327,7 +2550,7 @@ const VIEWS = {
   note(el){
     const ctx = NOTE_CTX;
     const b = ctx && BY[ctx.id];
-    if(!b){ NOTE_CTX = null; S.view = "main"; render(); return; }
+    if(!b){ NOTE_CTX = S.noteCtx = null; S.view = "main"; render(); return; }
     const fineShelf = S.tiers.fine.includes(b.id);
     el.classList.add("duel");
     el.innerHTML = `
@@ -2342,7 +2565,7 @@ const VIEWS = {
     field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
     const stopMic = wireMic(el, field);
     const leave = () => {
-      stopMic(); NOTE_CTX = null; persist();
+      stopMic(); NOTE_CTX = S.noteCtx = null; S.noteAsked[b.id] = true; persist();
       if(ctx.ret === "build") setView("build");
       else { S.view = "main"; render(); }
     };
@@ -2376,7 +2599,7 @@ const VIEWS = {
       if(next === "dark") r.removeAttribute("data-theme"); else r.setAttribute("data-theme", "light");
       try{ localStorage.setItem("handed-theme", next); }catch(e){}
     };
-    el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { S.tab = t.dataset.tab; paintTab(el); });
+    el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); S.tab = t.dataset.tab; paintTab(el); });
     paintTab(el);
     if(S.saved.length) bumpBadge();
   },
@@ -2437,7 +2660,8 @@ function tierSheet(b, after){
 /* ---------- tabs ---------- */
 const TABS = {
   discover(w){
-    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New & notable"],["mood","Tonight I want…"]];
+    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New & notable"]];
+    modeChips.splice(1, 0, ["mood","Mood"]);   // second, so it's on screen at every phone width
     const liking = S.mode === "like" && BY[S.likeId];
     w.innerHTML = `
       <div class="modes" id="modes">
@@ -2532,9 +2756,7 @@ const TABS = {
           </span>
         </div>`;
       row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
-        tierSheet(b, tier => { seedToTier(b.id, tier);
-          toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On the shelf — rank it from your Reader file whenever.`);
-          repaint(); }); };
+        tierSheet(b, tier => { markRead(b, tier); repaint(); shelvedToast(b, tier); }); };
       row.querySelector('[data-a="buy"]').onclick = e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); };
       row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation(); doRemove(b); };
       wireNsRow(row, b, doRemove, rows, repaint);
@@ -2608,8 +2830,7 @@ const TABS = {
           ${(S.lifeNotes || []).length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeNotes.map((n, i) =>
             `<button class="chip" data-ln="${i}" aria-label="Remove note: ${esc(n)}" style="font-size:13px">${esc(n)} <span style="opacity:.7">×</span></button>`).join("")}</div>` : ""}
           <form id="lnote" style="display:flex;gap:8px">
-            <input type="text" autocomplete="off" value="" placeholder="e.g. &#8220;I do triathlons&#8221;"
-              style="flex:1;min-width:0;font:inherit;font-size:14.5px;padding:10px 13px;border-radius:10px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)">
+            <input type="text" class="lnotein" autocomplete="off" value="" placeholder="e.g. &#8220;I do triathlons&#8221;">
             <button class="chip achip" style="flex:none">Keep it</button>
           </form>
           <div class="intros" style="margin-top:14px">
@@ -2723,7 +2944,7 @@ const TABS = {
       const f = e.target.files[0]; if(!f) return;
       try { const { read, want } = importGoodreads(await f.text());
         toast(`${read} shelved · ${want} saved from Goodreads`); paintTab(w.closest(".view")); }
-      catch(err){ toast("That CSV didn't parse — is it the Goodreads export?"); }
+      catch(err){ toast(NOT_CSV); }
     };
     w.querySelector("#dropfile2").onchange = e => {
       const f = e.target.files[0]; if(!f) return;
@@ -2864,12 +3085,14 @@ function sharpen(w){
   d.querySelector("#xskip").onclick = close;
   d.querySelectorAll("[data-p]").forEach(x => x.onclick = () => {
     const win = x.dataset.p, lose = win === a ? b2 : a;
-    S.compLog.push([win, lose]);
+    const entry = [win, lose];
+    S.compLog.push(entry);
     delete S.seeded[a]; delete S.seeded[b2];
     if(win === b2){ arr[i] = b2; arr[i+1] = a; }
     rebuildProfile(); refreshTasteTitle(); persist(); close();
     toast(`${BY[win].title} holds #${overallRank(win)}`);
     paintTab(w.closest(".view"));
+    offerReason(entry);
   });
   app.append(veil, d);
 }
@@ -2879,16 +3102,17 @@ function sharpen(w){
    rank. The share is a real PNG drawn on canvas — covers are tried with CORS and fall
    back to painted spines (the Goodreads CDN sends no CORS headers), so the canvas
    never taints and export always works. */
+const topOfShelf = () => rankAll().map(id => BY[id]).find(Boolean) || null;   // the actual #1, whatever is pinned
 function plateFour(){
   const picks = (S.faves || []).filter(id => BY[id] && readSet().has(id)).slice(0, 4);
   for(const id of rankAll()){ if(picks.length >= 4) break; if(!picks.includes(id)) picks.push(id); }
   return picks.slice(0, 4);
 }
 function toggleFave(id){
-  S.faves = (S.faves || []).filter(x => BY[x]);
+  prunePins();
   const i = S.faves.indexOf(id);
   if(i >= 0) S.faves.splice(i, 1);
-  else if(S.faves.length >= 4){ toast("Four favorites is the bookplate — unpin one first."); return false; }
+  else if(S.faves.length >= 4){ toast("Four favorites is the bookplate. Unpin one first."); return false; }
   else S.faves.push(id);
   persist(); return true;
 }
@@ -2964,7 +3188,7 @@ async function plateBlob(four){
     if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.stroke(); } else x.strokeRect(cx0, y0, cw, ch);
     cx0 += cw + gap;
   }
-  const top = BY[four[0]];
+  const top = topOfShelf();
   x.fillStyle = ink2; x.font = `26px ${body}`;
   if(top) x.fillText(plateWrap(x, "Top of the shelf: " + top.title, 820, 1)[0], W / 2, y0 + ch + 74);
   // foot: rule, wordmark, tagline, date
@@ -3011,7 +3235,7 @@ function bookplate(four){
         <span class="kicker" style="letter-spacing:.2em">${APP} · Reader file</span>
         <div class="plate-title">${esc(title)}</div>
         <div class="plate-four">${four.map(id => BY[id] ? `<span>${cover(BY[id])}</span>` : "").join("")}</div>
-        <div class="plate-trait">Top of the shelf: ${esc(BY[four[0]]?.title || "")}</div>
+        <div class="plate-trait">Top of the shelf: ${esc(topOfShelf()?.title || "")}</div>
         <div class="plate-foot">
           <span><span class="wordmark" style="font-size:17px">${APP}<span class="dot"></span></span><span class="tagline-s" style="display:block;margin-top:2px">Like a friend would.</span></span>
           <span class="muted" style="font-size:12px">${esc(date)}</span>
@@ -3028,51 +3252,136 @@ function bookplate(four){
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
   d.querySelector("#shareplate").onclick = e => sharePlate(e.target, four);
   d.querySelector("#copyplate").onclick = async e => {
-    const txt = `My ${APP} reader file: ${title}\nTop of my shelf: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
+    const txt = `My ${APP} reader file: ${title}\nTop of my shelf: ${topOfShelf()?.title || ""}\nMy four: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
     try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied ✓"; }
     catch(err){ e.target.textContent = "Couldn't copy — screenshot instead"; }
   };
   app.append(veil, d);
 }
 
-/* ---------- mood flow ---------- */
+/* ---------- mood flow ----------
+   A mood is read for what it leans toward: [the words, how we'd say it back, tags, and
+   where it sits on the taste axes]. Only a book that really carries the thing is told
+   "you wanted X"; anything else says plainly that it isn't a match for the words. */
+const MOODS = [
+  [/\b(?:comfort\w*|co[sz]y|warm\w*|rainy|sunday|blanket|soothing|feel.?good)\b/i, "comfort", ["heartwarming","charming","hopeful","funny","friendship"], { heavy:.15 }],
+  [/\b(?:gentle|quiet|calm|soft|tender|peaceful|kind)\b/i, "something gentle", ["quiet","heartwarming","charming","hopeful"], { heavy:.25 }],
+  [/\b(?:smart|clever|brainy|learn\w*|think\w*|ideas?|curious|interesting)\b/i, "something smart", ["big-ideas","science","psychology","economics"], {}],
+  [/\b(?:devastat\w*|sad|cry|tears?|tearjerker|heartbreak\w*|grief|wreck\w*)\b/i, "something devastating", ["grief","tearjerker","tragedy","heavy","melancholy","bleak"], { heavy:.9 }],
+  [/\b(?:disappear|lost in|worlds?|escape|immers\w*|epic)\b/i, "a world to disappear into", ["fantasy","epic","sci-fi","magical-realism"], { strange:.8, slow:.65 }],
+  [/\b(?:strange|weird|odd|surreal|uncanny|dream\w*)\b/i, "something strange", ["surreal","weird","strange","magical-realism","unsettling"], { strange:.9 }],
+  [/\b(?:far ?away|distant|travel\w*|journey|elsewhere|adventur\w*)\b/i, "somewhere far away", ["adventure","sci-fi","fantasy","nature"], {}],
+  [/\b(?:funny|fun|laugh\w*|hilarious|light|silly|witty)\b/i, "a laugh", ["funny","comedy","satire"], { heavy:.15 }],
+  [/\b(?:dark|heavy|bleak|grim|noir)\b/i, "something dark", ["dark","bleak","noir","gothic","horror"], { heavy:.85 }],
+  [/\b(?:scary|creepy|spooky|horror|chills?|chilling|ghosts?)\b/i, "a scare", ["horror","ghost","gothic","unsettling"], { heavy:.8 }],
+  [/\b(?:romance|romantic|love|swoony?)\b/i, "a love story", ["romance","marriage"], {}],
+  [/\b(?:fast|page.?turner|gripping|thrill\w*|twist\w*|plane|beach)\b/i, "a page-turner", ["thriller","suspense","heist"], { slow:.15 }],
+  [/\b(?:short|quick|slim)\b/i, "", [], { slow:.2 }],   // we don't know page counts, so we never claim one
+  [/\b(?:slow|linger\w*|savou?r\w*|patient)\b/i, "a slow burn", ["quiet","literary"], { slow:.85 }],
+  [/\b(?:true|real.?life|memoirs?|biograph\w*)\b/i, "a true story", ["memoir","biography"], {}],
+  [/\b(?:histor\w*|the past|war)\b/i, "a step into the past", ["historical","history","war"], {}],
+  [/\b(?:myster\w*|whodunn?it|puzzles?|detectives?|crime|murder)\b/i, "a puzzle", ["mystery","puzzle","noir"], {}],
+  [/\b(?:beautiful\w*|prose|lyrical|sentences|literary|poetic)\b/i, "good sentences", ["literary"], {}],
+  [/\b(?:magic\w*|dragons?|witch\w*|fairy)\b/i, "some magic", ["fantasy","fairy-tale","magical-realism"], { strange:.8 }],
+  [/\b(?:space|robots?|future|aliens?)\b/i, "the future", ["sci-fi","hard-sci-fi","cyberpunk"], {}],
+  [/\b(?:homework|school|dense|dry|serious|difficult)\b/i, "", ["philosophical","classic"], {}],
+];
+const MOOD_STOP = new Set("something somewhere someone anything want wants with without that this like book books read reading make makes feel feels feeling have about into from just really kind sort give need more most than then very some what when where which would could should little good great nothing never".split(" "));
+function moodPicks(text){
+  const NOT = /\b(?:not|no|nothing|without|never|isn.?t|less)\s+(?:(?:too|so|very|a|an|any|that|like)\s+)*([\w-]+)/gi;
+  const away = [...text.matchAll(NOT)].map(m => m[1]).join(" "), toward = text.replace(NOT, " ");
+  const on = MOODS.filter(m => m[0].test(toward)), off = away ? MOODS.filter(m => m[0].test(away)) : [];
+  const words = [...new Set(toward.toLowerCase().split(/[^a-z0-9'-]+/).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !on.some(m => m[0].test(w))))];
+  const kf = knownFps(), AX = { heavy:0, strange:1, slow:3 };
+  const fit = b => {
+    const tags = b.tags || [], ax = b.axes || [.5,.5,.5,.5], ours = `${b.adjs || ""} ${b.hook || ""}`;
+    let pts = 0, best = 0, said = "";
+    for(const [re, say, lean, axes] of on){
+      const p = .9 * Math.min(2, tags.filter(t => lean.includes(t)).length) + (re.test(ours) ? .8 : 0);
+      pts += p;
+      for(const k in axes) pts += .9 * (.5 - Math.abs(ax[AX[k]] - axes[k]));
+      if(say && p > best){ best = p; said = say; }
+    }
+    const all = words.length ? ` ${normT(`${b.title} ${b.author} ${tags.join(" ")} ${ours} ${b.sell || ""}`)} ` : "";
+    for(const w of words) if(all.includes(` ${normT(w)} `)){ pts += 1.2; if(!said) said = `\u201C${w}\u201D`; }
+    for(const [re, , lean, axes] of off){
+      pts -= 1.2 * Math.min(2, tags.filter(t => lean.includes(t)).length) + (re.test(ours) ? 1 : 0);
+      for(const k in axes) pts -= .9 * (.5 - Math.abs(ax[AX[k]] - axes[k]));
+    }
+    return { b, said, s: pts + score(b) * .5 + (hasCopy(b) ? .5 : 0) };
+  };
+  const ranked = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
+    && (hasCopy(b) || !!aboutLine(b))).map(fit).sort((a, z) => (z.said ? 1 : 0) - (a.said ? 1 : 0) || z.s - a.s);
+  const picks = [], who = new Set();
+  for(const x of ranked){
+    if(who.has(authorKey(x.b))) continue;   // five picks, five authors
+    who.add(authorKey(x.b)); picks.push(x);
+    if(picks.length === 5) break;
+  }
+  const cold = !rankAll().length && !S.saved.length;
+  return picks.map(({ b, said }, i) => {
+    const [x, y] = (b.adjs || "").split(" · "), X = x && x.charAt(0).toUpperCase() + x.slice(1);
+    const why = said ? [
+      x && y ? `You wanted ${said}. This is ${x} and ${y}.` : `You wanted ${said}. This is where we'd start.`,
+      x ? `Our first instinct for ${said}: ${x}, no second-guessing.` : `Our first instinct for ${said}.`,
+      `Less obvious for ${said}, but it holds up.`,
+      x && y ? `${X}, ${y}. That's one answer to ${said}.` : `Another good answer to ${said}.`,
+      `For ${said}, we'd walk you to this shelf.`][i] : (cold ? [
+      `Not a literal match for your words, but one we hand to everyone.`,
+      `We couldn't match the words, so here's one we stand behind.`] : [
+      `Not a literal match for your words, but squarely your taste.`,
+      `We couldn't match the words, so we matched the reader.`])[i % 2];
+    return { b, why };
+  });
+}
 function moodFlow(w){
+  document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "12%";
-  d.innerHTML = `<div class="grab"></div><div class="inner">
-    <span class="kicker">Tonight I want…</span>
-    <h2 class="h-display" style="font-size:23px;margin:6px 0 12px">Say it like you'd say it to us at the counter.</h2>
-    <form id="mf"><input id="mi" type="text" autocomplete="off" placeholder="e.g. something strange but gentle, set far away" class="searchin" style="width:100%">
+  const d = document.createElement("div"); d.className = "sheet moodsheet"; d.style.top = "12%";
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
+    <h2 class="h-display" style="font-size:23px;margin:6px 44px 12px 0">What are you in the mood for?</h2>
+    <form id="mf"><input id="mi" type="text" autocomplete="off" aria-label="Your mood" placeholder="Strange but gentle, far away" class="searchin" style="width:100%">
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-      ${["rainy Sunday comfort","smart but not homework","short and devastating","a world to disappear into"].map(x => `<button type="button" class="chip" data-s>${x}</button>`).join("")}
+      ${["rainy Sunday comfort","smart but not homework","short and devastating","a world to disappear into"].map(x => `<button type="button" class="chip" data-s aria-pressed="false">${x}</button>`).join("")}
     </div>
-    <button class="btn" style="margin-top:16px;width:100%">Find tonight's book</button></form>
-    <div id="mres" class="rows" style="padding:16px 0 6px"></div></div>`;
+    <button class="btn" id="mgo" style="margin-top:16px;width:100%" disabled>Find it</button></form>
+    <div id="mres" class="rows" style="padding:16px 0 6px" aria-live="polite"></div></div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
-  const input = d.querySelector("#mi");
-  d.querySelectorAll("[data-s]").forEach(x => x.onclick = () => { input.value = x.textContent; });
+  d.querySelector(".sheetx").onclick = close;
+  d.querySelector(".grab").onclick = close;
+  const input = d.querySelector("#mi"), go = d.querySelector("#mgo"), chips = [...d.querySelectorAll("[data-s]")];
+  // the field is the one truth: chips light up and the button wakes from what's in it
+  const sync = () => {
+    const v = input.value.trim();
+    chips.forEach(c => c.setAttribute("aria-pressed", String(c.textContent === v)));
+    go.disabled = !v;
+  };
+  input.addEventListener("input", sync);
+  chips.forEach(c => c.onclick = () => { input.value = c.getAttribute("aria-pressed") === "true" ? "" : c.textContent; sync(); });
   d.querySelector("#mf").onsubmit = e => {
     e.preventDefault();
     const text = input.value.trim(); if(!text) return;
-    const res = d.querySelector("#mres");
+    const res = d.querySelector("#mres"), inner = d.querySelector(".inner");
     const picks = moodPicks(text);
-    d.querySelector("#mf .btn").textContent = "Ask the counter again";
+    input.blur();
     res.innerHTML = "";
     picks.forEach(({b, why}) => {
+      const about = b.hook || (typeof b.desc === "string" ? trimWord(b.desc, 110) : aboutLine(b));
       const row = document.createElement("button"); row.className = "rowb";
       row.innerHTML = `${cover(b)}<div class="ri">
         <div class="t">${esc(b.title)}</div>
-        <div class="sub">${esc(b.author)} · ${stars(b.rating)} ${(b.rating||0).toFixed(2)}</div>
-        <div class="sub" style="font-style:italic;margin-top:3px"></div></div>`;
-      row.querySelector(".sub:last-child").textContent = why;
+        <div class="sub">${esc(byLine(b))}${b.rating ? ` · <span class="nw">★ ${b.rating.toFixed(2)}</span>` : ""}</div>
+        <div class="sub moodabout">${esc(about)}</div>
+        <div class="sub moodwhy">${esc(why)}</div></div>`;
       row.onclick = () => { close(); openSheet(b); };
       res.appendChild(row);
     });
-    if(!picks.length) res.innerHTML = `<div class="empty" style="padding:16px">Nothing sang tonight. Try different words?</div>`;
+    if(!picks.length) res.innerHTML = `<div class="empty" style="padding:16px">Nothing sang. Try different words?</div>`;
+    inner.scrollTop += res.getBoundingClientRect().top - inner.getBoundingClientRect().top;
   };
   app.append(veil, d);
-  setTimeout(() => input.focus(), 350);
+  setTimeout(() => { if(d.isConnected && !input.value) input.focus(); }, 350);
 }
 
 /* ---------- swipe deck ---------- */
@@ -3129,30 +3438,32 @@ function jacketInner(b, sub){
   const jac = pickJacket(b);
   if(jac) return `<span class="jlabel">What it's about</span>${
     sub ? `<span class="jclamp">${esc(jac)}</span>` : `<span class="jtxt">${esc(jac)}</span>`}`;
-  if(b.desc === undefined && sub) return "";   // copy may still arrive: hold the slot
-  return `<span class="hookline">${esc(b.hook || (b.tags || []).slice(0, 3).join(" · "))}</span>`;
+  return `<span class="hookline">${esc(aboutLine(b))}</span>`;   // stands in until the copy arrives, and stays if it never does
 }
 function t2Block(b, lead, kind){
   // a life line is a footnote, never the pitch: the book's own words go first
   const foot = kind === "life";
   return lead && !foot
     ? `<div class="sell t2lead">${lead}</div><div class="jsub" data-jacket>${jacketInner(b, true)}</div>`
-    : `<div class="sell t2" data-jacket>${jacketInner(b, false)}</div>${lead ? `<div class="tease">${lead}</div>` : ""}`;
+    : `<div class="sell t2" data-jacket>${jacketInner(b, false)}</div>${lead || spareLine(b) ? `<div class="tease">${lead || spareLine(b)}</div>` : ""}`;
 }
 const t2Html = (b, hunch) => t2Block(b, frontTeaser(b, { hunch }), evidenceFor(b, { hunch })?.kind);
 /* Before a card faces the reader it has to have something to say. A wordless one steps
-   back for the next worded card; a hunch or a surprise with no words is not dealt. */
+   back for the next worded card; a hunch or a surprise with no words is not dealt. Once
+   a card is face up it only leaves for falling below the standard, never for a better one. */
+let FACED = null;
 function readyFacing(){
   let moved = false;
   for(let guard = 0; guard < 40; guard++){
     const id = S.deck[S.deckPos], b = BY[id];
     if(!b) break;
     const hunch = S.hunches.includes(id), wild = hunch || S.mode === "surprise";
-    if(wild ? hasCopy(b) : !isWordless(b, evidenceFor(b))) break;
+    if(wild ? hasCopy(b) : !isWordless(b) || id === FACED && meetsStandard(b, evidenceFor(b))) break;
     const last = S.dealt.slice(-(DEAL_WINDOW - 1)).map(r => r.a);
     const ok = (x, i) => i > S.deckPos && BY[x] && !S.hunches.includes(x)
-      && (wild ? hasCopy(BY[x]) : !isWordless(BY[x], evidenceFor(BY[x])));
-    let j = S.deck.findIndex((x, i) => ok(x, i) && !last.includes(authorKey(BY[x])));
+      && (wild ? hasCopy(BY[x]) : !isWordless(BY[x]));
+    let j = NOCOPY.size ? S.deck.findIndex((x, i) => ok(x, i) && hasCopy(BY[x]) && !last.includes(authorKey(BY[x]))) : -1;   // lookups are failing: go for words already in hand
+    if(j < 0) j = S.deck.findIndex((x, i) => ok(x, i) && !last.includes(authorKey(BY[x])));
     if(j < 0) j = S.deck.findIndex(ok);
     if(hunch){ S.hunches = S.hunches.filter(x => x !== id); S.deck.splice(S.deckPos, 1); }
     else if(j > 0){ const [lift] = S.deck.splice(j, 1); S.deck.splice(S.deckPos, 0, lift); }
@@ -3164,18 +3475,21 @@ function readyFacing(){
       if(sub) S.deck.splice(S.deckPos, 0, sub[1]);
       else if(!noCopy(b)) break;     // copy still on its way and nothing better: the fetch decides
     }
-    else break;                      // nothing worded left anywhere: it may face
+    else {                           // nothing worded left anywhere: whatever still meets the standard may face
+      if(meetsStandard(b, evidenceFor(b))) break;
+      j = S.deck.findIndex((x, i) => i > S.deckPos && BY[x] && meetsStandard(BY[x], evidenceFor(BY[x])));
+      if(j < 0) break;
+      const [lift] = S.deck.splice(j, 1); S.deck.splice(S.deckPos, 0, lift);
+      break;
+    }
     moved = true;
   }
   if(moved){ resortDeck(); persist(); }
 }
+const byLine = b => `${b.author}${b.year ? " · " + b.year : ""}`;
 function drawDeck(area){
   area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck");
-  const dropCurrent = id => {
-    const i = S.deck.indexOf(id);
-    if(i >= 0) S.deck.splice(i, 1);
-  };
   const paint = () => {
     deckEl.innerHTML = "";
     area.querySelectorAll(".rewind").forEach(x => x.remove());
@@ -3200,7 +3514,11 @@ function drawDeck(area){
       return;
     }
     const next = S.deck.slice(S.deckPos, S.deckPos + 3);
-    if(next.length){ noteShown(next[0]); persist(); }
+    if(next.length){
+      noteShown(next[0]); FACED = next[0];
+      if((BY[next[0]] && evidenceFor(BY[next[0]], { hunch: S.hunches.includes(next[0]) }))?.kind === "note") spendQuote(BY[next[0]]);
+      persist();
+    }
     if(!next.length){
       deckEl.innerHTML = `<div class="empty">You've seen everyone at the counter for now.<br>Check back later — or loosen the mode.<br><br><button class="btn ghost" id="re">Deal again</button></div>`;
       deckEl.querySelector("#re").onclick = () => { S.passes = S.passes.slice(-4); buildDeck(); paint(); };
@@ -3251,12 +3569,12 @@ function drawDeck(area){
               <div class="cov">${cover(b)}</div>
               <div class="tcol">
                 <div class="t">${esc(b.title)}</div>
-                <div class="a">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+                <div class="a" data-by>${esc(byLine(b))}</div>
                 <div class="rate" data-rate>${rateLineHtml(b)}</div>
               </div>
             </div>
             ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>` : `<div class="t2wrap" data-t2>${t2Html(b, wager)}</div>`}
-            ${b.sell && tease ? `<div class="tease">${tease}</div>` : ""}
+            ${b.sell && (tease || spareLine(b)) ? `<div class="tease">${tease || spareLine(b)}</div>` : ""}
             <div class="fliphint">tap for ratings &amp; more</div>
             <div class="acts">
               <button class="actpass" data-flyleft>← Pass</button>
@@ -3291,12 +3609,8 @@ function drawDeck(area){
         const readIt = e => {
           e.stopPropagation();
           tierSheet(b, tier => {
-            noteDealt(b, false);
-            seedToTier(b.id, tier);
-            dropCurrent(b.id);
-            extendDeck(); resortDeck();
-            handTick();
-            toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On your shelf — duel it in from your Reader file.`);
+            markRead(b, tier);
+            shelvedToast(b, tier);
             paint();
           });
         };
@@ -3339,12 +3653,20 @@ function drawDeck(area){
     // for a card already up, set the words into the reserved slot in place
     S.deck.slice(S.deckPos, S.deckPos + (S.mode === "surprise" ? 8 : 4)).forEach(id => {
       const b2 = BY[id];
-      if(!b2 || b2.sell || b2.desc !== undefined || NOCOPY.has(id)) return;
+      if(!b2 || !mayAskCopy(b2)) return;
       jacketLine(b2).then(() => {
         if(!deckEl.isConnected) return;
-        const slot = deckEl.querySelector(`.card[data-bid="${CSS.escape(b2.id)}"] [data-t2]`);
-        if(slot && b2.desc) slot.innerHTML = t2Html(b2, S.hunches.includes(b2.id));
-        else if(noCopy(b2) && S.deck[S.deckPos] === b2.id && !handDone()) paint();   // facing, wordless: let a worded card step up
+        const card = deckEl.querySelector(`.card[data-bid="${CSS.escape(b2.id)}"]`), hunch = S.hunches.includes(b2.id);
+        if(!card) return;
+        if(noCopy(b2) && S.deck[S.deckPos] === b2.id && !handDone()
+          && (hunch || S.mode === "surprise" || !meetsStandard(b2, evidenceFor(b2)))){ paint(); return; }   // facing with too little to say: let another step up
+        const slot = card.querySelector("[data-t2]");
+        if(slot) slot.innerHTML = t2Html(b2, hunch);
+        // the lookup may also have brought the year, a rating or a cover the feed didn't have
+        card.querySelector("[data-by]").textContent = byLine(b2);
+        card.querySelector("[data-rate]").innerHTML = rateLineHtml(b2);
+        card.querySelector("[data-brate]").innerHTML = backRateHtml(b2);
+        if(!card.querySelector(".cov img")) card.querySelector(".cov").innerHTML = cover(b2);
       });
     });
     // live-rated books (post-snapshot catalog): fetch Open Library numbers for cards
@@ -3549,15 +3871,13 @@ function openSheet(b, { scrollBuy = false } = {}){
     if(inner && h) inner.scrollTop += h.getBoundingClientRect().top - inner.getBoundingClientRect().top - 10;
   });
   d.querySelector("#readb")?.addEventListener("click", () => { close();
-    tierSheet(b, tier => { seedToTier(b.id, tier);
-      toast(tier === "dnf" ? `Noted — couldn't finish. It won't be dealt again.` : `On the shelf — rank it from your Reader file whenever.`);
-      if(S.view === "build") setView("build"); else render(); }); });
+    tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
   d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b); });
   d.querySelector("#noteb2")?.addEventListener("click", () => { close(); noteSheet(b); });
   d.querySelector("#undnfb")?.addEventListener("click", () => {
     unDnf(b.id); close();
-    const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2);
-    toast("Forgotten — it can be dealt again.");
+    repaintHere();
+    toast("Forgotten. It can be dealt again.");
   });
   d.querySelector("#rerank")?.addEventListener("click", () => { close();
     tierSheet(b, tier => beginPlace(b.id, tier, "main")); });
@@ -3565,9 +3885,8 @@ function openSheet(b, { scrollBuy = false } = {}){
     const wasRead = read;
     const sn = removeBook(b.id);
     close();
-    const repaint = () => { const v = document.querySelector(".view.main"); if(v){ paintTab(v); bumpBadge(); } else render(); };
-    repaint();
-    toastUndo(wasRead ? "Off your shelf" : "Off your saved list", () => { restoreShelf(sn); repaint(); });
+    repaintHere();
+    toastUndo(wasRead ? "Off your shelf" : "Off your saved list", () => { restoreShelf(sn); repaintHere(); });
   });
   d.querySelector("#likeb")?.addEventListener("click", () => {
     close();
@@ -3610,12 +3929,18 @@ async function boot(){
   restore();
   if(staleCopy) [...FRESH, ...Object.values(S.extra || {})].forEach(b => { if(b) delete b.desc; });
   Object.values(S.extra || {}).forEach(b => { if(b && b.id) BY[b.id] = b; });
+  // what was on screen last time stands in for itself until the second shelf brings the real record
+  (Array.isArray(S.stash) ? S.stash : []).forEach(b => { if(b && b.id && b.title && !BY[b.id]){ BY[b.id] = b; STASH.set(b.id, b); } });
+  delete S.stash;
   migrateDupes();   // imported editions that duplicate a catalog book collapse onto it
   // NOTE: shelves/saved/queue are NOT pruned against BY here — ids that live on the
   // lazy second shelf aren't registered yet. pruneGhosts() runs once catalog2 settles.
-  S.deck = (S.deck||[]).filter(id => (BY[id] && !heldOff(BY[id])) || (typeof id === "string" && id.startsWith("ask:")
-    && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id))));
-  if(S.deckPos > S.deck.length) S.deckPos = S.deck.length;
+  // The hand in progress is remembered whole, so the same card faces the reader after a reload.
+  const wasDealt = (S.deck || []).slice(0, S.deckPos).filter(dealable), left = (S.deck || []).slice(S.deckPos);
+  S.deck = [...wasDealt, ...left.filter(id => dealable(id) && !known(id))]; S.deckPos = wasDealt.length;
+  RESUME = S.mode !== "like" && S.hand?.d === todayKey() && left.length && S.deck[S.deckPos] === left[0]
+    ? { left, deal: S.dealCount } : null;
+  if(RESUME) FACED = left[0];
   S.mutedAuthors = Array.isArray(S.mutedAuthors) ? S.mutedAuthors.filter(x => typeof x === "string" && x) : [];
   S.exposure = (S.exposure && typeof S.exposure === "object") ? S.exposure : {};
   S.dealCount = +S.dealCount || 0;
@@ -3628,6 +3953,9 @@ async function boot(){
   S.likeId = null;
   if(S.pending && !BY[S.pending.id]) S.pending = null;
   if(S.view === "place" && !S.pending) S.view = "main";
+  // the note card was up and never answered: offer it again
+  if(S.view === "note" && S.noteCtx && BY[S.noteCtx.id] && readSet().has(S.noteCtx.id)) NOTE_CTX = S.noteCtx;
+  else { S.noteCtx = null; if(S.view === "note") S.view = "main"; }
   if(S.view === "rankintro" && !queueCount()) S.view = "main";
   if(!VIEWS[S.view]) S.view = "main";   // a stale or unknown persisted view must never blank the app
   if(S.view !== "build") S.addFrom = null;
@@ -3652,13 +3980,27 @@ async function boot(){
    simply runs on the first shelf — no error, no wait. The deck is rebuilt over the
    full pool only when the reader hasn't swiped yet this session, so a hand mid-play
    is never yanked away. */
+const STASH = new Map();   // on-screen books restored from the last visit, ahead of the shelf they live on
+let RESUME = null;         // {left, deal}: the undealt hand as the last visit left it
+const dealable = id => BY[id] ? !heldOff(BY[id]) : isAsk(id) && ASKS.some(a => a.id === id.slice(4) && !S.askSeen.includes(a.id));
+/* Everything still to come goes back in its old order behind the card already facing. */
+function resumeHand(){
+  const upTo = S.deck.slice(0, S.deckPos + 1), have = new Set(upTo);
+  S.deck = [...upTo, ...RESUME.left.filter(id => !have.has(id) && dealable(id) && !known(id) && !isMuted(BY[id]))];
+  RESUME = null;
+  warmDescs(); extendDeck(); persist();
+}
 async function loadCatalog2(){
   let added = 0;
   try {
     const r = await fetch("catalog2.json");
     if(r.ok){
       const more = await r.json();
-      if(Array.isArray(more)) added = registerCatalog(more);
+      if(Array.isArray(more)){
+        STASH.forEach((b, id) => { if(BY[id] === b) delete BY[id]; });
+        added = registerCatalog(more);
+        STASH.forEach((b, id) => { if(!BY[id]) BY[id] = b; else if(typeof b.desc === "string") BY[id].desc ??= b.desc; });
+      }
     }
   } catch(e){}
   if(added) migrateDupes();   // an imported edition may now have its catalog twin on the big shelf
@@ -3669,7 +4011,12 @@ async function loadCatalog2(){
     const comp = CATALOG.reduce((a, b) => a + (isCompanion(b) && !isCompilation(b) ? 1 : 0), 0);
     if(comp) console.info(`[handed] ${comp} companions & tie-ins held off the deck (still searchable)`);
   }
-  if(added && !SWIPED_SESSION && !String(S.view).startsWith("intro")){
+  if(RESUME && RESUME.deal === S.dealCount && S.deckPos < S.deck.length){
+    resumeHand();
+    const v = document.querySelector(".view.main");
+    if(v && S.tab === "discover" && !v.querySelector(".card.flipped")) paintTab(v);
+  }
+  else if(added && !SWIPED_SESSION && !String(S.view).startsWith("intro")){
     buildDeck();
     const v = document.querySelector(".view.main");
     if(v && S.tab === "discover") paintTab(v);
@@ -3681,5 +4028,6 @@ function pruneGhosts(){
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
   for(const k of ["saved","passes"]) S[k] = (S[k]||[]).filter(id => BY[id]);
   S.placeQueue = (S.placeQueue || []).filter(e => e && BY[e.id] && readSet().has(e.id));
+  prunePins();
 }
 boot();
