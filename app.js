@@ -80,7 +80,7 @@ const ASKS = [
   ]},
   { id:"tool", q:"Sometimes a book is a tool. What should one do for you right now?", a:[
     { label:"Coach me", tags:["psychology","big-ideas","nonfiction"], dom:"coach", line:"you asked for a book that coaches" },
-    { label:"Teach me some history", tags:["history","historical","war"], dom:"history", line:"you asked to be taught some history" },
+    { label:"Teach me some history", tags:["history"], dom:"history", line:"you asked to be taught some history" },
     { label:"Explain how the world works", tags:["science","economics","big-ideas","nonfiction"], dom:"world", line:"you want the world explained" },
     { label:"Carry me somewhere else", tags:["fantasy","adventure","epic"], dom:"elsewhere", line:"you asked to be carried somewhere else" },
   ]},
@@ -100,7 +100,7 @@ const askNow = a => ASK_BY_LABEL.get(a.label) || a;
 const NOTE_BRIDGE = [
   [/\b(?:triathl\w*|(?:ultra)?marathon\w*|ironman|cycling|cyclist|swim(?:ming|mer|s)?|rowing|crossfit|(?:rock )?climb(?:ing|er|s)?|runner|training|(?:i|we) (?:run|train)|train(?:ing)? for|running(?! (?:a|an|my|our|the|out)\b))\b/i, ["adventure","nonfiction"], "training"],
   [/\b(?:start-?ups?|business|founders?|invest(?:ing|or|ors|ment|ments)?|product|career|entrepreneur\w*)\b/i, ["big-ideas","economics","psychology","nonfiction"], "business"],
-  [/\bhistory\b/i, ["history","historical","war"], "history"],
+  [/\bhistory\b/i, ["history"], "history"],
   [/\b(?:science|scientist|space|physics|physicist|astronomy)\b/i, ["science","big-ideas"], "science"],
   [/\b(?:cook(?:ing|s)?|chef|food|baking|baker|garden(?:ing|er|s)?)\b/i, ["heartwarming","charming"], "food"],
   [/\b(?:hik(?:e|es|ing|er)|camping|outdoors?|outdoorsy|mountains?|nature|backpacking)\b/i, ["nature","adventure","science"], "outdoors"],
@@ -127,8 +127,30 @@ function isDark(b){
       || DARK_RE.test([b.title, b.hook, b.sell].filter(Boolean).join(" . "));
     DARK_CACHE.set(b, d);
   }
-  return d || (typeof b.desc === "string" && DARK_RE.test(b.desc));   // jacket copy arrives later: never cached
+  return d || isGrave(b) || (typeof b.desc === "string" && DARK_RE.test(b.desc));   // jacket copy arrives later: never cached
 }
+/* Atrocity is a step past dark. A book about a genocide, a massacre or a war crime is never
+   "more of the same" as something saved for fun: no cheerful bridge of any kind reaches it,
+   only a plain line from another shelved book about the same history. [subject, words, titles] */
+const GRAVE = [
+  ["shoah", /\b(?:holocaust|shoah|nazis?|third reich|hitler\S*|himmler|eichmann|auschwitz|birkenau|dachau|treblinka|buchenwald|bergen-belsen|warsaw ghetto|schindler\S*|anne frank|death camps?|concentration camps?)\b/i,
+    ["night","maus","the complete maus","man s search for meaning","the hiding place","the diary of a young girl","ordinary men","the boy in the striped pajamas","the boy in the striped pyjamas","sarah s key","if this is a man","the drowned and the saved","number the stars","sophie s choice","the zookeeper s wife","all but my life","i have lived a thousand years","in the garden of beasts"]],
+  ["slavery", /\b(?:slave (?:trade|ship)\w*|slavery|enslaved|lynch(?:ing|ings|ed))\b/i, ["twelve years a slave","12 years a slave","beloved"]],
+  ["genocide", /\b(?:genocid\w*|ethnic cleansing|khmer|killing fields|cambodia\w*|rwanda\w*|srebrenica|darfur|armenian)\b/i,
+    ["left to tell","we wish to inform you that tomorrow we will be killed with our families","first they killed my father","a problem from hell","shake hands with the devil"]],
+  ["camps", /\b(?:gulags?|labou?r camps?|camp 14|holodomor)\b/i, ["bloodlands","escape from camp 14"]],
+  ["bomb", /\b(?:hiroshima|nagasaki)\b/i, []],
+  ["other", /\b(?:war crimes?|atrocit(?:y|ies)(?! archives)|massacres?|exterminat\w+|nanking|nanjing|my lai|wounded knee|trail of tears|leopold\S* ghost|child soldiers?|boy soldiers?|islamic state|school shooting|columbine)\b/i, ["a long way gone","what is the what","caste"]],
+].map(([k, re, titles]) => [k, re, new Set(titles)]);
+const GRAVE_CACHE = new WeakMap();
+/* Which history a book is about, or "" for the great majority that aren't about one. */
+function graveOf(b){
+  const read = (text, t) => (GRAVE.find(([,, titles]) => t && titles.has(t)) || GRAVE.find(([, re]) => re.test(text)) || [""])[0];
+  let g = GRAVE_CACHE.get(b);
+  if(g === undefined) GRAVE_CACHE.set(b, g = read([b.title, b.hook, b.sell].filter(Boolean).join(" . "), stripTitle(b.title)));
+  return g || (typeof b.desc === "string" ? read(b.desc, "") : "");
+}
+const isGrave = b => !!graveOf(b);
 /* What a life note may be quoted on: each test asks whether the BOOK is about it. */
 const has = (b, ...ts) => (b.tags || []).some(t => ts.includes(t));
 const SPORT_RE = /\b(?:ultra-?marathon|triathl\w*|ironman|(?:super)?athletes?|athletic|when i talk about running|once a runner|boys in the boat|talent code|talent is overrated|grit: passion|4-hour body|workouts?|endurance (?:sport|athlet|training)\w*)\b/i;
@@ -150,6 +172,29 @@ const LIFE_DOMAINS = {
   pageturner: b => has(b, "thriller") || has(b, "adventure") && !has(b, "nonfiction"),
   pencil:   b => has(b, "literary","philosophical"),
 };
+/* The shelf a book really stands on. Two books on different ones are never "the same vein",
+   whatever tag they happen to share. */
+const FICTIONISH = ["fantasy","sci-fi","historical","literary","romance","mystery","thriller","horror","dystopia","magical-realism","fairy-tale","contemporary","YA","coming-of-age"];
+function kindOf(b){
+  if(has(b, "graphic-novel")) return "comic";
+  if(has(b, "poetry")) return "verse";
+  if(has(b, "nonfiction", "memoir", "biography", "true-crime")) return "fact";
+  return has(b, "history", "science", "economics", "big-ideas") && !has(b, ...FICTIONISH) ? "fact" : "fiction";
+}
+const axDist = (a, b) => { const x = a.axes || [.5,.5,.5,.5], y = b.axes || [.5,.5,.5,.5]; return x.reduce((s, v, i) => s + Math.abs(v - y[i]), 0); };
+const TONE_TAGS = new Set(["funny","comedy","dark","epic","heartwarming","charming","quiet","YA","family","satire","suspense"]);
+/* How well two books really go together: 0 is no case at all. Two shared threads that agree
+   in feel, or the same first subject and a fair match in feel. A tone ("funny") is not a subject. */
+function kinship(a, b){
+  if(kindOf(a) !== kindOf(b)) return 0;
+  const bt = new Set(specific(b.tags)), on = specific(a.tags).filter(t => bt.has(t)), d = axDist(a, b);
+  if(!on.some(t => !TONE_TAGS.has(t))) return 0;
+  // tags run most-shelved first, so the first specific one is what a book mostly is: a circus
+  // fantasy with some romance in it is no neighbor of a romance
+  const la = specific(a.tags)[0], lb = specific(b.tags)[0];
+  if(on.length >= 2 && d <= 1.2 && (on.includes(la) || on.includes(lb))) return on.length + 1 - d / 2;
+  return la === lb && d <= 1 ? 1.9 - d : 0;
+}
 const DOM_CACHE = new WeakMap();
 function inDomain(b, dom){
   if(!dom || !LIFE_DOMAINS[dom]) return false;
@@ -240,6 +285,7 @@ function normT(s){ return String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "
 function stripTitle(t){ return normT(String(t ?? "").split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")); }
 function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || "")); }
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
+const ratingsN = n => `${fmtCount(n)} rating${+n === 1 ? "" : "s"}`;
 function fmtCount(n){ return n >= 999500 ? (n/1e6).toFixed(1).replace(/\.0$/, "")+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
 function toast(msg){
   document.querySelectorAll(".toast").forEach(t => t.remove());
@@ -247,20 +293,39 @@ function toast(msg){
   t.firstChild.textContent = msg;
   app.appendChild(t); seatToast(); setTimeout(() => t.remove(), 2400);
 }
+const dropToast = () => app.querySelectorAll(":scope > .toast").forEach(t => t.remove());
+/* A sheet opening is a new screen: whatever the last one was saying leaves with it. A toast
+   that arrives in the same breath as the sheet belongs to the sheet, and stays. */
+new MutationObserver(recs => {
+  const fresh = new Set(recs.flatMap(r => [...r.addedNodes]));
+  if([...fresh].some(n => n.isConnected && n.classList?.contains("sheet")))
+    app.querySelectorAll(":scope > .toast").forEach(t => { if(!fresh.has(t)) t.remove(); });
+}).observe(document.getElementById("app"), { childList: true });
 /* A toast never sits on a button: it rides just above whatever row of actions the screen
    ends in. Where the buttons live mid-screen (a sheet, a duel, the note card, adding books) it goes up top. */
 function seatToast(){
   const t = document.querySelector(".toast");
   if(!t) return;
   const box = app.getBoundingClientRect(), last = q => [...app.querySelectorAll(q)].pop();
+  // two lines hug their words: a wrapped box otherwise keeps the full width and an empty right side
+  const say = t.querySelector("span"), rg = document.createRange();
+  say.style.width = ""; rg.selectNodeContents(say);
+  const lines = [...rg.getClientRects()];
+  if(lines.length) say.style.width = Math.ceil(Math.max(...lines.map(l => l.right)) - Math.min(...lines.map(l => l.left))) + 1 + "px";
   let y = null;
-  if(!last(".sheet")){
+  const shelfTab = S.view === "main" && S.tab !== "discover";   // Saved and Library: every row down there is a button, so it sits by the wordmark
+  if(!last(".sheet") && !shelfTab){
     const card = last(".view.main .deck .card"), acts = card && card.querySelector(".cfront .acts");
     if(acts) y = card.closest(".deck").getBoundingClientRect().top + card.offsetTop + acts.offsetTop;   // layout, not paint: the card may be mid-swipe
+    else if(!card && last(".view.duel")){   // a duel or the note card: under the last button if there's room, never over the question
+      const end = last(".view.duel").lastElementChild.getBoundingClientRect().bottom, h = t.offsetHeight;
+      if(box.bottom - end > h + 20) y = box.bottom - 4;
+    }
     else if(!card){ const row = last(".view.main > .reasonstrip") || last(".view.main .tabbar"); if(row) y = row.getBoundingClientRect().top; }
   }
   t.classList.toggle("up", y === null);
   t.classList.toggle("bysheet", !!last(".sheet"));   // leaves the × its corner
+  t.classList.toggle("bymark", shelfTab && !last(".sheet"));   // covers the wordmark whole rather than cutting it in half
   t.style.bottom = y === null ? "" : Math.round(box.bottom - y + 8) + "px";
 }
 /* one-level rewind for a wrong swipe: session-only, cleared on a fresh deal */
@@ -277,7 +342,7 @@ function undoSwipe(){
   if(S.dealt.length && S.dealt[S.dealt.length - 1].id === id) S.dealt.pop();
   S.sinks = S.sinks.filter(x => x.id !== id);
   rebuildProfile(); bumpBadge(); persist(); render();
-  toast("Back on top.");
+  toast(S.tab === "discover" ? "Back on top." : dir > 0 ? "Undone. It's back in your deck, not saved." : "Undone. It's back in your deck.");
 }
 function toastUndo(msg, onUndo){
   document.querySelectorAll(".toast").forEach(t => t.remove());
@@ -365,11 +430,15 @@ function coverCandidates(b){
   if(n) c.push(`https://covers.openlibrary.org/b/isbn/${n}-L.jpg?default=false`);
   return c;
 }
+/* The title painted on a cover we have no art for. The subtitle stays off a small spine, and
+   the type shrinks until the longest word fits, so "Karamazov" is never "Karamaz". */
+const coverTitle = t => { const s = String(t || ""), head = s.split(":")[0].replace(/(\S)\s*\([^)]*\)\s*$/, "$1"); return s.length > 34 ? cutWords(head, 60) : s; };
+const coverWord = t => Math.max(5, ...coverTitle(t).split(/[\s\u2013\u2014-]+/).map(w => w.length));
 function cover(b, cls=""){
   const [c1, c2] = SPINE_COLORS[hash32(b.id) % SPINE_COLORS.length];
   const cands = coverCandidates(b);
   return `<span class="covw ${cls}" style="background:linear-gradient(165deg,${c1},${c2})">
-    <span class="covt"><b>${esc(b.title)}</b><i>${esc(b.author)}</i></span>
+    <span class="covt" style="--lw:${coverWord(b.title)}"><b>${esc(coverTitle(b.title))}</b><i>${esc(b.author)}</i></span>
     ${cands.length ? `<img class="covbg" src="${esc(cands[0])}" alt="" loading="lazy" aria-hidden="true">
     <img src="${esc(cands[0])}" data-ci="0" data-bid="${esc(b.id)}" alt="" loading="lazy">` : ""}</span>`;
 }
@@ -424,12 +493,12 @@ function ratedOn(b){ return b.rating_src === "ol" ? " on Open Library" : ""; }
 function distOf(b){ return b.dist || b.ol_dist || null; }
 function rateLineHtml(b){
   if(!b.rating) return "";
-  return `<span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)}${b.rating_src === "ol" ? " on Open Library" : " readers"}` : ""}`;
+  return `<span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)}${b.rating_src === "ol" ? " on Open Library" : +b.ratings_count === 1 ? " reader" : " readers"}` : ""}`;
 }
 function backRateHtml(b){
   if(!b.rating) return "";
   const d = distOf(b), total = (d || []).reduce((a, x) => a + x, 0) || 0;
-  return `<span class="stars">${stars(b.rating)}</span> <b>${(b.rating || 0).toFixed(2)}</b> · ${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}${total ? ` · <span class="nw">${((d[4]/total)*100).toFixed(0)}% gave 5★</span>` : ""}`;
+  return `<span class="stars">${stars(b.rating)}</span> <b>${(b.rating || 0).toFixed(2)}</b> · ${ratingsN(b.ratings_count)}${esc(ratedOn(b))}${total ? ` · <span class="nw">${((d[4]/total)*100).toFixed(0)}% gave 5★</span>` : ""}`;
 }
 
 /* Real store links. For books the ISBN-10 is Amazon's ASIN, so /dp/{isbn10} is a
@@ -758,6 +827,10 @@ function tidyVoice(text, lang = navigator.language || "en"){
       return lift(m, at, all);
     });
     t = t.replace(/\b((?:it|he|she|that|this|i) was|they were|it is|it['\u2019]s) you know (?=(?:really|very|so|pretty|quite|just|kind of|sort of|an?)\b)/gi, "$1 ");
+    // mid-sentence, with no commas: only where what follows shows it was filler
+    t = t.replace(/(?<!\b(?:if|do|did|don['\u2019]t|didn['\u2019]t|as|once|when|what|that|then|before|than|how|because|until|like|all|people|everyone|someone|anyone|and|or|let|now|since|while|whether)) you know(?= (?:kind of|sort of|i|it|it['\u2019]s|she|he|like a|really|pretty)\b)/gi, "");
+    // a phrase the speaker restarted: "I loved I loved the ending"
+    t = t.replace(/\b((?:i|it|he|she|they|we|you|the|a|this|that|there|and|but|my|in|of|to|with)(?:\s+(?!and\b|or\b)[\w'\u2019]+){1,3})(?:,?\s+\1\b)+/gi, (m, p) => /^you know$/i.test(p) ? m : p);
     t = t.replace(/(?<!\b(?:and|do|did|am|than|as|was|have|had|can|could|will|would) )\b(the|an?|i|i['\u2019]m|my|and|but|because)((?:,?\s+\1\b(?!['\u2019-]))+)/gi,
       (m, w, rest) => /^(?:i|i['\u2019]m)$/i.test(w) || !/[A-Z]/.test(rest) ? w : m);   // The The is a band
     t = t.replace(/\bi(?=$|[\s,.!?;:]|['\u2019](?:m|ve|ll|d)\b)(?!\.e\b)/g, "I");
@@ -780,8 +853,17 @@ function speechCtor(){ return window.SpeechRecognition || window.webkitSpeechRec
 function wireMic(root, field, raw = null){
   const line = root.querySelector("[data-tidied]");
   let on = false;
-  const showLine = () => { if(line) line.hidden = !raw || on; };
-  field.addEventListener("input", () => { if(!field.value.trim()) raw = null; showLine(); });
+  const showLine = () => {
+    if(line) line.hidden = !raw || on;
+    const was = root.querySelector(".asheard");
+    if(was){ was.hidden = !raw; if(raw) was.querySelector("[data-rawtext]").textContent = raw; }
+  };
+  // Once the words in the field are no longer the words that were spoken, it isn't a tidied
+  // transcript any more: the line, and the transcript behind it, both go.
+  const toks = t => normT(t).split(" ").filter(Boolean);
+  const stillSpoken = () => { const now = toks(field.value), said = toks(raw), had = new Set(said);
+    return now.length > 0 && now.filter(w => had.has(w)).length / Math.max(now.length, said.length * .5) >= .5; };
+  field.addEventListener("input", () => { if(raw !== null && !on && !stillSpoken()) raw = null; showLine(); });
   showLine();
   const idle = () => {}; idle.raw = () => raw;
   const btn = root.querySelector("[data-mic]");
@@ -903,6 +985,8 @@ function authorBoost(b, wild){
   return wild ? 0 : w * AUTHOR_W * .5 ** authorPlace(b, k);   // a surprise isn't more of the same
 }
 const LIFE_DOM = new Set();   // the life domains in play; a book truly about one gets the lift
+let LIFE_PULL = .6;   // how far a life answer may lean a score; set with the profile
+const onShelf = id => readSet().has(id) || (S.dnf || []).includes(id) || S.saved.includes(id);
 function rebuildProfile(){
   const tw = {}; let ax = [0,0,0,0], n = 0;
   const add = (b, w, axw) => { if(!b) return;
@@ -927,18 +1011,22 @@ function rebuildProfile(){
   S.saved.slice(0, 3).forEach((id, i) => add(BY[id], [.45, .3, .18][i], .15));
   S.passes.forEach(id => add(BY[id], -.5, 0));
   S.ax = n ? ax.map(v => Math.min(1, Math.max(0, v/n))) : [0.5,0.5,0.5,0.5];
-  const lw = {};
+  const lw = {}, shelfTop = Math.max(0, ...Object.values(tw)), shelved = rankAll().length + S.saved.length > 0;
   LIFE_DOM.clear();
   const lifeAns = S.lifeAns.map(askNow);
   lifeAns.forEach(a => { (a.tags || []).forEach(t => lw[t] = (lw[t]||0) + .7); if(a.dom) LIFE_DOM.add(a.dom); });
   (S.lifeNotes || []).forEach(n => NOTE_BRIDGE.forEach(([re, tags, dom]) => { if(re.test(n)){ tags.forEach(t => lw[t] = (lw[t]||0) + .7); LIFE_DOM.add(dom); } }));
-  Object.entries(lw).forEach(([t,v]) => tw[t] = (tw[t]||0) + v);
+  // an answer or a note leans the ranking; it never outvotes the books. Once there's a shelf,
+  // no life tag weighs more than a third of what the shelf cares about most.
+  const lifeCap = shelved ? Math.min(.7, Math.max(.2, shelfTop * .33)) : .7;
+  Object.keys(lw).forEach(t => { lw[t] = Math.min(lifeCap, lw[t]); tw[t] = (tw[t]||0) + lw[t]; });
+  LIFE_PULL = shelved ? .3 : .6;
   lifeAns.forEach(a => { if(a.ax) S.ax[a.ax[0]] = Math.min(1, Math.max(0, S.ax[a.ax[0]] + a.ax[1])); });
   // marginalia: your own words about books you've read, read back into the profile
   const noteAx = [0, 0, 0, 0];
   Object.entries(S.notes || {}).forEach(([id, note]) => {
     const nb = BY[id];
-    if(!nb || !note || !note.text) return;
+    if(!nb || !note || !note.text || !onShelf(id)) return;   // words about a book you removed are kept, not counted
     const fineShelf = S.tiers.fine.includes(id);
     let hits = 0;
     for(const [re, r] of MARGIN_RULES){
@@ -977,7 +1065,7 @@ function tasteScore(b, {wild=false, mood=null, recency=false} = {}){
   const lifeHit = (b.tags||[]).reduce((a,t) => a + (S.lifeW?.[t]||0), 0)
     + (LIFE_DOM.has("training") && inDomain(b, "training") ? 1 : 0)   // these two have no tag of their own
     + (LIFE_DOM.has("food") && inDomain(b, "food") ? 1 : 0);
-  const lifeScore = Math.tanh(lifeHit / 2) * 0.7;
+  const lifeScore = Math.tanh(lifeHit / 2) * LIFE_PULL;
   const prior = ((b.rating || 3.9) - 3.9) * 0.35;
   // a gentle lean toward recent books (<=3 years old, max +0.12, fading to 0):
   // a tiebreaker between near-equals, never enough to beat a real taste match
@@ -1030,6 +1118,7 @@ const COMPILATION_RE = new RegExp([
   String.raw`[a-z]/[^/]*[a-z]/[a-z]`,                      // ...or three, set tight: "A/B/C"
   String.raw`\bcomplete\s+(?:series|collection|set|novels|boxed)\b`,
   String.raw`\btrilogy\b`, String.raw`\btreasury\b(?! of\b)`, String.raw`\b[\w-]+[- ](?:book|volume) (?:set|collection)\b`,
+  String.raw`\bcompendium (?:two|three|[2-9])\b`, String.raw`: an? [^:]*\b(?:collection|treasury)$`, String.raw`^the divan$`,   // a strip's twelfth paperback, a poet's collected verse
   String.raw`^[^:]+ collection$`,                          // "Vampire Academy Collection"
   String.raw`\bvol(?:ume)?\b\.?\s*(?:0*(?:[2-9]|[1-9]\d+)|two|three|four|five|i[iv]+|v)\b`,
   String.raw`, book (?:two|three|four|five|[2-9])$`,
@@ -1040,10 +1129,46 @@ const COMPILATION_RE = new RegExp([
 /* "The Iliad/The Odyssey", but not "Magic Kingdom for Sale/Sold": the far side has to read
    like a title, so capitals count here. */
 const TWO_NOVELS_RE = /[a-z]\/[A-Z][a-z]+ [A-Z]|[a-z]\/(?:The|A|An) [A-Z]/;
-const ONE_BOOK = new Set(["the new york trilogy", "good faeries bad faeries"]);   // sold, read and written as one
+const ONE_BOOK = new Set(["the new york trilogy", "good faeries bad faeries", "howl and other poems", "the complete maus", "the complete persepolis"]);   // sold, read and written as one
+/* Collected works, gift anthologies and picture-book retellings of films: reference shelves,
+   not a place to start. "Interpreter of Maladies"-style story collections stay in play, and so
+   does a debut called "X and Other Stories". */
+const COLLECTED_RE = new RegExp([
+  String.raw`^(?:the )?complete (?!me\b|maus\b|persepolis\b|guide\b)`, String.raw`^the complete guide to middle`,
+  String.raw`\bcomplete works\b`, String.raw`: the complete (?:paintings|works|poems|stories|plays|tales|sonnets|letters)\b`,
+  String.raw`\b(?:collected|selected|complete|essential|greatest|best)\b[^:]*\b(?:poems|poetry|stories|works|tales|fictions?|writings|plays|novels|verse|letters)\b`,
+  String.raw`^the essential\b`, String.raw`^the best of h\.? ?p\.? lovecraft`, String.raw`\b(?:new and|and new) selected\b`,
+  String.raw`\band other\b[^:]*\b(?:writings|works|poems|plays|favorites)\b`,
+  String.raw`^(?:walt )?disney(?:'|\u2019)?s\b`, String.raw`\((?:a |walt )?disney\b(?! after)[^)]*\)`, String.raw`\blittle golden book\b`,
+].join("|"), "i");
 function isCompilation(b){
   const t = b?.title || "";
-  return (COMPILATION_RE.test(t) || TWO_NOVELS_RE.test(t)) && !ONE_BOOK.has(normT(t));
+  if(/\bwatterson$/i.test(b?.author || "")) return normT(t) !== "calvin and hobbes";   // the later strip books carry no number: the first one is the way in
+  return (COMPILATION_RE.test(t) || TWO_NOVELS_RE.test(t) || COLLECTED_RE.test(t)) && !ONE_BOOK.has(normT(t));
+}
+/* ---------- where a book sits in its series ----------
+   The snapshot files it as "Name, #3", with cousins: "Name #3", "Name, #1-3", "Name, #0.5",
+   and two series at once ("Mickey Haller, #1; Harry Bosch Universe, #16"). A live title may
+   carry it in brackets. A book is a way in when any number on it is 1 or lower, or when it
+   has no number at all. A span (#1-3) is a box set, except the few written as one work. */
+const ONE_WORK = new Set(["the lord of the rings","the once and future king","the oresteia","the forsyte saga","a knight of the seven kingdoms",
+  "the walking dead book one","all creatures great and small","beacon 23","crown duel","shadow claw","the world of winnie the pooh","books of blood"]);
+const SPAN_RE = /#\s?\d+(?:\.\d+)?\s*(?:[-\u2013\u2014&+]|to)\s*#?\d/i;
+const seriesText = b => String(b?.series || (String(b?.title || "").match(/[(\[]([^()\[\]]*(?:#\s?|\b(?:book|volume|vol\.?) )\d[^()\[\]]*)[)\]]/i) || [])[1] || "");
+function seriesNums(b){
+  return [...seriesText(b).matchAll(/(?:#\s?|\b(?:book|part|volume|vol\.?) )(\d+\/\d+|\d*\.?\d+)/gi)]
+    .map(m => m[1].includes("/") ? 0.5 : parseFloat(m[1])).filter(n => !isNaN(n));
+}
+const SERIES_CACHE = new WeakMap();
+function isLaterVolume(b){
+  if(!b) return false;
+  let v = SERIES_CACHE.get(b);
+  if(v === undefined){
+    const n = seriesNums(b), one = ONE_WORK.has(normT(String(b.title).split(/[:(]/)[0]));
+    v = SPAN_RE.test(seriesText(b)) ? !one : n.length > 0 && Math.min(...n) > 1;
+    SERIES_CACHE.set(b, v);
+  }
+  return v;
 }
 /* Scripture and devotionals carry a "history" tag in the snapshot. A short list of titles,
    never a tag rule: Zealot, The Gnostic Gospels and A History of God are history. */
@@ -1061,9 +1186,10 @@ const COMPANION_RE = new RegExp([
   String.raw`\b(?:sticker|activity|colou?ring) book\b`, String.raw`\bposter (?:collection|book)\b`,
   String.raw`\bun(?:official|authorized)\b.*\bcookbook\b`, String.raw`(?<!un)\bofficial\b.*\bcookbook\b`,
   String.raw`^(?:bookrags|sparknotes|cliffsnotes)\b`, String.raw`\bteacher guide\b`,
+  String.raw`: the play$`, String.raw`\bpop-up book\b`, String.raw`\bpage to screen\b`, String.raw`\bfilm wizardry\b`, String.raw`\(tv series\)`,
   String.raw`\bmaking of\b.*\b(?:movie|film|motion picture|tv series)\b`,
 ].join("|"), "i");
-const COMPANION_FIC_RE = /(?:^|: ?)the art of\b|\bmaking of\b|:.*\bcookbook\b|\b(?:ultimate|insider'?s|tribute|fan) guide\b|\bsketchbook\b/i;
+const COMPANION_FIC_RE = /\band philosophy\b|(?:^|: ?)the art of\b|\bmaking of\b|:.*\bcookbook\b|\b(?:ultimate|insider'?s|tribute|fan) guide\b|\bsketchbook\b/i;
 /* "(Movie Tie-In Edition)" on the end is a jacket, not a genre: the novel inside is the novel */
 const TIEIN_EDITION_RE = /\s*(?:[:(\[]|\s[-\u2013\u2014])\s*(?:the\s+)?(?:official\s+)?(?:(?:movie|film|tv|television|media|motion picture)[- ])?tie[- ]?in(?:\s+edition)?\s*[)\]]?\s*$/i;
 const COMPANION_CACHE = new WeakMap();
@@ -1072,17 +1198,36 @@ function isCompanion(b){
   let c = COMPANION_CACHE.get(b);
   if(c === undefined){
     const t = (b.title || "").replace(TIEIN_EDITION_RE, "");
-    c = COMPANION_RE.test(t) || has(b, "fantasy", "sci-fi", "YA") && COMPANION_FIC_RE.test(t);
+    c = COMPANION_RE.test(t) || has(b, "fantasy", "sci-fi", "YA") && COMPANION_FIC_RE.test(t)
+      // "nonfiction" on a fantasy record is a book ABOUT the fantasy
+      || has(b, "nonfiction") && has(b, "fantasy", "dystopia") && !has(b, "memoir", "biography", "history", "science", "true-crime", "faith", "psychology", "economics", "horror", "classic", "funny");
     COMPANION_CACHE.set(b, c);
   }
   return c;
 }
-const heldOff = b => isCompilation(b) || isCompanion(b) || isScripture(b);
+/* Devotionals and Bible studies are for readers who came for them. They stay searchable, and
+   join the deck once the reader's own shelf leans that way. */
+const DEVOTION_RE = /\b(?:god(?:['’]s)?|jesus|christ(?:ian|ianity)?|lord|prayers?|pray(?:ing)?|faith|holy|holiness|gospel|grace|bible|church|disciple\w*|heaven|jabez|purity|theology|forgiveness|orthodoxy|miracles|purpose driven|love dare|love wins)\b/i;
+const DEVOTION_BY = new Set(["max lucado","stormie omartian","joyce meyer","francis chan","john piper","j i packer","timothy j keller","timothy keller","john eldredge","john ortberg","joel osteen","rick warren","c s lewis","beth moore","nancy leigh demoss","bruce h wilkinson","bruce wilkinson",
+  "a w tozer","dietrich bonhoeffer","r c sproul","philip yancey","brennan manning","richard j foster","henri j m nouwen","elisabeth elliot","joshua harris","elizabeth george","spencer w kimball","oswald chambers","rob bell","sarah young","mrs charles e cowman","thomas a kempis","thomas a kempis",
+  "andy stanley","gordon b hinckley","david platt","shaunti feldhahn","emerson eggerichs","joanna weaver","james l ferrell","stephen e robinson","wayne a grudem","alex kendrick","stephen kendrick","bill hybels","brother lawrence","g k chesterton","donald miller"]);
+const isDevotional = b => has(b, "faith", "spiritual") && has(b, "nonfiction") && !has(b, "history", "biography", "memoir", "science", "funny", "political", "economics")
+  && (DEVOTION_BY.has(normT(b.author)) || DEVOTION_RE.test(b.title)) && !/anti-?christ|zen\b|tao\b/i.test(b.title);
+const OFF_CACHE = new WeakMap();
+const offDeck = b => { let v = OFF_CACHE.get(b); if(v === undefined) OFF_CACHE.set(b, v = isLaterVolume(b) || isCompilation(b) || isCompanion(b) || isScripture(b)); return v; };
+const heldOff = b => !!b && offDeck(b)
+  || isDevotional(b) && shelfW("faith") <= .5;
+/* The snapshot's tags are readers' shelves: "nonfiction" also lands on fan guides, comics and
+   the odd fairy tale. The Nonfiction tab wants the book itself to be fact. */
+const isFact = b => has(b, "nonfiction") && !has(b, "poetry")
+  && (!has(b, "fantasy", "fairy-tale", "magical-realism", "graphic-novel", "dystopia", "ghost") || has(b, "history", "memoir", "biography", "science", "true-crime"))
+  && !(has(b, "fantasy", "sci-fi") && has(b, "YA"));
+const inGenre = (b, g) => g === "nonfiction" ? isFact(b) : b.tags.includes(g);
 function poolForMode(){
   const kf = knownFps();
   let pool = (S.mode === "fresh" ? FRESH : S.mode === "like" ? [...CATALOG, ...FRESH] : CATALOG)
     .filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !heldOff(b));
-  if(S.mode === "genre" && S.genre) pool = pool.filter(b => b.tags.includes(S.genre));
+  if(S.mode === "genre" && S.genre) pool = pool.filter(b => inGenre(b, S.genre));
   return pool;
 }
 /* ---------- the dealer: a reorder pass over the ranked candidates ----------
@@ -1097,7 +1242,7 @@ const NOCOPY = new Map();   // id -> {t, n}: jacket copy that couldn't be fetche
 const COPY_RETRY = 45e3;
 addEventListener("online", () => NOCOPY.clear());
 /* One failed fetch isn't a verdict: a book gets one more try later in the session. */
-const mayAskCopy = b => !b.sell && b.desc === undefined
+const mayAskCopy = b => (!b.sell || b.live && !b.olid && !b.rating) && b.desc === undefined   // one we pitch ourselves is still looked up once for its rating
   && (!NOCOPY.has(b.id) || NOCOPY.get(b.id).n < 2 && Date.now() - NOCOPY.get(b.id).t > COPY_RETRY);
 const hasCopy = b => !!b.sell || typeof b.desc === "string";
 const noCopy = b => !b.sell && (b.desc === null || (b.desc === undefined && NOCOPY.has(b.id)));
@@ -1106,7 +1251,9 @@ const noCopy = b => !b.sell && (b.desc === null || (b.desc === undefined && NOCO
 const isWordless = b => noCopy(b) && !b.hook;
 /* The minimum card standard, everywhere a card is dealt: something about the book, plus a
    line on why it's here (the tie to this reader, or where we found it). A rating is extra. */
-const aboutLine = b => b.hook || (b.tags || []).slice(0, 3).join(" · ") || (b.year ? `First published in ${b.year}.` : "");
+/* Homer was not published in "-720". */
+const yearN = y => +y < 0 ? `${-y} BC` : +y > 0 && +y < 1000 ? `AD ${+y}` : esc(String(y));
+const aboutLine = b => b.hook || (b.tags || []).slice(0, 3).join(" · ") || (b.year ? `First published in ${yearN(b.year)}.` : "");
 const showsTie = (b, ev) => !!ev && !(ev.kind === "life" && (!hasCopy(b) || isDark(b)));   // a life line only ever rides along with real words
 const meetsStandard = (b, ev) => hasCopy(b) || !!aboutLine(b) && showsTie(b, ev);
 /* The second line for a card with no tie to show: only what we know for a fact. */
@@ -1123,7 +1270,7 @@ function chooseEvidence(b, opts, recent){
   let best = null, cost = Infinity, starved = false;
   for(const o of opts){
     if(o.cites.some(id => ban.has(id))){ starved = true; continue; }
-    if(o.kind === "life" && recent.some(r => r.k === "life")) continue;   // said once a hand, not every card
+    if(o.kind === "life" && recent.some(r => r.k === "life" || r.l)) continue;   // said once a hand, not every card
     let c = o.w + (o.kind === "note" ? 0 : .9 * recent.filter(r => r.k === o.kind).length);
     if(!o.strong && noCopy(b)) c += 3;
     if(c < cost){ cost = c; best = o; }
@@ -1139,7 +1286,11 @@ function sellCites(b){
     const t = String(x.title).split(":")[0].trim();
     return t.length >= 8 && b.sell.includes(t); });
 }
-const dealMark = (b, ev) => ({ id: b.id, a: authorKey(b), c: [...new Set([...(ev ? ev.cites : []), ...sellCites(b)])], k: ev ? ev.kind : "", p: (ev && ev.tpl) || "" });
+/* A card that is here mostly because of something the reader said about their week, and not
+   because of their books. One in five is a nod; more than that and the note has the deck. */
+const leansLife = b => LIFE_DOM.size > 0 && rankAll().length + S.saved.length > 0 && [...LIFE_DOM].some(d => inDomain(b, d))
+  && Object.keys(S.lifeW || {}).some(t => (b.tags || []).includes(t) && shelfW(t) <= .5);
+const dealMark = (b, ev) => ({ n: leansLife(b) ? 1 : 0, id: b.id, a: authorKey(b), c: [...new Set([...(ev ? ev.cites : []), ...sellCites(b)])], k: ev ? ev.kind : "", p: (ev && ev.tpl) || "" });
 /* cands: ids, best first. slots: how many cards. pins: Map slot -> id (asks, hunches,
    the card already facing the reader). */
 function arrange(cands, slots, pins = new Map()){
@@ -1155,7 +1306,7 @@ function arrange(cands, slots, pins = new Map()){
       continue;
     }
     if(!pool.length) continue;
-    const taken = new Set(recent.map(r => r.a));
+    const taken = new Set(recent.map(r => r.a)), crowd = recent.some(r => r.n);
     for(let j = i + 1; j <= i + DEAL_WINDOW; j++){ const p = pins.get(j); if(p && !isAsk(p) && BY[p]) taken.add(authorKey(BY[p])); }
     let at = 0, low = Infinity, pick = null;
     const look = S.mode === "surprise" ? pool.length : Math.min(pool.length, DEAL_LOOK);
@@ -1163,6 +1314,7 @@ function arrange(cands, slots, pins = new Map()){
       const b = BY[pool[k]], e = chooseEvidence(b, optsOf(b), recent);
       let c = k + 2.2 * e.cost + (e.starved ? 3 : 0);
       if(e.ev && e.ev.kind === "note") c -= 30;                            // your own words open the hand
+      if(crowd && leansLife(b)) c += 200;                                    // one life-note card in five
       if(taken.has(authorKey(b))) c += 1e5;                                  // outweighs everything below put together
       if(b.sell && sellCites(b).some(id => recent.some(r => r.c.includes(id)))) c += 300;
       if(isWordless(b)) c += meetsStandard(b, e.ev) ? 300 : 900;
@@ -1197,7 +1349,7 @@ function sinkPen(b){
 function dealRank(b){
   const seed = S.mode === "like" ? BY[S.likeId] : null;
   if(seed) return likeScore(b, seed);
-  return score(b, deckOpts()) + dealJitter(b.id) - exposurePen(b.id) - sinkPen(b);
+  return score(b, deckOpts()) + (S.mode === "surprise" && farFrom(b) ? .4 : 0) + dealJitter(b.id) - exposurePen(b.id) - sinkPen(b);
 }
 const rankIds = ids => ids.map(id => [dealRank(BY[id]), id]).sort((a, z) => z[0] - a[0]).map(x => x[1]);
 /* ---------- the plan: which evidence each undealt card will lead with ----------
@@ -1240,6 +1392,7 @@ function citeBan(b){
 function noteDealt(b, passed){
   const P = ensurePlan(), m = dealMark(b, P.ev.get(b.id));
   m.c = [...new Set([...m.c, ...(P.back.get(b.id)?.cites || [])])];
+  if(P.back.get(b.id)?.life) m.l = 1;
   S.dealt = [...(S.dealt || []), m].slice(-8);
   if(passed) S.sinks = [...S.sinks, { id: b.id, c: P.ev.get(b.id)?.cites || [], t: specific(b.tags) }].slice(-6);
 }
@@ -1321,7 +1474,7 @@ function buildDeck(){
       && (b.tags||[]).some(t => (S.tagW[t]||0) > 0);
     const worded = pool.filter(hasCopy), wpool = worded.filter(near);
     const pinned = new Set(pins.values()), lead = new Set(cands.slice(0, 4));
-    const wilds = (wpool.length > 6 ? wpool : worded).map(b => [score(b,{wild:true}), b]).sort((a,z) => z[0]-a[0]).map(x => x[1]);
+    const wilds = (wpool.length > 6 ? wpool : worded).filter(b => !isGrave(b)).map(b => [score(b,{wild:true}), b]).sort((a,z) => z[0]-a[0]).map(x => x[1]);
     [4, 13].forEach(pos => {
       const w = wilds.find(b => !lead.has(b.id) && !pinned.has(b.id) && !S.hunches.includes(b.id)
         && !S.hunches.some(h => authorKey(BY[h]) === authorKey(b)) && ![...pinned].some(p => authorKey(BY[p]) === authorKey(b)));
@@ -1421,12 +1574,15 @@ function quoteFits(q){
 const QUOTED = new Map();
 function spendQuote(b){ const q = b && noteQuoteFor(b); if(q) QUOTED.set(q.cites[0], S.dealCount || 0); }
 function noteQuoteFor(b){
+  if(isGrave(b)) return null;
   const bt = new Set(specific(b.tags)), read = readSet();   // only a book still on the shelf gets quoted
   const noted = Object.entries(S.notes || {})
-    .map(([id, n]) => ({ nb: BY[id], snip: noteSnippet(n && n.text) }))
+    .map(([id, n]) => ({ nb: BY[id], snip: noteSnippet(n && n.text), prose: praisesProse(n && n.text) }))
     .filter(x => x.nb && x.snip && x.nb.id !== b.id && read.has(x.nb.id)
       && (!QUOTED.has(x.nb.id) || QUOTED.get(x.nb.id) === (S.dealCount || 0))
-      && specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5));
+      && specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5)
+      && kinship(x.nb, b) >= 1.3                                   // the same kind of book, with a real case for it
+      && !(x.prose && (b.axes || [])[2] < .45));                  // praise for the sentences never lands on a book that isn't about them
   if(!noted.length) return null;
   const { nb, snip } = noted[(S.dealCount || 0) % noted.length];
   const n = esc(shortT(nb.title)), q = `\u201C${esc(snip)}\u201D`, t = esc(shortT(b.title)), fits = quoteFits(snip);
@@ -1456,6 +1612,8 @@ function noteQuoteCard(){
    press it into hands. Bolding comes from **markers** in the data, applied after
    escaping. Books without one (live/imported) fall back to the honest frames below. */
 function sellHtml(s){ return esc(s).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>"); }
+/* A tag in a sentence reads as words, not as a slug. */
+const tagName = t => /^(?:sci-fi|post-apocalyptic)$/.test(t) ? t : String(t ?? "").replace(/-/g, " ");
 function bookPart(b){
   if(b.sell) return sellHtml(b.sell);
   const [a1, a2] = (b.adjs || "").split(" · ");
@@ -1477,11 +1635,11 @@ function bookPart(b){
   if(b.hook) return esc(b.hook);
   if(b.src === "apple")
     return `Sitting on <b>Apple Books\u2019 top charts</b> right now${b.apRank ? `, at <b>#${b.apRank}</b>` : ""}.`;
-  const tags = (b.tags || []).slice(0, 2);
-  let s = tags.length ? `A <b>${esc(tags.join(" / "))}</b> standout` : `A readers' favorite`;
-  if(b.year) s += ` from ${esc(String(b.year))}`;
-  if(b.rating && (b.ratings_count || 0) > 100) s += `, rated <b>${b.rating.toFixed(2)}</b> by ${fmtCount(b.ratings_count)} readers`;
-  return s + ".";
+  const tags = (b.tags || []).slice(0, 2).map(t => `<b>${esc(tagName(t))}</b>`);
+  const rated = b.rating && (b.ratings_count || 0) > 100 ? `rated <b>${b.rating.toFixed(2)}</b> by ${fmtCount(b.ratings_count)} readers` : "";
+  const facts = [b.year ? `first published in ${yearN(b.year)}` : "", rated].filter(Boolean).join(" and ");
+  if(tags.length) return `Readers file it under ${tags.join(" and ")}${facts ? `. It was ${facts}` : ""}.`;
+  return facts ? `It was ${facts}.` : "";
 }
 /* A duel may be cited only when we can NAME the bridge between that duel and this
    candidate — the shared taste the winner and the candidate carry and the loser
@@ -1508,6 +1666,7 @@ const BRIDGE_AXES = [
   ["the quick hit","the slow burn"],
 ];
 function duelBridge(W, L, C){
+  if(kindOf(W) !== kindOf(C)) return null;
   const ct = new Set(C.tags || []);
   let tag = null, tw = 0;
   for(const t of W.tags || []){
@@ -1540,10 +1699,28 @@ function ownRoad(b, x){
   const [, name, n] = String(b.series || "").match(/^(.+?),? #([\d.]+)/) || [];
   return !name || +n <= 1 && !String(x.series || "").startsWith(name);
 }
+/* A life answer is said once in any five cards, front or back. */
+function lifeTaken(b){
+  const P = ensurePlan(), books = [...P.ev.keys()], i = books.indexOf(b.id);
+  if(i < 0) return false;
+  if(P.ev.get(b.id)?.kind === "life") return true;   // the front already said it
+  return books.some((id, j) => j !== i && Math.abs(j - i) < DEAL_WINDOW && (P.ev.get(id)?.kind === "life" || P.back.get(id)?.life))
+    || i < DEAL_WINDOW - 1 && (S.dealt || []).slice(-(DEAL_WINDOW - 1 - i)).some(r => r.k === "life" || r.l);
+}
+/* Shelved books on the same hard history: the only thing a grave book may be set beside. */
+const graveKin = b => [...rankAll(), ...S.saved.slice(0, 3)].map(id => BY[id]).filter(x => x && x.id !== b.id && graveOf(x) === graveOf(b) && graveOf(b) !== "other" && kindOf(x) === kindOf(b));
+/* Name the subject two books share before the tone they share. */
+const leadTag = on => on.find(t => !TONE_TAGS.has(t)) || on[0];
 function tieCandidates(b, ban = citeBan(b)){
   const bt = new Set(b.tags || []);
   const out = [], T = esc(b.title), free = x => !ban.has(x);
   const say = (kind, list) => pickT(list, b.id, kind + "-back");
+  if(isGrave(b)){
+    const x = graveKin(b).find(x => free(x.id));
+    if(x) out.push({ kind:"grave", cites:[x.id], html: say("grave", [`It covers some of the same history as <b>${esc(x.title)}</b>, which is on your shelf.`,
+      `<b>${esc(x.title)}</b> is on your shelf. This is another account to set beside it.`]) });
+    return out;
+  }
   if(noteQuoteCard() === b.id){
     const nq = noteQuoteFor(b);
     if(nq && nq.cites.every(free)) out.push({ kind:"note", cites:nq.cites, html:nq.html });
@@ -1574,21 +1751,21 @@ function tieCandidates(b, ban = citeBan(b)){
   // the top of the nightstand is declared intent — cite it only on a real shared tag
   for(const q of S.saved.slice(0, 3).map(id => BY[id])){
     if(!q || q.id === b.id || !free(q.id)) continue;
-    const qt = specific(q.tags).find(t => bt.has(t) && (S.tagW[t] || 0) > .8);
+    const qt = kinship(b, q) && leadTag(specific(q.tags).filter(t => bt.has(t) && (S.tagW[t] || 0) > .8));
     if(qt){
-      const n = `<b>${esc(q.title)}</b>`, t = `<b>${esc(qt)}</b>`;
+      const n = `<b>${esc(q.title)}</b>`, t = `<b>${esc(tagName(qt))}</b>`;
       out.push({ kind:"queue", cites:[q.id], html: say("queue", [
         `And it sits right beside ${n}, near the top of your saved list, in the same ${t} vein.`,
-        `You've got ${n} waiting near the top of your list; this is ${t} too.`,
-        `It would keep ${n} good company on your saved list: ${t}, both of them.`,
+        `You've got ${n} waiting near the top of your list; this shares its ${t} side.`,
+        `It would keep ${n} good company on your saved list, with ${t} in common.`,
         `Since you saved ${n}, you already know the ${t} pull. Same pull here.`]) });
       break;
     }
   }
   const shared = specific([...bt]).filter(t => shelfW(t) > .5).slice(0, 2);
-  const kin = shared.length ? S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id && (x.tags || []).includes(shared[0])) : [];
+  const kin = shared.length ? S.tiers.loved.map(id => BY[id]).filter(x => x && x.id !== b.id && (x.tags || []).includes(shared[0]) && kinship(b, x)) : [];
   if(kin.length){
-    const nb = kin.find(x => free(x.id)), v = `<b>${esc(shared.join(", "))}</b>`, n = nb && `<b>${esc(nb.title)}</b>`;
+    const nb = kin.find(x => free(x.id)), v = `<b>${esc(shared.map(tagName).join(", "))}</b>`, n = nb && `<b>${esc(nb.title)}</b>`;
     out.push({ kind:"vein", cites: nb ? [nb.id] : [], html: say("vein", nb ? [
       `It runs in the same ${v} vein as your Loved shelf. We'd shelve it beside ${n}.`,
       `On your Loved shelf it goes next to ${n}: ${v}, through and through.`,
@@ -1599,7 +1776,7 @@ function tieCandidates(b, ban = citeBan(b)){
       `Look along your Loved shelf and you'll find ${v}. Here's more.`,
       `There's ${v} on your Loved shelf already; this adds to it.`]) });
   }
-  const ans = lifeAnsFor(b), note = ans ? null : lifeNoteFor(b);
+  const taken = lifeTaken(b), ans = taken ? null : lifeAnsFor(b), note = ans || taken ? null : lifeNoteFor(b);
   if(ans) out.push({ kind:"life", cites:[], html: say("life", [
     `And it fits the life around the reading: <b>${esc(ans.line)}</b>.`,
     `It also suits something you told us: <b>${esc(ans.line)}</b>.`,
@@ -1620,10 +1797,10 @@ function strongestTie(b){
   if(planned && P.back.get(b.id)?.html) return P.back.get(b.id).html;   // the sheet and the card back tell one story
   const cands = tieCandidates(b);
   const pick = cands.find(c => c.kind !== whyState.lastTie) || cands[0];
-  if(!pick) return rankAll().length || S.saved.length ? `It sits squarely inside the world your shelf is building.` : "";
+  if(!pick) return "";   // no case to make: the book speaks for itself
   whyState.lastTie = pick.kind;
   if(pick.key) whyState.pairsUsed.add(pick.key);
-  if(planned) P.back.set(b.id, { html: pick.html, cites: [...pick.cites, ...(P.back.get(b.id)?.cites || [])] });
+  if(planned) P.back.set(b.id, { html: pick.html, life: pick.kind === "life", cites: [...pick.cites, ...(P.back.get(b.id)?.cites || [])] });
   return pick.html;
 }
 function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
@@ -1633,13 +1810,17 @@ function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
   if(readSet().has(b.id))
     return `${enc}<b>#${overallRank(b.id)} on your shelf.</b> You've already made the call on this one.${book ? " " + book : ""}`;
   if(hunch)
-    return `${enc}${pickT([
+    return `${enc}${pickT(!farFrom(b) ? [
+      `<b>A hunch from the counter.</b> It's near enough to your shelf to trust, and we'd still call it a bet.`,
+      `<b>Call it a hunch</b>, and we'll own it. We think you two would get along.`] : [
       `<b>A sideways bet from the counter.</b> Not your usual lane, which is exactly why we're handing it to you.`,
       `<b>A sideways bet from the counter.</b> Your shelf wouldn't predict this one. We would.`,
       `<b>A hunch</b>, and we'll own it: this sits off to the side of what you usually take home.`,
       `<b>We're going off your map here</b>, on purpose, and only now and then.`], b.id, "hunch-back")}${book ? " " + book : ""}`;
   if(surprise)
-    return `${enc}${pickT([
+    return `${enc}${pickT(!farFrom(b) ? [
+      `<b>You asked to be surprised.</b> This one is ours to vouch for.`,
+      `<b>A surprise, as ordered.</b> We went by instinct on this one.`] : [
       `<b>You asked to be surprised</b>, so this one's from the far shelves.`,
       `<b>You asked to be surprised.</b> We walked past your usual section and kept going.`,
       `<b>A surprise, as ordered</b>: picked for how far it sits from your habits.`,
@@ -1647,9 +1828,9 @@ function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
   const seed = S.mode === "like" ? BY[S.likeId] : null;
   if(seed && seed.id !== b.id){
     const st = new Set(seed.tags || []);
-    const t = (b.tags || []).find(x => st.has(x));
+    const t0 = !isGrave(b) && kinship(b, seed) && leadTag(specific(b.tags).filter(x => st.has(x))), t = t0 && tagName(t0);
     return `${enc}<b>You wanted more like ${esc(seed.title)}</b>: ${t ? pickT([`the same <b>${esc(t)}</b> thread runs through this one`,
-      `this one is <b>${esc(t)}</b> too`, `the <b>${esc(t)}</b> is what they have in common`, `we followed the <b>${esc(t)}</b> from there to here`], b.id, "like-back")
+      `this one shares its <b>${esc(t)}</b> side`, `<b>${esc(t)}</b> is what they have in common`, `we followed the <b>${esc(t)}</b> thread from there to here`], b.id, "like-back")
       : pickT([`this is one of its closest neighbors on our shelves`, `this sits close by on our shelves`,
         `we'd shelve this a few spines along`, `this has a similar feel, by our reckoning`], b.id, "near-back")}.${book ? " " + book : ""}`;
   }
@@ -1670,28 +1851,47 @@ const shelfW = t => (S.tagW[t] || 0) - (S.lifeW?.[t] || 0);
 /* Everything true this app could say on the front of a card, each with the books it
    cites. `w` orders them (lower speaks first); `strong` marks a line specific enough to
    carry a card on its own. Choosing between them is the dealer's job. */
+/* "Nowhere near your usual section" is a claim about distance, so it is measured: there has
+   to be a shelf, and nothing the book is about may be something that shelf leans on. */
+function farFrom(b){
+  if(rankAll().length + S.saved.length < 3) return false;
+  return !(b.tags || []).some(t => !["nonfiction","contemporary","fiction"].includes(t) && shelfW(t) > .3);
+}
 function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
-  if(hunch) return [{ kind:"hunch", cites:[], w:0, say: ["hunch", [
+  if(hunch) return [{ kind:"hunch", cites:[], w:0, say: !farFrom(b) ? ["hunchnear", [
+    `<b>A hunch from the counter.</b>`,
+    `<b>Call it a hunch</b>: we think you two would get along.`,
+    `<b>A hunch</b>, and we'll own it.`]] : ["hunch", [
     `<b>A sideways bet</b>, on purpose.`,
     `<b>A sideways bet</b>: your shelf didn't ask for this. We did.`,
     `<b>Off your usual path</b>, and we'd still press it on you.`,
     `<b>Call it a hunch</b>: a step to the side of what you normally pick.`]] }];
-  if(S.mode === "surprise") return [{ kind:"surprise", cites:[], w:0, say: ["surprise", [
+  if(S.mode === "surprise") return [{ kind:"surprise", cites:[], w:0, say: !farFrom(b) ? ["surprisenear", [
+    `<b>You asked to be surprised.</b> Here's one.`,
+    `<b>A surprise</b>, picked on instinct.`,
+    `<b>You said surprise me.</b> We'd put this in your hands.`]] : ["surprise", [
     `<b>From the far shelves.</b> You asked to be surprised.`,
     `<b>Surprise</b>: nowhere near your usual section.`,
     `<b>From the far shelves</b>, where you don't usually browse.`,
     `<b>You said surprise me.</b> This is us doing that.`]] }];
   if(S.mode === "like" && BY[S.likeId] && S.likeId !== b.id){
     const seed = BY[S.likeId], st = new Set(seed.tags || []), n = `<b>${esc(shortT(seed.title))}</b>`;
-    const t = specific(b.tags).find(x => st.has(x)), tg = `<b>${esc(t)}</b>`;
+    const t = !isGrave(b) && kinship(b, seed) ? leadTag(specific(b.tags).filter(x => st.has(x))) : null, tg = `<b>${esc(tagName(t))}</b>`;
     return [t ? { kind:"like", cites:[], strong:true, w:0, say: ["like", [
-      `Shares the ${tg} thread with ${n}.`, `Like ${n}, this is ${tg}.`,
-      `There's some of the ${tg} side of ${n} in this one.`, `You wanted more like ${n}: here's more ${tg}.`]] }
+      `Shares the ${tg} thread with ${n}.`, `${tg} is what it has in common with ${n}.`,
+      `There's some of the ${tg} side of ${n} in this one.`, `You wanted more like ${n}. This keeps its ${tg} side.`]] }
     : { kind:"near", cites:[], w:0, say: ["near", [
       `A close neighbor of ${n} on our shelves.`, `We'd shelve it a few spines from ${n}.`,
       `Similar in feel to ${n}, by our reckoning.`, `Not far from ${n}, as our shelves run.`]] }];
   }
   const out = [], bt = new Set(b.tags || []);
+  if(isGrave(b)){
+    graveKin(b).slice(0, 4).forEach((x, i) => out.push({ kind:"grave", cites:[x.id], strong:true, w:1 + i * .12, say: ["grave", [
+      `Some of the same history as <b>${esc(shortT(x.title))}</b>, on your shelf.`,
+      `Another account to set beside <b>${esc(shortT(x.title))}</b>.`]] }));
+    if(b.src === "editorial") out.push(editorialTie(b));
+    return out.filter(Boolean);
+  }
   if(noteQuoteCard() === b.id){
     const nq = noteQuoteFor(b);
     if(nq) out.push({ kind:"note", cites:nq.cites, strong:true, w:0, say: ["note", [nq.tease]] });
@@ -1711,14 +1911,14 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     // the runners-up stay on hand so one famous book doesn't vouch for a whole deck.
     const saved = S.saved.slice(0, 3).map(id => BY[id]).filter(x => x && x.id !== b.id);
     const kin = [...loved.map(x => [x, false]), ...saved.map(x => [x, true])]
-      .map(([x, sv], i) => ({ x, sv, i, on: shared.filter(t => (x.tags || []).includes(t)) }))
-      .filter(k => k.on.length).sort((a, z) => z.on.length - a.on.length || a.i - z.i).slice(0, 8);
+      .map(([x, sv], i) => ({ x, sv, i, near: kinship(b, x), on: shared.filter(t => (x.tags || []).includes(t)) }))
+      .filter(k => k.near > 0 && k.on.some(t => !TONE_TAGS.has(t))).sort((a, z) => z.on.length - a.on.length || z.near - a.near || a.i - z.i).slice(0, 8);
     kin.forEach((k, i) => {
-      const t = `<b>${esc(k.on[0])}</b>`, n = `<b>${esc(shortT(k.x.title))}</b>`;
+      const t = `<b>${esc(tagName(leadTag(k.on)))}</b>`, n = `<b>${esc(shortT(k.x.title))}</b>`;
       out.push({ kind:"neighbor", cites:[k.x.id], strong:true, w:1 + i * .12, say: k.sv ? ["queue", [
         `Same ${t} vein as ${n}, near the top of your saved list.`,
-        `You saved ${n}. This is ${t} too.`,
-        `It would sit well beside ${n} on your saved list: ${t}, both.`,
+        `You saved ${n}. This has the same ${t} streak.`,
+        `It would sit well beside ${n} on your saved list, with ${t} in common.`,
         `If ${n} caught your eye, the ${t} here might as well.`]] : ["neighbor", [
         `Same ${t} vein as ${n} on your shelf.`,
         `You shelved ${n}. This is the same ${t} shelf, one spine over.`,
@@ -1729,17 +1929,14 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     // second-shelf cards have no pitch of ours to lean on: without a named neighbor
     // the vein line is filler, and filler reads worse than silence
     if(b.sell){
-      const v = `<b>${esc(shared.slice(0, 2).join(", "))}</b>`;
+      const v = `<b>${esc(shared.slice(0, 2).map(tagName).join(", "))}</b>`;
       out.push({ kind:"vein", cites:[], w:3, say: ["vein", [
         `Runs in the ${v} vein your shelf leans into.`, `Your shelf leans ${v}. So does this.`,
         `More of the ${v} you keep making room for.`, `There's ${v} all along your shelf. This adds to it.`]] });
     }
   }
-  if(b.src === "editorial" && b.ed && b.ed.label){
-    const L = `<b>${esc(b.ed.label)}</b>`;
-    out.push({ kind:"editorial", cites:[], w:1.9, say: ["editorial", [
-      `${L}.`, `Where we spotted it: ${L}.`, `Worth knowing: ${L}.`, `It came to us this way: ${L}.`]] });
-  }
+  const ed = editorialTie(b);
+  if(ed) out.push(ed);
   // a live book says where we found it: true, and more to go on than silence
   const found = { apple: [`On <b>Apple Books\u2019 charts</b> this week${b.apRank ? `, at #${b.apRank}` : ""}.`,
       `Selling fast right now: <b>${b.apRank ? `#${b.apRank} ` : ""}on Apple Books</b>.`],
@@ -1767,6 +1964,16 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
     `Fits that <b>${esc(ans.line)}</b>.`, `We remembered that <b>${esc(ans.line)}</b>.`,
     `Picked with this in mind: <b>${esc(ans.line)}</b>.`, `One more reason: <b>${esc(ans.line)}</b>.`]] });
   return out;
+}
+/* Where an editor's pick came from, as a sentence whichever way the label is worded. */
+function editorialTie(b){
+  if(b.src !== "editorial" || !b.ed || !b.ed.label) return null;
+  const L = String(b.ed.label), low = L.charAt(0).toLowerCase() + L.slice(1), on = /^on\b/i.test(L), one = /^one of\b/i.test(L);
+  const bare = esc(L.replace(/^on\s+/i, ""));
+  return { kind:"editorial", cites:[], w:1.9, say: ["editorial", on ? [
+    `It's on <b>${bare}</b>.`, `We spotted it on <b>${bare}</b>.`, `It came to us from <b>${bare}</b>.`]
+    : one ? [`It's <b>${esc(low)}</b>.`, `It came to us as <b>${esc(low)}</b>.`]
+    : [`Why it's here: <b>${esc(low)}</b>.`]] };
 }
 /* A shortened title at the end of a sentence has already stopped: "The Girl…", not "The Girl….". */
 const oneStop = s => s.replace(/…((?:<\/[bi]>)?)\.(?!\.)/g, "…$1");
@@ -1812,7 +2019,7 @@ function olToBook(doc){
   const isbn13 = (doc.isbn || []).find(i => /^97[89]\d{10}$/.test(i)) || null;
   return {
     id: "ol" + hash32(doc.key),
-    title: doc.title, author: (doc.author_name || ["Unknown"])[0],
+    title: undash(doc.title), author: (doc.author_name || ["Unknown"])[0],
     year: doc.first_publish_year || "", cover_i: doc.cover_i || null, isbn13,
     rating: doc.ratings_average ? Math.round(doc.ratings_average * 100) / 100 : null,
     ratings_count: doc.ratings_count || 0, tags, axes, ol: true,
@@ -1902,6 +2109,7 @@ function trimCopy(txt){
     .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
     .replace(/\s+/g, " ").trim();
   if(txt.length > 300) txt = cutWords(txt, 300);
+  if((txt.match(/\s--\s|;/g) || []).length >= 6) return null;   // a contents list, not a description
   return txt.length < 40 ? null : txt;   // a stub ("1st ed.") isn't jacket copy
 }
 /* copy fetched on an earlier visit is knowledge we already have: put it on the books */
@@ -2150,6 +2358,7 @@ function mergeFresh(lists){
   CATALOG.forEach(c => { cat.set(normKey(c.title, c.author), c); cat.set(fpOf(c), c); if(c.isbn13) cat.set(c.isbn13, c); });
   for(const b of lists.flat()){
     if(!b || !b.title || !b.author) continue;
+    b.title = undash(b.title);
     const k = normKey(b.title, b.author), f = fpOf(b);
     if(seen.has(k) || seen.has(f) || (b.isbn13 && seen.has(b.isbn13))) continue;
     seen.add(k); seen.add(f); if(b.isbn13) seen.add(b.isbn13);
@@ -2225,7 +2434,7 @@ function keepLive(id){
 }
 function srcNote(b){
   if(!b || !(b.live || b.fresh || b.src)) return "";
-  if(b.src === "editorial") return b.ed && b.ed.label ? `${b.ed.label}.` : "";
+  if(b.src === "editorial") return !b.ed || !b.ed.label ? "" : /^(?:on|one of)\b/i.test(b.ed.label) ? `It's ${b.ed.label.charAt(0).toLowerCase() + b.ed.label.slice(1)}.` : `${b.ed.label}.`;
   if(b.src === "apple") return `On Apple Books\u2019 top charts this week${b.apRank ? `, at #${b.apRank}` : ""}.`;
   if(b.src === "ol-trend") return "Trending on Open Library today.";
   if(b.src === "gb-new") return b.year && b.year >= new Date().getFullYear() - 1
@@ -2332,10 +2541,32 @@ function localMatch(title, author){
     if(an && !` ${normT(b.author)} `.includes(` ${an} `)) continue;
     const full = bare(b.title), short = bare(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, ""));
     if(q !== full && q !== short) continue;
-    const s = (q === full ? 2 : 0) + (heldOff(b) ? -3 : 0) + Math.log10((b.ratings_count || 0) + 1) / 10;
+    const s = (q === full ? 2 : 0) + (isCompilation(b) || isCompanion(b) ? -3 : 0) + Math.log10((b.ratings_count || 0) + 1) / 10;
     if(s > top || !best){ top = s; best = b; }
   }
   return best;
+}
+function editDist(a, b){
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for(let i = 1; i <= a.length; i++){
+    const next = [i];
+    for(let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    row = next;
+  }
+  return row[b.length];
+}
+/* Is this search result the book that was on the list? The title has to agree, give or take a
+   slip of the thumb, and so does the author when the list names one. */
+function isAsked(b, title, author){
+  const bare = t => plain(t).replace(/^(?:the|an?) /, ""), q = bare(title), qs = bare(String(title).split(":")[0]);
+  const full = bare(b.title), short = bare(String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, ""));
+  if(!q || !short) return false;
+  const last = plain(b.author).split(" ").pop() || "", by = plain(author);
+  if(by && last && !by.split(" ").some(w => w.length > 1 && (w === last || w.length > 4 && editDist(w, last) <= 1))) return false;
+  const near = (x, y) => x === y || Math.min(x.length, y.length) >= 6 && editDist(x, y) <= Math.max(1, Math.floor(x.length * .12));
+  return near(q, full) || near(q, short) || near(qs, short)
+    || q.split(" ").length >= 3 && full.startsWith(q + " ")
+    || !by && last.length > 2 && short.length > 2 && q.startsWith(short + " ") && ` ${q} `.includes(` ${last} `);   // "Whale Fall Elizabeth O'Connor"
 }
 async function dropListFlow(file, afterApply){
   if(file.type.startsWith("image/")){
@@ -2379,7 +2610,8 @@ async function confirmList(lines, afterApply){
     try {
       // our own shelves answer first, offline included; Open Library only sees what we don't carry
       const own = localMatch(ln.title, ln.author);
-      const best = own || (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 }))[0];
+      // a search engine always answers with something: only a result that is this title counts
+      const best = own || (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 })).find(x => isAsked(x, ln.title, ln.author));
       if(!d.isConnected) return;
       if(!best){ misses.push(ln.title); continue; }
       const id = own ? own.id : adopt(best), bb = BY[id];
@@ -2389,7 +2621,7 @@ async function confirmList(lines, afterApply){
       const row = document.createElement("button");
       row.className = "rowb" + (read ? " off" : "");
       row.innerHTML = `${cover(bb)}<div class="ri"><div class="t">${esc(bb.title)}</div>
-        <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
+        <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + yearN(bb.year) : ""}</div>
         <div class="sub offnote" style="font-style:italic">${read ? "already on your shelf" : S.saved.includes(id) ? "on your saved list" : ""}</div></div>`;
       if(!read) row.onclick = () => {
         const m = matches.find(x => x.id === id);
@@ -2566,7 +2798,7 @@ const spinesHtml = () => `<div class="spines" aria-hidden="true">${
 const HOW = [
   ["Shelve what you've read.", "Add your books, rank favorites in quick head-to-heads."],
   ["Say why, in your words.", "Thirty seconds, voice or text. It sharpens everything."],
-  ["Get handed your next book.", "Picked for you, explained, and yours to buy anywhere: paper or audio, new or used, any store. Some links earn us a small commission. The app is free and always will be, and the recommendation never depends on where you buy."],
+  ["Get handed your next book.", "Picked for you, explained, and yours to buy anywhere: paper or audio, new or used, any store. Some links may earn us a small commission. The app is free and always will be, and the recommendation never depends on where you buy."],
 ];
 const howHtml = () => `<section class="how" aria-label="How ${APP} works">
     <p class="howval">Your personal bookstore, with a bookseller who truly knows you.</p>
@@ -2664,15 +2896,15 @@ const VIEWS = {
           const row = document.createElement("div"); row.className = "rowb"; row.dataset.bid = bb.id;
           row.innerHTML = `${cover(bb)}<div class="ri">
               <div class="t">${esc(bb.title)}</div>
-              <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
-              <div class="sub nw">${bb.rating ? `<span class="stars" style="font-size:13px">★</span> ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
+              <div class="sub">${esc(bb.author)}${bb.year ? " · " + yearN(bb.year) : ""}</div>
+              <div class="sub nw">${bb.rating ? `<span class="stars" style="font-size:13px">★</span> ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + ratingsN(bb.ratings_count) : ""}` : ""}</div>
             </div>
             <button class="chip achip" style="flex:none"></button>`;
           const btn = row.querySelector("button");
           // only a book on the shelf is done: saved, passed or set down, it can still be marked read
           row._sync = () => {
             const on = readSet().has(bb.id);
-            btn.textContent = on ? "On your shelf ✓" : (S.dnf || []).includes(bb.id) ? "Couldn't finish ✓" : "I read it";
+            btn.textContent = on ? "Shelved ✓" : (S.dnf || []).includes(bb.id) ? "Set down ✓" : "I read it";
             btn.onclick = on ? null : () => tierSheet(bb, tier => { markRead(bb, tier); BUILD(); shelvedToast(bb, tier); });
           };
           row._sync();
@@ -2769,7 +3001,7 @@ const VIEWS = {
       </div>
       <div class="rankline">${Math.min(p.asked + 1, total)} of about ${total}</div>
       <button class="btn quiet" id="skip">Too close to call</button>
-      ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px;opacity:.75">Finish the rest later</button>` : ""}
+      ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px">Finish the rest later</button>` : ""}
       ${S.compLog.length > 1 ? `<div class="striplane"></div>` : ""}`;
     let picked = false;
     el.querySelectorAll(".card2").forEach(btn => btn.onclick = () => {
@@ -2808,7 +3040,7 @@ const VIEWS = {
     el.innerHTML = `
       <span class="kicker">${esc(shortT(b.title))} is on the shelf</span>
       <h1 class="h-display" style="font-size:24px;max-width:22ch">${fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
-      <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">Tell it like you would to a friend. We quote you back word for word.</p>
+      <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">Tell it like you would to a friend. We quote you back.</p>
       ${teachNote()}
       ${noteFieldHtml("")}
       <button class="btn" id="keepnote" disabled>Keep it</button>
@@ -2850,7 +3082,7 @@ const VIEWS = {
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
     el.querySelector("#themeb").onclick = () => setTheme(isLight() ? "dark" : "light");
     el.querySelector("#settingsb").onclick = settingsSheet;
-    el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); S.tab = t.dataset.tab; paintTab(el); });
+    el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); dropToast(); S.tab = t.dataset.tab; paintTab(el); });
     paintTab(el);
     if(S.saved.length) bumpBadge();
   },
@@ -2904,7 +3136,7 @@ function tierSheet(b, after){
       <button class="btn" data-t="loved">Loved it</button>
       <button class="btn ghost" data-t="fine">It was fine</button>
       <button class="btn quiet" data-t="nope" style="box-shadow:inset 0 0 0 1.5px var(--line);border-radius:999px">Not for me</button>
-      <button class="btn quiet" data-t="dnf" style="font-size:13.5px;opacity:.8">Couldn't finish it</button>
+      <button class="btn quiet" data-t="dnf" style="font-size:13.5px">Couldn't finish it</button>
     </div></div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close;
@@ -2947,10 +3179,10 @@ const TABS = {
     });
     w.querySelectorAll("[data-m]").forEach(c => c.onclick = () => {
       if(c.dataset.m === "mood"){ moodFlow(w); return; }
-      S.mode = c.dataset.m; S.genre = null; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
+      dropToast(); S.mode = c.dataset.m; S.genre = null; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
     });
     w.querySelectorAll("[data-g]").forEach(c => c.onclick = () => {
-      S.mode = "genre"; S.genre = c.dataset.g; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
+      dropToast(); S.mode = "genre"; S.genre = c.dataset.g; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
     });
     const area = w.querySelector("#deckarea");
     if(S.mode === "fresh"){
@@ -3042,6 +3274,8 @@ const TABS = {
     const four = plateFour();
     const qn = queueCount();
     const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
+    const margRow = ([id, n]) => `<button class="margrow" data-note="${esc(id)}">
+            <b>${esc(shortT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`;
     const dn = (S.dnf || []).filter(id => BY[id]);
     w.innerHTML = `
       <div class="scroll">
@@ -3070,16 +3304,17 @@ const TABS = {
         <div class="statcard" style="margin-top:0">
           ${all.length || S.saved.length
             ? axes.map(([a,b2,v]) => `<div class="axis"><div class="lbl"><span>${a}</span><span>${b2}</span></div><div class="bar"><i style="left:${(v*100).toFixed(0)}%"></i></div></div>`).join("")
-              + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Duels move this most.</p>`
+              + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Your Loved shelf moves this most. Duels fine-tune it.</p>`
             : `<p class="muted" style="font-size:14px">This draws itself after your first few books.</p>`}
         </div>
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Your marginalia</span></div>
         <div class="statcard" id="margcard" style="margin-top:0">
           ${notedList.length ? `
           <p class="muted" style="font-size:13px;margin-bottom:9px">Your words, quoted back when we hand you something.</p>
-          ${notedList.map(([id, n]) => `<button class="margrow" data-note="${esc(id)}">
-            <b>${esc(shortT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`).join("")}`
-          : `<p class="muted" style="font-size:13.5px">Open a book you\u2019ve read and tap \u201cAdd a note\u201d. We quote you back word for word.</p>`}
+          ${notedList.filter(([id]) => onShelf(id)).map(margRow).join("")}
+          ${notedList.some(([id]) => !onShelf(id)) ? `<div class="margoff">No longer on your shelf</div>
+          ${notedList.filter(([id]) => !onShelf(id)).map(margRow).join("")}` : ""}`
+          : `<p class="muted" style="font-size:13.5px">Open a book you\u2019ve read and tap \u201cAdd a note\u201d. We quote you back.</p>`}
         </div>
         ${(S.mutedAuthors || []).length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Muted authors</span></div>
@@ -3151,7 +3386,8 @@ const TABS = {
         row.innerHTML = `<button class="rowrm" aria-label="Forget that you set ${esc(b.title)} down">Forget</button>
           <div class="rowslide">${cover(b)}<div class="ri">
             <div class="t">${esc(b.title)}</div>
-            <div class="sub nw">${esc(b.author)} · <i>set down unfinished</i></div>
+            <div class="sub nw">${esc(b.author)}</div>
+            <div class="sub"><i>set down unfinished</i></div>
           </div></div>`;
         const doForget = b2 => {
           unDnf(b2.id);
@@ -3345,7 +3581,7 @@ function sharpen(w){
     delete S.seeded[a]; delete S.seeded[b2];
     if(win === b2){ arr[i] = b2; arr[i+1] = a; }
     rebuildProfile(); refreshTasteTitle(); persist(); close();
-    toast(`${BY[win].title} holds #${overallRank(win)}`);
+    toast(`${shortT(BY[win].title)} ${win === b2 ? "moves up to" : "holds"} #${overallRank(win)}`);
     paintTab(w.closest(".view"));
     offerReason(entry);
   });
@@ -3414,10 +3650,10 @@ async function plateBlob(four){
   const tl = plateWrap(x, title, 760);
   tl.forEach((l, i) => x.fillText(l, W / 2, 282 + i * 72));
   // the four, centered: covers where CORS allows, painted spines where it doesn't
-  const cw = 176, ch = 264, gap = 28;
+  const cw = 192, ch = 288, gap = 24;
   const total = four.length * cw + (four.length - 1) * gap;
   let cx0 = (W - total) / 2;
-  const y0 = 282 + tl.length * 72 + 56;
+  const y0 = 282 + tl.length * 72 + 20;
   for(const id of four){
     const b = BY[id];
     const img = await plateImg(coverCandidates(b));
@@ -3442,16 +3678,29 @@ async function plateBlob(four){
     if(x.roundRect){ x.beginPath(); x.roundRect(cx0, y0, cw, ch, 8); x.stroke(); } else x.strokeRect(cx0, y0, cw, ch);
     cx0 += cw + gap;
   }
-  const top = topOfShelf();
-  x.fillStyle = ink2; x.font = `26px ${body}`;
-  if(top) x.fillText("Top of the shelf: " + cutWords(top.title.split(":")[0], 46), W / 2, y0 + ch + 74);
-  // foot: rule, wordmark, tagline, date
   const fy = H - 250;   // the date has to clear both frame lines
+  // the four by name, set like a contents page: it fills the lower half with something to read
+  const top = topOfShelf(), ly = y0 + ch + 78, step = Math.min(62, (fy - 96 - ly) / Math.max(1, four.length - 1 || 1));
+  four.forEach((id, i) => {
+    const b = BY[id], a = `  ${String(b.author || "").split(",")[0]}`, y = ly + i * step;
+    x.font = `22px ${body}`; const aw = x.measureText(a).width;
+    x.font = `600 31px ${disp}`;
+    let t = String(b.title).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "");
+    for(let n = t.length; x.measureText(t).width + aw > 800 && n > 12; n -= 3) t = cutWords(t.replace(/…$/, ""), n);
+    const tw = x.measureText(t).width, x0 = (W - tw - aw) / 2;
+    x.textAlign = "left"; x.fillStyle = ink; x.fillText(t, x0, y);
+    x.font = `22px ${body}`; x.fillStyle = ink2; x.fillText(a, x0 + tw, y);
+    x.textAlign = "center";
+  });
+  x.fillStyle = brass; x.font = `italic 25px ${disp}`;
+  if(top) x.fillText("Top of the shelf: " + cutWords(top.title.split(":")[0], 46), W / 2, fy - 36);
+  // foot: rule, wordmark, tagline, date
   x.strokeStyle = line; x.lineWidth = 1;
   x.beginPath(); x.moveTo(140, fy); x.lineTo(W - 140, fy); x.stroke();
   x.fillStyle = ink; x.font = `700 30px ${body}`;
-  x.fillText("H A N D E D", W / 2, fy + 58);
-  x.fillStyle = brass; x.beginPath(); x.arc(W / 2 + 118, fy + 50, 4.5, 0, 7); x.fill();
+  const mark = "H A N D E D", mw = x.measureText(mark).width, dot = 4.5;
+  x.fillText(mark, W / 2 - dot - 3, fy + 58);
+  x.fillStyle = brass; x.beginPath(); x.arc(W / 2 - dot - 3 + mw / 2 + 11, fy + 58 - dot, dot, 0, 7); x.fill();   // a full stop, on the baseline
   x.fillStyle = ink2; x.font = `italic 24px ${disp}`;
   x.fillText("Like a friend would.", W / 2, fy + 96);
   x.font = `20px ${body}`;
@@ -3566,59 +3815,142 @@ const MOODS = [
   [/\b(?:homework|school|dense|dry|serious|difficult)\b/i, "", ["philosophical","classic"], {}],
 ];
 const MOOD_STOP = new Set("something somewhere someone anything want wants with without that this like book books read reading make makes feel feels feeling have about into from just really kind sort give need more most than then very some what when where which would could should little good great nothing never".split(" "));
-function moodPicks(text){
+/* We hold no page counts, so "short" is never a promise. What we can do is leave out the ones
+   everybody knows are doorstops, and say that's what we did. */
+const SHORT_RE = /\b(?:short(?:ish|er)?|quick|slim|brief|novellas?|in one sitting|under \d+ pages)\b/i;
+const LONG_BOOKS = new Set(["a little life","war and peace","infinite jest","the goldfinch","the secret history","les miserables","anna karenina","the brothers karamazov","crime and punishment","the idiot","demons",
+  "middlemarch","bleak house","david copperfield","great expectations","vanity fair","jane eyre","moby dick","moby dick or the whale","ulysses","don quixote","the count of monte cristo","the three musketeers","gone with the wind",
+  "it","the stand","under the dome","11 22 63","the shining","swan song","the passage","the terror","the historian","outlander","shantaram","the pillars of the earth","world without end","atlas shrugged","the fountainhead",
+  "roots","lonesome dove","a suitable boy","the poisonwood bible","the amazing adventures of kavalier clay","cryptonomicon","seveneves","1q84","2666","kafka on the shore","the wind up bird chronicle","the name of the wind",
+  "the way of kings","jonathan strange mr norrell","wolf hall","bring up the bodies","cutting for stone","the covenant of water","demon copperhead","the overstory","the luminaries","the nix","east of eden","the grapes of wrath",
+  "all the light we cannot see","the book thief","the nightingale","the great alone","kristin lavransdatter","the tale of genji","of human bondage","the magic mountain","buddenbrooks","the forsyte saga","the thorn birds","shogun",
+  "hawaii","the source","the covenant","the mists of avalon","dune","the lord of the rings","pachinko","the cider house rules","a prayer for owen meany","the world according to garp","middlesex","the corrections","freedom","underworld",
+  "gravity s rainbow","the amber spyglass","the power broker","team of rivals","alexander hamilton","steve jobs","truman","john adams","the rise and fall of the third reich","guns germs and steel","sapiens","the emperor of all maladies",
+  "the warmth of other suns","behave","thinking fast and slow","unbroken","and the band played on","the making of the atomic bomb","postwar","the executioner s song","the time traveler s wife","the invisible life of addie larue","the priory of the orange tree",
+  "cloud cuckoo land","cloud atlas","hyperion","the three body problem","the eye of the world","the wise man s fear","a game of thrones","the heart s invisible furies","the seven moons of maali almeida","babel","the bee sting","tomorrow and tomorrow and tomorrow"]);
+const knownLong = b => LONG_BOOKS.has(stripTitle(b.title)) || has(b, "epic", "family-saga") || (b.axes || [])[3] >= .85;
+/* Asked for on a child's behalf: only books that sit with younger readers, and none that
+   carry what those shelves sometimes carry. */
+const KIDS_RE = /\b(?:kids?|child(?:ren)?(?:['’]s)?|sons?|daughters?|toddlers?|grand(?:sons?|daughters?|kids?|child(?:ren)?)|nephews?|nieces?|\w+[- ]year[- ]olds?|little (?:one|boy|girl)s?|my (?:boys?|girls?)|bedtime stor(?:y|ies)|pupils|(?:elementary|primary|middle)[- ]school\w*)\b/i;
+const NOT_KIDS_RE = /\b(?:rap(?:e|ed|ist)|abus\w+|incest|molest\w*|suicid\w*|self[- ]harm|overdose|addict\w*|drugs?|heroin|meth|alcoholi\w*|prostitut\w*|sex\w*|erotic\w*|virgin\w*|pregnan\w*|anorexi\w*|bulimi\w*|eating disorder|cutting|kill(?:ed|er|ers|ing)?|murder\w*|corpses?|tortur\w*|massacre\w*|slave\w*|kidnap\w*|brutal\w*|fuck\w*|shit\w*|bitch\w*|damned|perks of being)\b/i;
+const NOT_KIDS_TITLES = new Set(["thirteen reasons why","th1rteen r3asons why","go ask alice","speak","crank","looking for alaska","the fault in our stars","if i stay","a child called it","before i fall","the lovely bones","lord of the flies","the catcher in the rye",
+  "wintergirls","living dead girl","glass","impulse","identical","burned","tricks","the screwtape letters","till we have faces","the great divorce","mere christianity","out of the silent planet","perelandra","that hideous strength","switch bitch","my uncle oswald","tiger eyes","summer sisters","wifey","smart women","in the unlikely event","the casual vacancy","then again maybe i won t","the knife of never letting go","the neverending story","push","precious","sold","the absolutely true diary of a part time indian","forever","all the bright places","my sister s keeper","the kite runner","a clockwork orange","flowers in the attic","where she went","the outsiders","the chocolate war","the bell jar","1984","animal farm","brave new world","the color purple","willow","cut","it s kind of a funny story"]);
+/* Tags can't tell a picture book from a teen novel, so this goes by who wrote it. */
+const KIDS_BY = new Set(("roald dahl|e b white|beverly cleary|katherine paterson|c s lewis|madeleine l engle|kate dicamillo|judy blume|louis sachar|astrid lindgren|frances hodgson burnett|a a milne|dr seuss|shel silverstein|maurice sendak|eric carle|margaret wise brown|laura ingalls wilder|l m montgomery|j k rowling|rick riordan|jeff kinney|lemony snicket|r j palacio|norton juster|e l konigsburg|jerry spinelli|gary paulsen|sharon creech|christopher paul curtis|lynne reid banks|wilson rawls|kenneth grahame|j m barrie|lewis carroll|beatrix potter|arnold lobel|h a rey|ludwig bemelmans|virginia lee burton|robert mccloskey|crockett johnson|don freeman|ezra jack keats|jan brett|mo willems|tomie depaola|patricia polacco|chris van allsburg|david wiesner|cynthia rylant|patricia maclachlan|scott o dell|jean craighead george|elizabeth george speare|william steig|michael ende|eoin colfer|cressida cowell|brian jacques|mary norton|p l travers|hugh lofting|johanna spyri|anna sewell|gertrude chandler warner|barbara park|dav pilkey|mary pope osborne|e nesbit|munro leaf|leo lionni|julia donaldson|oliver jeffers|grace lin|linda sue park|pam mu oz ryan|pam munoz ryan|katherine applegate|trenton lee stewart|jeanne birdsall|natalie babbitt|antoine de saint exup ry|antoine de saint exupery|kevin henkes|ian falconer|judith viorst|marcus pfister|robert munsch|sam mcbratney|bill martin jr|watty piper|enid blyton|donald j sobol|sydney taylor|noel streatfeild|carlo collodi|jacob grimm|hans christian andersen|cornelia funke|christopher paolini|tony diterlizzi|patrick ness").split("|"));
+/* When what they need is a story that sits with loss, a few that have done it for generations. */
+const KIDS_LOSS = new Set(["bridge to terabithia","charlotte s web","walk two moons","where the red fern grows","missing may","tuck everlasting","a monster calls","love that dog","the tenth good thing about barney","nana upstairs nana downstairs","sadako and the thousand paper cranes","the giving tree"]);
+const LOSS_RE = /\b(?:grie(?:f|ving)|loss|lost (?:a|his|her|their|my|our)|died|death|dying|passed away|funeral|sad)\b/i;
+const forKids = b => (KIDS_BY.has(normT(b.author)) || KIDS_LOSS.has(stripTitle(b.title))) && !has(b, "nonfiction", "memoir", "horror", "true-crime")
+  && !isGrave(b) && !NOT_KIDS_TITLES.has(stripTitle(b.title))
+  && !NOT_KIDS_RE.test([b.title, b.hook, b.sell, typeof b.desc === "string" ? b.desc : ""].join(" . "));
+/* "Something like Circe": the title has to be one we hold, tried longest first, so "like The
+   Night Circus but darker" finds the circus. A one-word title has to be a well-known one:
+   "like home" is a feeling. */
+const LIKE_RE = /\b(?:like|similar to|along the lines of|in the (?:vein|spirit|style) of|reminds me of|same as|as good as|fans? of|i (?:loved|liked|enjoyed|just (?:read|finished)))\s+(.+)$/i;
+function likeTarget(text){
+  const m = text.match(LIKE_RE);
+  if(!m) return null;
+  const tail = m[1].replace(/^["“'‘]|["”'’.!?]+$/g, "").trim(), words = tail.split(/\s+/).slice(0, 12);
+  for(let n = words.length; n > 0; n--){
+    const t = words.slice(0, n).join(" ").replace(/[,;:.!?"”]+$/, ""), rest = words.slice(n).join(" ");
+    const by = t.match(/^(.+?)\s+by\s+(.+)$/i), hit = localMatch(t) || by && localMatch(by[1], by[2]);
+    const one = normT(t).split(" ").length === 1;
+    if(hit && (!one || normT(t).length >= 4 && (hit.sell || (hit.ratings_count || 0) >= 60000) && !/^(?:home|this|that|magic|love|summer|winter|heaven|friends?|family|paradise)$/i.test(t))) return { book: hit, rest };
+  }
+  return { book: null, asked: cutWords(tail.split(/\s+(?:but|only|except)\s+|,/i)[0], 40), titled: /^(?:["“]|the |a |an )?\p{Lu}/u.test(tail) };
+}
+const PLACE_WORDS = { japan:"japan|japanese|tokyo|kyoto|osaka|samurai|geishas?|shoguns?", china:"china|chinese|beijing|shanghai", india:"india|indian|delhi|mumbai|bombay|calcutta", france:"france|french|paris", italy:"italy|italian|rome|venice|florence|naples",
+  russia:"russia|russian|moscow|soviet", england:"england|english|london", ireland:"ireland|irish|dublin", germany:"germany|german|berlin", spain:"spain|spanish|barcelona|madrid", greece:"greece|greek|athens", africa:"africa|african|nigeria\\w*|kenya\\w*", mexico:"mexico|mexican", korea:"korea|korean|seoul", egypt:"egypt|egyptian|cairo" };
+const wordRe = w => new RegExp(`\\b(?:${PLACE_WORDS[w] || (w.length > 4 ? w.replace(/s$/, "") + "(?:s|es|ing|ed)?" : w)})\\b`, "i");
+/* What the counter can honestly say to a mood: { picks: [{b, why}], note }. No match is an
+   answer too: it never fills five rows with books that have nothing to do with the words. */
+function moodRead(text){
+  text = text.replace(/\b(dark|light|sad|warm|fast|slow|smart|strang|weird|scar|funn|cos|soft)(i?er)\b/gi, (m, w) => ({ strang:"strange", scar:"scary", funn:"funny", cos:"cosy", sad:"sad" })[w.toLowerCase()] || w).replace(/\bsadder\b/gi, "sad");
+  const like = likeTarget(text), seed = like && like.book, kids = KIDS_RE.test(text), short = SHORT_RE.test(text);
   const NOT = /\b(?:not|no|nothing|without|never|isn.?t|less)\s+(?:(?:too|so|very|a|an|any|that|like)\s+)*([\w-]+)/gi;
-  const away = [...text.matchAll(NOT)].map(m => m[1]).join(" "), toward = text.replace(NOT, " ");
+  const said0 = seed ? text.replace(LIKE_RE, " ") + " " + like.rest : text;
+  const away = [...said0.matchAll(NOT)].map(m => m[1]).join(" "), toward = said0.replace(NOT, " ");
   const on = MOODS.filter(m => m[0].test(toward)), off = away ? MOODS.filter(m => m[0].test(away)) : [];
-  const words = [...new Set(toward.toLowerCase().split(/[^a-z0-9'-]+/).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !on.some(m => m[0].test(w))))];
-  const kf = knownFps(), AX = { heavy:0, strange:1, slow:3 };
+  const words = [...new Set(toward.toLowerCase().split(/[^\p{L}\p{N}'-]+/u).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !KIDS_RE.test(w) && !(kids && /^(?:years?|old|olds)$/.test(w)) && !SHORT_RE.test(w) && !on.some(m => m[0].test(w))))];
+  const kf = knownFps(), AX = { heavy:0, strange:1, slow:3 }, res = words.map(w => [w, wordRe(w)]);
+  const loss = kids && LOSS_RE.test(text), factual = /\bhistory of\b/i.test(toward);
+  const pool = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
+    && (hasCopy(b) || !!aboutLine(b)) && !(seed && fpOf(b) === fpOf(seed)) && !(short && knownLong(b)) && (!kids || forKids(b)) && (!loss || KIDS_LOSS.has(stripTitle(b.title))));
   const fit = b => {
     const tags = b.tags || [], ax = b.axes || [.5,.5,.5,.5], ours = `${b.adjs || ""} ${b.hook || ""}`;
-    let pts = 0, best = 0, said = "";
+    let pts = 0, best = 0, said = "", hits = 0;
     for(const [re, say, lean, axes] of on){
       const p = .9 * Math.min(2, tags.filter(t => lean.includes(t)).length) + (re.test(ours) ? .8 : 0);
       pts += p;
       for(const k in axes) pts += .9 * (.5 - Math.abs(ax[AX[k]] - axes[k]));
       if(say && p > best){ best = p; said = say; }
     }
-    const all = words.length ? ` ${normT(`${b.title} ${b.author} ${tags.join(" ")} ${ours} ${b.sell || ""}`)} ` : "";
-    for(const w of words) if(all.includes(` ${normT(w)} `)){ pts += 1.2; if(!said) said = `\u201C${w}\u201D`; }
+    if(res.length){
+      const list = (b.title.match(/,/g) || []).length > 1;   // a subtitle that lists places isn't about each of them
+      const all = `${list ? b.title.split(":")[0] : b.title} . ${b.author} . ${tags.join(" ")} . ${ours} . ${b.sell || ""} . ${typeof b.desc === "string" ? b.desc : ""}`;
+      for(const [w, re] of res) if(re.test(all)){ hits++; pts += 1.2; if(!said || hits === 1) said = PLACE_WORDS[w] ? w.charAt(0).toUpperCase() + w.slice(1) : `\u201C${w}\u201D`; }
+    }
+    if(factual) pts += has(b, "history") ? 1.5 : 0;
     for(const [re, , lean, axes] of off){
       pts -= 1.2 * Math.min(2, tags.filter(t => lean.includes(t)).length) + (re.test(ours) ? 1 : 0);
       for(const k in axes) pts -= .9 * (.5 - Math.abs(ax[AX[k]] - axes[k]));
     }
-    return { b, said, s: pts + score(b) * .5 + (hasCopy(b) ? .5 : 0) };
+    const near = !seed ? 0 : kinship(b, seed) || (kindOf(b) === kindOf(seed) && axDist(b, seed) <= .5 && (b.tags || []).some(t => (seed.tags || []).includes(t)) ? .3 : 0);
+    if(seed) pts += near ? likeScore(b, seed) + near + (authorKey(b) === authorKey(seed) ? 1 : 0) + Math.min(1, Math.max(0, Math.log10((b.ratings_count || 1) / 5e3)) * .6) : 0;
+    return { b, said, hits, near, s: pts + score(b) * .5 + (hasCopy(b) ? .5 : 0) };
   };
-  const ranked = CATALOG.filter(b => !known(b.id) && !kf.has(fpOf(b)) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
-    && (hasCopy(b) || !!aboutLine(b))).map(fit).sort((a, z) => (z.said ? 1 : 0) - (a.said ? 1 : 0) || z.s - a.s);
+  let all = pool.map(fit), note = "";
+  const none = say => ({ picks: [], note: say });
+  if(seed) all = all.filter(x => x.near > 0);
+  else {
+    if(loss) all.forEach(x => x.said = "a story that sits with loss");
+    const told = factual ? all.filter(x => has(x.b, "history", "historical", "biography", "memoir")) : all;
+    const hit = loss ? [] : told.filter(x => x.hits > 0);
+    if(like && !like.book && like.titled && !hit.length)
+      return none(`We don't have \u201C${like.asked}\u201D on our shelves to work from. Try another book you loved, or a feeling.`);
+    if(hit.length) all = hit;                                  // they named a subject: every pick is about it
+    else if(on.length || kids || short){
+      if(words.length) note = `We had nothing for \u201C${words[0]}\u201D, so these go by the rest of what you said.`;
+      if(!loss && on.some(m => m[1])) all = all.filter(x => x.said);
+    }
+    else return none(`Nothing on our shelves matched those words. Try a feeling, a place, or a book you loved.`);
+  }
+  if(short) note = [note, "We don't keep page counts, so these aren't promised short. We left out the ones we know are long."].filter(Boolean).join(" ");
+  if(kids) note = [note, "These sit with younger readers. Check the age range before you hand one over."].filter(Boolean).join(" ");
   const picks = [], who = new Set();
-  for(const x of ranked){
+  for(const x of all.sort((a, z) => z.hits - a.hits || z.s - a.s)){
     if(who.has(authorKey(x.b))) continue;   // five picks, five authors
     who.add(authorKey(x.b)); picks.push(x);
     if(picks.length === 5) break;
   }
-  const cold = !rankAll().length && !S.saved.length;
-  return picks.map(({ b, said }, i) => {
+  if(!picks.length) return none(kids ? "Nothing we'd hand to a child matched that. Try a different word or two."
+    : `Nothing on our shelves matched those words. Try a feeling, a place, or a book you loved.`);
+  return { note, picks: picks.map(({ b, said }, i) => {
+    if(seed){
+      const st = new Set(seed.tags || []), t = kinship(b, seed) && tagName(leadTag(specific(b.tags).filter(x => st.has(x)))), n = shortT(seed.title);
+      if(authorKey(b) === authorKey(seed)) return { b, why: `${seed.author} again: the closest thing to ${n} is its own author.` };
+      if(!t) return { b, why: [`Close to ${n} in feel, by our reckoning.`, `We'd shelve it a few spines from ${n}.`][i % 2] };
+      return { b, why: [`The ${t} side of ${n}, in other hands.`, `Shares its ${t} thread with ${n}.`, `If ${n} worked on you, start with the ${t} here.`,
+        `We'd shelve it a few spines from ${n}.`, `Close to ${n}, by our reckoning: ${t} again.`][i] };
+    }
     const [x, y] = (b.adjs || "").split(" · "), X = x && x.charAt(0).toUpperCase() + x.slice(1);
     const why = said ? [
       x && y ? `You wanted ${said}. This is ${x} and ${y}.` : `You wanted ${said}. This is where we'd start.`,
       x ? `Our first instinct for ${said}: ${x}, no second-guessing.` : `Our first instinct for ${said}.`,
       `Less obvious for ${said}, but it holds up.`,
       x && y ? `${X}, ${y}. That's one answer to ${said}.` : `Another good answer to ${said}.`,
-      `For ${said}, we'd walk you to this shelf.`][i] : (cold ? [
-      `Not a literal match for your words, but one we hand to everyone.`,
-      `We couldn't match the words, so here's one we stand behind.`] : [
-      `Not a literal match for your words, but squarely your taste.`,
-      `We couldn't match the words, so we matched the reader.`])[i % 2];
+      `For ${said}, we'd walk you to this shelf.`][i]
+      : ["The closest we have to what you asked for.", "By our reading, this one fits the request."][i % 2];
     return { b, why };
-  });
+  }) };
 }
+const moodPicks = text => moodRead(text).picks;
 function moodFlow(w){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet moodsheet"; d.style.top = "12%";
-  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
-    <h2 class="h-display" style="font-size:23px;margin:6px 44px 12px 0">What are you in the mood for?</h2>
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
+    <h2 class="h-display moodq">What are you in the mood for?</h2><div class="inner">
     <form id="mf"><input id="mi" type="text" autocomplete="off" aria-label="Your mood" placeholder="Strange but gentle, far away" class="searchin" style="width:100%">
     <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       ${["rainy Sunday comfort","smart but not homework","short and devastating","a world to disappear into"].map(x => `<button type="button" class="chip" data-s aria-pressed="false">${x}</button>`).join("")}
@@ -3642,11 +3974,11 @@ function moodFlow(w){
     e.preventDefault();
     const text = input.value.trim(); if(!text) return;
     const res = d.querySelector("#mres"), inner = d.querySelector(".inner");
-    const picks = moodPicks(text);
+    const { picks, note } = moodRead(text);
     input.blur();
     res.innerHTML = "";
     picks.forEach(({b, why}) => {
-      const about = b.hook || (typeof b.desc === "string" ? cutWords(undash(b.desc), 110) : aboutLine(b));
+      const about = b.hook || (typeof b.desc === "string" ? cutWords(jacketText(b.desc) || aboutLine(b), 110) : aboutLine(b));
       const row = document.createElement("button"); row.className = "rowb";
       row.innerHTML = `${cover(b)}<div class="ri">
         <div class="t">${esc(b.title)}</div>
@@ -3656,7 +3988,8 @@ function moodFlow(w){
       row.onclick = () => { close(); openSheet(b); };
       res.appendChild(row);
     });
-    if(!picks.length) res.innerHTML = `<div class="empty" style="padding:16px">Nothing sang. Try different words?</div>`;
+    if(!picks.length) res.innerHTML = `<div class="empty" style="padding:16px">${esc(note)}</div>`;
+    else if(note) res.insertAdjacentHTML("afterbegin", `<p class="muted moodnote">${esc(note)}</p>`);
     inner.scrollTop += res.getBoundingClientRect().top - inner.getBoundingClientRect().top;
   };
   app.append(veil, d);
@@ -3693,14 +4026,31 @@ const TAG_LEX = {
 };
 /* Jacket copy arrives with its own punctuation; it's set in the house style like the rest. */
 const undash = t => typeof t !== "string" ? t
-  : t.replace(/([.!?…"\u201D])\s*\u2014+\s*/g, "$1 ").replace(/\s*\u2014+\s*$/, "").replace(/^\s*\u2014+\s*/, "").replace(/\s*[,;:]?\s*\u2014+\s*/g, ", ");
+  : t.replace(/\s*(?:\u2014|--+)\s*(?:from the publisher|(?:provided by )?publisher(?:'s description)?|[\w.]+\.com|(?:back|front) cover|cover|(?:book )?jacket|container|title page(?: verso)?)\.?\s*$/i, "")
+    .replace(/\s*-{2,}\s*|(?<!\d)\s+\u2013\s+/g, () => String.fromCharCode(0x2014))   // typed dashes, and the spaced en kind
+    .replace(/([.!?…"\u201D])\s*\u2014+\s*/g, "$1 ").replace(/\s*\u2014+\s*$/, "").replace(/^\s*\u2014+\s*/, "").replace(/\s*[,;:]?\s*\u2014+\s*/g, ", ");
+/* Sentences of jacket copy. A stop after "Dr." or an initial isn't the end of one. */
+function sentences(d){
+  const out = [];
+  for(const x of d.split(/(?<=[.!?…]["\u201D\u2019)]?)\s+/)){
+    const last = out[out.length - 1];
+    if(last && (/(?:^|[\s(])(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Rev|Gen|Col|Lt|Capt|Sgt|vs|No|Vol|\p{Lu})\.$/u.test(last) || /^\p{Ll}/u.test(x))) out[out.length - 1] = last + " " + x;
+    else out.push(x);
+  }
+  return out;
+}
+/* Cataloguer's notes that ride along in the description field: true, and nothing to do with the book. */
+const META_RE = /\b(?:was|also|originally|first|previously|simultaneously) published\b|\bpublished (?:in|as|under)\b.*\b(?:title|edition|imprint)\b|\bwith (?:the )?title:|\boriginal title\b|\bincludes (?:bibliographical|an? (?:excerpt|index|reading group|preview))|\breading group guide\b|\bISBN\b|\b\d+ (?:p\.|pages)(?:\s|$)|^(?:contents|summary|note|librarian|edition|series)\b\s*(?:note)?\s*:|\blibrarian['\u2019]s note\b|\balternate cover\b|\bthis edition\b|\baccelerated reader\b|\blexile\b/i;
+const jacketText = t => { const d = undash(t); if(!d) return ""; const keep = sentences(d).filter(x => !META_RE.test(x)); return keep.join(" ").replace(/^summary:\s*/i, ""); };
+/* A sentence that leans on the one before it can't open a card: "Soon he is privy to…" */
+const LEANS_RE = /^["\u201C\u2018'(]?(?:soon|then|but|and|so|yet|or|nor|still|however|meanwhile|now|instead|thus|therefore|also|besides|afterwards?|eventually|finally|later|suddenly|together|there|he|she|they|it|his|her|hers|their|theirs|its|him|them|this|that|these|those|such|both|neither|each|here|what['\u2019]s more|in (?:the end|turn|fact|addition|time)|as a result|at the same time|(?:when|as|while|after|before|until|if|though|although|because|once|with|for|to) (?:he|she|they|it|his|her|their|its|this|that|these|those|them|him)|(?:one|another|others?) (?:of (?:them|these|those))?)(?=[\s,'\u2019])/i;
 /* The excerpt is chosen FOR this reader: each sentence of the jacket copy is scored
    against the taste axes and tag weights, the best one or two (original order) make
    the card. Deterministic and local; with no signal it reads as printed. */
 function pickJacket(b){
-  const d = undash(b.desc);
-  if(!d) return null;
-  const sents = d.split(/(?<=[.!?…])\s+/).filter(s => s.length > 25);
+  const d = jacketText(b.desc);
+  if(d.length < 40) return null;
+  const sents = sentences(d).filter(s => s.length > 25);
   if(sents.length < 2) return cutWords(d, 260);
   const axW = (i, dir) => dir > 0 ? Math.max(0, S.ax[i] - .5) * 2 : Math.max(0, .5 - S.ax[i]) * 2;
   const scoreS = s => {
@@ -3711,9 +4061,21 @@ function pickJacket(b){
   };
   const ranked = sents.map((s, i) => ({ s, i, sc: scoreS(s) })).sort((a, z) => z.sc - a.sc || a.i - z.i);
   if(ranked[0].sc <= 0) return cutWords(d, 260);
-  const chosen = [ranked[0]];
-  if(ranked[1] && ranked[1].sc > 0 && ranked[0].s.length + ranked[1].s.length + 1 <= 260) chosen.push(ranked[1]);
-  return chosen.sort((a, z) => a.i - z.i).map(x => x.s).join(" ");
+  // the excerpt opens on a sentence that stands by itself: the best one that does, or the best
+  // one with the sentence it leans on in front of it
+  const alone = i => i === 0 || !LEANS_RE.test(sents[i]), fits = (...x) => x.reduce((a, i) => a + sents[i].length + 1, -1) <= 260;
+  let at = null;
+  for(const { i, sc } of ranked){
+    if(sc <= 0) break;
+    if(alone(i)){ at = [i]; break; }
+    if(alone(i - 1) && fits(i - 1, i)){ at = [i - 1, i]; break; }
+  }
+  if(!at) return cutWords(d, 260);
+  if(at.length === 1){
+    const more = ranked.find(x => x.sc > 0 && x.i !== at[0] && fits(at[0], x.i) && (alone(x.i) || x.i === at[0] + 1));
+    if(more) at.push(more.i);
+  }
+  return cutWords(at.sort((a, z) => a - z).map(i => sents[i]).join(" "), 260);
 }
 function jacketInner(b, sub){
   const jac = pickJacket(b);
@@ -3785,7 +4147,7 @@ function fitHint(c){
   const f = c.querySelector(".cfront");
   if(f && f.scrollHeight > f.clientHeight) f.querySelector(".fliphint")?.remove();
 }
-const byLine = b => `${b.author}${b.year ? " · " + b.year : ""}`;
+const byLine = b => `${b.author}${b.year ? " · " + yearN(b.year) : ""}`;
 function drawDeck(area){
   area.innerHTML = `<div class="handline"></div><div class="deckwrap"><div class="deck" id="deck"></div></div>`;
   const deckEl = area.querySelector("#deck"), handline = area.querySelector(".handline");
@@ -3888,7 +4250,7 @@ function drawDeck(area){
             <div class="backbar"><button class="chip backchip" data-unflip>\u2039 Cover</button></div>
             <div class="backscroll">
             <div class="bt">${esc(b.title)}</div>
-            <div class="ba">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+            <div class="ba">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
             <div class="brate" data-brate>${backRateHtml(b)}</div>
             <div class="whyk kicker">Why you</div>
             <div class="whyhtml" data-why></div>
@@ -3897,8 +4259,8 @@ function drawDeck(area){
             <div class="backacts">
               <button class="chip achip" data-buy>Get a copy</button>
               <button class="chip achip" data-like>More like this</button>
+              <button class="chip" data-more>Full details</button>
             </div>
-            <button class="morelink" data-more>Full details</button>
             </div>
           </div>
         </div>`;
@@ -3960,6 +4322,11 @@ function drawDeck(area){
           && (hunch || S.mode === "surprise" || !meetsStandard(b2, evidenceFor(b2)))){ paint(); return; }   // facing with too little to say: let another step up
         const slot = card.querySelector("[data-t2]");
         if(slot){ slot.innerHTML = t2Html(b2, hunch); fitHint(card); }
+        // the words can change the line on a card already facing the reader: what it quotes now is on the record too
+        if(slot && S.deck[S.deckPos] === b2.id && !handDone()){
+          tallyWords(b2, frontTeaser(b2, { hunch }));
+          if(evidenceFor(b2, { hunch })?.kind === "note") spendQuote(b2);
+        }
         // the lookup may also have brought the year, a rating or a cover the feed didn't have
         card.querySelector("[data-by]").textContent = byLine(b2);
         card.querySelector("[data-rate]").innerHTML = rateLineHtml(b2);
@@ -4056,12 +4423,12 @@ function wireSwipe(c, b, repaint){
 function sheetRateHtml(b){
   if(!b.rating) return "";
   return `<div class="stars" style="margin-top:7px;font-size:16px">${stars(b.rating)}</div>
-        <div style="font-size:14px;margin-top:2px"><b style="font-variant-numeric:tabular-nums">${b.rating.toFixed(2)}</b> <span class="muted">· ${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}</span></div>`;
+        <div style="font-size:14px;margin-top:2px"><b style="font-variant-numeric:tabular-nums">${b.rating.toFixed(2)}</b> <span class="muted">· ${ratingsN(b.ratings_count)}${esc(ratedOn(b))}</span></div>`;
 }
 function sheetDistHtml(b){
   const dd = distOf(b), total = (dd || []).reduce((a, x) => a + x, 0) || 0;
   if(!total) return "";
-  return `<h3>${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}</h3>
+  return `<h3>${ratingsN(b.ratings_count)}${esc(ratedOn(b))}</h3>
     <div class="dist">${[5,4,3,2,1].map(i => { const v = dd[i-1];
       return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>`;
 }
@@ -4073,7 +4440,7 @@ function noteSheet(b, back){
   const d = document.createElement("div"); d.className = "sheet notesheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
     <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(shortT(b.title))}</h3>
-    <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Tell it like you would to a friend. We quote you back word for word.</p>
+    <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Tell it like you would to a friend. We quote you back.</p>
     ${teachNote()}
     ${noteFieldHtml(cur ? cur.text : "")}
     ${cur?.raw ? `<div class="asheard"><button class="morelink" data-heard aria-expanded="false">See it as spoken</button><p data-rawtext hidden>${esc(cur.raw)}</p></div>` : ""}
@@ -4120,7 +4487,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <div class="head">${cover(b)}
       <div>
         <div class="t">${esc(b.title)}</div>
-        <div class="muted" style="font-size:15px;margin-top:3px">${esc(b.author)}${b.year ? " · " + esc(b.year) : ""}</div>
+        <div class="muted" style="font-size:15px;margin-top:3px">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
         <span data-shrate>${sheetRateHtml(b)}</span>
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
@@ -4148,7 +4515,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <p class="readersay">Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.</p>
 
     <h3 id="buy">Get a copy</h3>
-    <p class="pledge">Buy it anywhere. Some links earn us a small commission; the pick never depends on it.</p>
+    <p class="pledge">Buy it anywhere. Some links may earn us a small commission. The pick never depends on it.</p>
     <div class="prices compact">
       ${buyHtml(b)}
     </div>
@@ -4180,7 +4547,8 @@ function openSheet(b, { scrollBuy = false } = {}){
     const slot = d.isConnected && txt ? d.querySelector("[data-jacket]") : null;
     // the title check may just have vouched for this ISBN: the links can now be direct
     if(d.isConnected && trustedIsbn(b) !== vouched) d.querySelector(".prices").innerHTML = buyHtml(b);
-    if(slot) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(undash(txt))}</div>`;
+    const words = slot && jacketText(txt);
+    if(words) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(words)}</div>`;
   });
   if(scrollBuy) requestAnimationFrame(() => {
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
@@ -4329,7 +4697,7 @@ function readerFile(){
   const life = [...(S.lifeNotes || []).map(n => [n, n]), ...S.lifeAns.map(a => [a.label, a.label])];
   const words = noted.slice(0, 6).map(([id, n]) => `<button class="wordrow" data-w="${esc(id)}">
       <q>${esc(notePreview(n.text))}</q>
-      <small>On ${esc(shortT(BY[id].title))}. ${usedLine(S.wordUse.notes[id])
+      <small>On ${esc(shortT(BY[id].title))}. ${!onShelf(id) ? "No longer on your shelf, so it doesn't steer your picks." : usedLine(S.wordUse.notes[id])
         || (noteWorks(id, n.text) ? "Already steering your picks. Not quoted yet." : "On file for the right book.")}</small></button>`)
     .concat(life.map(([t, k]) => `<div class="wordrow"><q>${esc(t)}</q>
       <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));
@@ -4354,7 +4722,7 @@ function readerFile(){
     ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."} Tell us why ${esc(shortT(ask.title))} landed and watch it get used.</p>
       <button class="chip achip" data-firstnote style="margin-top:10px">${QUILL_SVG}Add a note</button>` : ""}
     ${strong.length ? `<h3>Said plainly</h3>${strong.join("")}` : ""}
-    <p class="ondevice">Everything lives on this device.</p>`;
+    <p class="ondevice">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>`;
   inner.querySelectorAll("[data-w]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.w], readerFile));
   inner.querySelector("[data-firstnote]")?.addEventListener("click", () => noteSheet(ask, readerFile));
   inner.querySelector("[data-addbooks]")?.addEventListener("click", () => { close(); S.addFrom = S.tab; setView("build"); });
@@ -4473,7 +4841,7 @@ function settingsSheet(){
 
       <h3>About</h3>
       <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><i>Like a friend would.</i></p>
-      <p class="ondevice">Everything lives on this device.</p>`;
+      <p class="ondevice">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>`;
     inner.scrollTop = at;
     const on = (q, fn) => inner.querySelectorAll(q).forEach(x => x.addEventListener("click", () => fn(x)));
     const redo = () => { draw(); repaintHere(); };

@@ -100,7 +100,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   text-align:center; overflow-y:auto}
 .duel > :first-child{margin-top:auto}
 .duel > :last-child{margin-bottom:auto}
-.duel .card2 .covt b{display:none}
 .duel .card2 .covt i{font-size:13px; opacity:.95}
 .duel .pair{display:flex; gap:14px; width:100%; justify-content:center; align-items:stretch}
 .duel .card2{flex:1; max-width:158px; padding:0; border-radius:14px; overflow:hidden; background:var(--shelf);
@@ -287,7 +286,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 /* the cover shrinks with the card, so the title painted on it does too */
 @container (max-height:420px){
   .card .covw .covt{padding:8% 4%; gap:2px}
-  .card .covw .covt b{font-size:8.5px; line-height:1.2; text-wrap:wrap; overflow-wrap:normal}
+  .card .covw .covt b{--fs:8.5px; --aw:90cqw; line-height:1.2; text-wrap:wrap; overflow-wrap:normal}
   .card .covw .covt i{font-size:7px}
 }
 /* below anything we ship for (a phone with its keyboard up): the pitch and the buttons, nothing else */
@@ -308,7 +307,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .backchip{font-size:12px; font-weight:600; padding:8px 13px; color:var(--ink2); border:1px solid var(--line);
   background:var(--paper); border-radius:999px; position:relative}
 .backchip::after{content:""; position:absolute; inset:-8px}
-.backscroll{flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
+.backscroll{flex:1; min-height:0; display:flex; flex-direction:column; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none;
   padding:4px 20px calc(20px + env(safe-area-inset-bottom))}
 .backscroll::-webkit-scrollbar{display:none}
 .cback::before,.cback::after{content:""; position:absolute; left:1px; right:1px; height:26px;
@@ -327,8 +326,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .whyhtml b, .whylive b{font-weight:700}
 .cback .backtags{margin-top:12px}
 .cback .backacts{display:flex; gap:8px; margin-top:auto; padding-top:16px; flex-wrap:wrap}
-.cback .morelink{font-size:12.5px; color:var(--ink2); text-decoration:underline; text-underline-offset:3px;
-  margin-top:10px; align-self:center; padding:4px 8px}
+.backscroll > *{flex:none}
 
 /* ---------- rows & cards ---------- */
 .rows{display:flex; flex-direction:column; gap:12px; padding:4px 20px 24px}
@@ -354,12 +352,13 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb.ns .rowslide{display:flex; gap:13px; align-items:center; padding:13px 2px; width:100%; background:var(--paper);
   position:relative; z-index:1; touch-action:pan-y}
 .rowb.ns .rowrm{position:absolute; top:0; right:0; bottom:0; width:96px; display:flex; align-items:center;
-  justify-content:center; background:var(--oxblood); color:var(--on-accent); font-weight:600; font-size:14px;
+  justify-content:center; background:var(--wash); color:var(--ink); border-left:1px solid var(--line); font-weight:600; font-size:14px;
   z-index:0}
 .rowb.ns .nshandle{flex:none; align-self:stretch; display:flex; align-items:center; padding:0 10px 0 4px;
   color:var(--ink2); opacity:.75; cursor:grab; touch-action:none; position:relative}
 .rowb.ns .nshandle::after{content:""; position:absolute; inset:-4px -6px}
-.rowb.ns.dragging{z-index:5; position:relative; box-shadow:var(--shadow); opacity:.95}
+.rowb.ns.dragging{z-index:5; position:relative; box-shadow:var(--shadow); background:var(--wash)}
+.rowb.ns.dragging .rowrm{visibility:hidden}
 .rowb.ns.dragging .rowslide{background:var(--wash)}
 .nsrows .actions2 .chip{border-color:transparent; padding:4px 0; margin-right:14px}
 .nsrows .actions2 .chip::after{inset:-9px -10px}
@@ -376,17 +375,18 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   background:var(--shelf); border:1px solid var(--line); border-radius:14px; padding:9px 11px;
   display:flex; flex-direction:column; gap:8px; animation:viewin .3s ease-out}
 .view.main > .reasonstrip{margin:8px 12px}
-.striplane{flex:none; width:100%; max-width:366px; min-height:80px}
+.striplane{flex:none; width:100%; max-width:366px; min-height:98px}
 @media (max-height:700px){ .duel .card2 .covw{max-height:34vh} }
 @media (max-height:680px){ .duel:has(.striplane){gap:9px; padding-top:12px} .duel:has(.striplane) .card2 .covw{max-height:24vh} }
 @media (max-height:600px){ .duel:has(.striplane) .card2 .covw{max-height:17vh} .duel:has(.striplane) .h-display{font-size:21px!important} }
-.reasonstrip .rs-q{font-size:13px; color:var(--ink2); padding-right:26px}
+.reasonstrip .rs-q{font-size:13px; line-height:1.35; color:var(--ink2); padding-right:34px}
 .reasonstrip .rs-q b{color:var(--ink); font-weight:600}
 .reasonstrip .rs-chips{display:flex; gap:6px; flex-wrap:nowrap}
 .reasonstrip .chip{font-size:12px; padding:7px 9px; white-space:nowrap}
+@media (max-width:350px){ #res .rowb{flex-wrap:wrap} #res .rowb .ri{flex:1 1 60%} #res .rowb .achip{margin-left:auto} }
 @media (max-width:350px){ .reasonstrip .rs-chips{gap:4px} .reasonstrip .chip{font-size:11.5px; padding:7px 6px} }
-.reasonstrip .rs-q{white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
-.reasonstrip .rs-x{position:absolute; top:4px; right:8px; font-size:17px; color:var(--ink2); padding:4px 6px}
+.reasonstrip .rs-x{position:absolute; top:0; right:0; width:40px; height:36px; font-size:18px; line-height:1; color:var(--ink2)}
+.reasonstrip .rs-x::after{content:""; position:absolute; inset:-6px -4px -2px -2px}
 
 /* ---------- the stack rank ---------- */
 .tierhead{font-size:11.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--brass);
@@ -459,7 +459,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .ulinks a{font-size:13.5px; font-weight:600; white-space:nowrap; padding:4px 0}
 
 /* the mood sheet: its close button, and rows that say what the book is and why it's here */
-.moodsheet .inner{margin-top:34px}   /* results scroll under the ×, never behind it */
+.moodq{flex:none; font-size:23px; margin:8px 60px 4px 22px}   /* the question shares a line with the ×; answers scroll below both */
+.moodsheet .inner{padding-top:6px}
+.moodnote{font-size:13px; line-height:1.45; margin-bottom:2px}
 .moodsheet #mgo:disabled{opacity:.45; cursor:default}
 .rowb .moodabout{font-size:13px; line-height:1.4; color:var(--ink)}
 .rowb .moodwhy{font-size:12.5px; line-height:1.4; font-style:italic; margin-top:3px}
@@ -504,16 +506,17 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .plate-four{display:flex; gap:8px; justify-content:center}
 .plate-four span{flex:none; width:52px; aspect-ratio:2/3; border-radius:4px; overflow:hidden; box-shadow:0 3px 8px rgba(0,0,0,.22); display:block}
 .plate-four .covw .covt{padding:10% 5%; gap:2px; overflow:hidden}
-.plate-four .covw .covt b{font-size:8.5px; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
+.plate-four .covw .covt b{--fs:8.5px; --aw:88cqw; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
 .plate-four .covw .covt i{font-size:7px}
 .plate-four .gap{box-shadow:none; border:1.5px dashed var(--line)}
 /* choose your four: the shelf as a wall of small covers, the plate's own books lit in brass */
+.platesheet .actions .btn{flex:1!important; white-space:nowrap; padding-left:12px; padding-right:12px}
 .pickgrid{display:grid; grid-template-columns:repeat(5,1fr); gap:10px; padding:3px}
 .pickgrid .pick{position:relative; padding:0; aspect-ratio:2/3; border-radius:5px}
 .pickgrid .pick .covw{border-radius:5px}
 .pickgrid .pick[aria-pressed="true"]{box-shadow:0 0 0 2.5px var(--brass)}
 .pickgrid .pick .covt{padding:8% 5%; gap:2px; overflow:hidden}
-.pickgrid .pick .covt b{font-size:9px; line-height:1.25; overflow-wrap:normal}
+.pickgrid .pick .covt b{--fs:9px; --aw:88cqw; line-height:1.25; overflow-wrap:normal}
 .pickgrid .pick .covt i{font-size:7.5px}
 .pickgrid .pn{display:none; position:absolute; top:-6px; right:-6px; width:20px; height:20px; border-radius:50%;
   background:var(--brass); color:var(--paper); font:700 11.5px/20px var(--body); text-align:center}
@@ -530,17 +533,20 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .covw{position:relative; display:block; overflow:hidden; width:100%; height:100%; container-type:inline-size}
 .covw .covt{position:absolute; inset:0; display:flex; flex-direction:column; justify-content:center; gap:6px;
   padding:10% 12%; text-align:center; color:#F0E8D6; font-family:var(--disp)}
-.covw .covt b{font-weight:600; font-size:clamp(11px,7cqw,19px); line-height:1.2; text-wrap:balance}
+/* --fs is the size for the place, --lw the longest word in the title: whichever asks for less
+   wins, so a long word gets smaller type and never loses its end */
+.covw .covt b{font-weight:600; font-size:min(var(--fs, clamp(11px,7cqw,19px)), calc(var(--aw, 76cqw) / (var(--lw, 6) * .62))); line-height:1.2; text-wrap:balance;
+  overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:5}
 .covw .covt i{font-style:italic; font-size:clamp(9px,4.4cqw,13px); opacity:.8; font-family:var(--body)}
 .covw img{position:absolute; inset:0; width:100%; height:100%; object-fit:cover}
 .card .cov .covw{position:absolute; inset:0}
 .rowb .covw{width:52px; aspect-ratio:2/3; border-radius:5px; flex:none; box-shadow:0 2px 6px rgba(0,0,0,.2)}
 .rowb .covw img{border-radius:5px}
 .rowb .covw .covt{padding:10% 6%; gap:2px; overflow:hidden}
-.rowb .covw .covt b{font-size:8.5px; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
+.rowb .covw .covt b{--fs:8.5px; --aw:86cqw; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
 .rowb .covw .covt i{font-size:7px}
 .rowb.rank .covw .covt{padding:8% 1%}   /* 38px wide: long words need the whole spine */
-.rowb.rank .covw .covt b{font-size:7px}
+.rowb.rank .covw .covt b{--fs:7px; --aw:96cqw}
 .rowb.rank .covw .covt i{font-size:6px}
 .sheet .head .covw{width:108px; aspect-ratio:2/3; border-radius:8px; box-shadow:var(--shadow); flex:none; height:auto}
 .duel .card2 .covw{aspect-ratio:2/3; height:auto}
@@ -552,8 +558,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   padding:10px 18px; border-radius:21px; font-size:14px; line-height:1.4; font-weight:500; z-index:50; animation:fade .25s;
   pointer-events:none}   /* seatToast() places it clear of the buttons; taps still pass through */
 .toast.up{bottom:auto; top:calc(10px + env(safe-area-inset-top))}
+.toast.bymark{left:12px; transform:none; max-width:calc(100% - 24px)}
 .toast.bysheet{max-width:calc(100% - 112px)}
-.toast span{display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; text-wrap:balance}
+.toast span{display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden}
 [data-theme="light"] .toast .undob{color:var(--brass-soft)}
 .toast .undob{pointer-events:auto; color:#7A5614; font-weight:700; margin-left:8px; position:relative; flex:none}
 .toast .undob::after{content:""; position:absolute; inset:-12px}
@@ -589,9 +596,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   transition:transform .15s ease, box-shadow .15s ease}
 .micbtn svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .micbtn:active{transform:scale(.94)}
-.micbtn.rec{background:var(--oxblood);border-color:transparent;color:#FBF6EC;
-  box-shadow:0 0 0 0 rgba(124,47,42,.45);animation:micpulse 1.6s ease-out infinite}
-@keyframes micpulse{0%{box-shadow:0 0 0 0 rgba(124,47,42,.4)}70%{box-shadow:0 0 0 14px rgba(124,47,42,0)}100%{box-shadow:0 0 0 0 rgba(124,47,42,0)}}
+.micbtn.rec{background:var(--brass);border-color:transparent;color:var(--paper);
+  box-shadow:0 0 0 0 rgba(205,165,78,.45);animation:micpulse 1.6s ease-out infinite}
+@keyframes micpulse{0%{box-shadow:0 0 0 0 rgba(205,165,78,.4)}70%{box-shadow:0 0 0 14px rgba(205,165,78,0)}100%{box-shadow:0 0 0 0 rgba(205,165,78,0)}}
 .miclive{font-size:13px;font-style:italic;color:var(--brass)}
 .notewrap textarea{width:100%;min-height:76px;resize:vertical;font:inherit;font-size:15px;line-height:1.45;
   padding:11px 13px;border-radius:12px;border:1.5px solid var(--line);background:var(--paper);color:var(--ink)}
@@ -675,3 +682,5 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   font-size:11px;letter-spacing:.02em;text-transform:none;font-weight:500;color:var(--ink2)}
 .readersay{border:1px dashed var(--line);border-radius:var(--r);padding:13px 16px;font-size:14px;line-height:1.5;color:var(--ink2)}
 .how em{font-style:normal}
+.margoff{font-size:12px; font-style:italic; color:var(--ink2); margin:14px 0 2px; padding-top:12px; border-top:1px solid var(--line)}
+.margrow:has(+ .margoff){border-bottom:0}

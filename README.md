@@ -13,6 +13,7 @@
 - **The threshold.** The first visit of a new calendar day opens on a quiet page that leads into today's hand. It goes by the reader's local date and nothing finer.
 - **The receipts.** "How we know" in the Library opens the reader file: each lean and thread with the books it came from, the reader's own words with a count of the books they were really quoted on, and the plain signals (set down, not for me, muted).
 - **Authors.** Loving a book gives its author's other books a modest lift, whole for the first unread one and halved for each after it; Fine is a whisper, Not for me and set-down books lean the other way, and praise for the writing in a note counts a little extra. One card per author in any five still holds, and an author is never a card's only reason. An author with a second loved book, or one and praise for the writing, is listed in the reader file under *Authors you trust*.
+- **What never gets dealt.** Later volumes of a series, omnibuses and collected works, companions and tie-ins, scripture, and devotionals unless your shelf leans that way. All of them stay searchable and can be shelved.
 - **Settings.** Theme, the counter's notes, muted authors, Backup and Restore, home-screen steps, how Handed works. The feedback row stays hidden until `FEEDBACK_EMAIL` in `app.js` is set.
 
 ## What's real
