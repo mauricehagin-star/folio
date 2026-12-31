@@ -49,7 +49,8 @@ function freshState(){
     notes:{},                                   // id -> {text, d}: your marginalia, in your own words
     noteAsked:{},                               // id -> true once the note card was answered: kept or skipped (never twice)
     noteCtx:null,                               // {id, ret} while the note card is up: a reload offers it again
-    hand:null,                                  // tonight's hand: {d:"YYYY-MM-DD", n, free}
+    hand:null,                                  // today's hand: {d:"YYYY-MM-DD", n, free}
+    hintDay:null, hintOver:false,               // "Tap for more" shows on the very first hand, then never
     faves:[],                                   // pinned bookplate favorites, in pin order (max 4)
     shelvedAt:{},                               // id -> when it first landed on the shelf
     salt:"",                                    // per-reader phrasing seed, minted once (readerSalt)
@@ -80,7 +81,7 @@ const ASKS = [
     { label:"Explain how the world works", tags:["science","economics","big-ideas","nonfiction"], dom:"world", line:"you want the world explained" },
     { label:"Carry me somewhere else", tags:["fantasy","adventure","epic"], dom:"elsewhere", line:"you asked to be carried somewhere else" },
   ]},
-  { id:"when", q:"Honestly — when does the reading actually happen?", a:[
+  { id:"when", q:"Honestly, when does the reading actually happen?", a:[
     { label:"Twenty minutes before sleep", tags:[], line:"you read in short sittings", ax:[3,-.08] },
     { label:"Long weekend stretches", tags:["epic"], dom:"long", line:"you read in long stretches", ax:[3,.08] },
     { label:"Planes and trains", tags:["adventure","thriller"], dom:"pageturner", line:"you read on planes and trains" },
@@ -197,6 +198,7 @@ function restore(){
     const r = JSON.parse(raw);
     if(r && r.tiers) S = Object.assign(freshState(), r);
     // the counter's notes grew from one line to many: carry the old single note over
+    if(r && r.hintOver === undefined && (r.swipes || 0) >= HAND_SIZE) S.hintOver = true;   // long past their first hand
     if(S.lifeNote && !(S.lifeNotes || []).includes(S.lifeNote)){ S.lifeNotes = [...(S.lifeNotes || []), S.lifeNote]; S.lifeNote = ""; }
   } catch(e){}
 }
@@ -222,11 +224,28 @@ function normT(s){ return String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "
 function stripTitle(t){ return normT(String(t ?? "").split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")); }
 function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || "")); }
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
-function fmtCount(n){ return n >= 1e6 ? (n/1e6).toFixed(1)+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
+function fmtCount(n){ return n >= 999500 ? (n/1e6).toFixed(1).replace(/\.0$/, "")+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
 function toast(msg){
   document.querySelectorAll(".toast").forEach(t => t.remove());
-  const t = document.createElement("div"); t.className = "toast"; t.textContent = msg;
-  app.appendChild(t); setTimeout(() => t.remove(), 2400);
+  const t = document.createElement("div"); t.className = "toast"; t.innerHTML = "<span></span>";
+  t.firstChild.textContent = msg;
+  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), 2400);
+}
+/* A toast never sits on a button: it rides just above whatever row of actions the screen
+   ends in. Where the buttons live mid-screen (a sheet, a duel, the note card, adding books) it goes up top. */
+function seatToast(){
+  const t = document.querySelector(".toast");
+  if(!t) return;
+  const box = app.getBoundingClientRect(), last = q => [...app.querySelectorAll(q)].pop();
+  let y = null;
+  if(!last(".sheet")){
+    const card = last(".view.main .deck .card"), acts = card && card.querySelector(".cfront .acts");
+    if(acts) y = card.closest(".deck").getBoundingClientRect().top + card.offsetTop + acts.offsetTop;   // layout, not paint: the card may be mid-swipe
+    else if(!card){ const row = last(".view.main > .reasonstrip") || last(".view.main .tabbar"); if(row) y = row.getBoundingClientRect().top; }
+  }
+  t.classList.toggle("up", y === null);
+  t.classList.toggle("bysheet", !!last(".sheet"));   // leaves the × its corner
+  t.style.bottom = y === null ? "" : Math.round(box.bottom - y + 8) + "px";
 }
 /* one-level rewind for a wrong swipe: session-only, cleared on a fresh deal */
 let LAST_SWIPE = null;
@@ -250,7 +269,7 @@ function toastUndo(msg, onUndo){
   t.innerHTML = `<span></span><button class="undob">Undo</button>`;
   t.querySelector("span").textContent = msg;
   t.querySelector(".undob").onclick = () => { t.remove(); onUndo(); };
-  app.appendChild(t); setTimeout(() => t.remove(), 5200);
+  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), 5200);
 }
 /* Taking a book back off the shelf or the saved list. The whole footprint goes —
    tiers, saved, seeded, queue, and every duel it took part in, so the why-engine
@@ -389,7 +408,7 @@ function ratedOn(b){ return b.rating_src === "ol" ? " on Open Library" : ""; }
 function distOf(b){ return b.dist || b.ol_dist || null; }
 function rateLineHtml(b){
   if(!b.rating) return "";
-  return `<span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)} readers${esc(ratedOn(b))}` : ""}`;
+  return `<span class="stars" style="font-size:12.5px">★</span> <b>${b.rating.toFixed(2)}</b>${b.ratings_count ? ` · ${fmtCount(b.ratings_count)}${b.rating_src === "ol" ? " on Open Library" : " readers"}` : ""}`;
 }
 function backRateHtml(b){
   if(!b.rating) return "";
@@ -472,16 +491,29 @@ function buyHtml(b){
       <a class="prow" target="_blank" rel="noopener" href="${esc(links.bookshop)}">
         <span class="pn"><b>Bookshop.org</b><small>new · supports local bookshops</small></span><span class="go">Open →</span></a>
       <div class="prow usedrow">
-        <span class="pn"><b>Used copies</b><small>usually the cheapest way in</small></span>
+        <span class="pn"><b>Used copies</b><small>usually cheapest</small></span>
         <span class="ulinks">${links.used.map(s => `<a target="_blank" rel="noopener" href="${esc(s.url)}">${esc(s.name)}</a>`).join("")}</span>
       </div>
       <a class="prow librow" target="_blank" rel="noopener" href="${esc(links.lib)}">
         <span class="pn"><b>Your library</b><small>or borrow it free</small></span><span class="go">Check →</span></a>`;
 }
-function shortT(t){ const s = String(t || "").split(":")[0].trim(); return s.length > 22 ? s.slice(0, 21).trimEnd() + "…" : s; }
+/* Cuts happen between words, and never leave a small word hanging: "The Girl with…" reads
+   like a mistake, "The Girl…" reads like a title. n counts the ellipsis. */
+const HANGERS = new Set("a an and the of in on at to for from with without by or but nor as is are was were be into onto over under about than that this these those who whose which when where while how why what if so not no my your his her its our their i you he she it we they & vs".split(" "));
+function cutWords(t, n){
+  const s = String(t || "").trim();
+  if(s.length <= n) return s;
+  const words = s.slice(0, n).split(/\s+/);
+  words.pop();   // whatever the cut landed in, or on
+  const bare = w => w.replace(/^[^\p{L}\p{N}&]+|[^\p{L}\p{N}&]+$/gu, "").toLowerCase(), all = words.slice();
+  while(words.length > 1 && (!bare(words[words.length - 1]) || HANGERS.has(bare(words[words.length - 1])))) words.pop();
+  const kept = (HANGERS.has(bare(words[0] || "")) && words.length === 1 ? all : words).join(" ").replace(/[\s,;:.!?&(\[\u2013\u2014-]+$/, "");
+  return (kept || s.slice(0, n - 1)) + "…";
+}
+const shortT = t => cutWords(String(t || "").split(":")[0].replace(/(\S)\s*\([^)]*\)\s*$/, "$1"), 28);
 function modeLabel(){
   return S.mode === "surprise" ? "Surprise me"
-    : S.mode === "fresh" ? "New & notable"
+    : S.mode === "fresh" ? "New"
     : S.mode === "like" && BY[S.likeId] ? `Like ${shortT(BY[S.likeId].title)}`
     : S.mode === "genre" && S.genre ? (GENRES.find(g => g[0] === S.genre)?.[1] || "the shelves")
     : "For you";
@@ -496,13 +528,13 @@ function overallRank(id){ return rankAll().indexOf(id) + 1; }
    passed or set-down book can still be marked read, so those surfaces ask readSet(). */
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id) || (S.dnf || []).includes(id); }
 
-/* ---------- tonight's hand: five cards an evening ----------
+/* ---------- today's hand: five cards a day ----------
    A ritual, not a leash: the For-you deal opens as a hand of five. After the fifth,
    a closing card says so — and "Keep browsing" is a first-class way out, not a wall.
-   A missed night simply isn't mentioned; tomorrow deals a new hand. No streaks kept. */
+   A missed day simply isn't mentioned; tomorrow deals a new hand. No streaks kept. */
 const HAND_SIZE = 5;
 function todayKey(){
-  const d = new Date();   // local date on purpose: "tonight" is the reader's night
+  const d = new Date();   // local date on purpose: "today" is the reader's day
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 function handState(){
@@ -512,7 +544,13 @@ function handState(){
 }
 function inHand(){ const h = handState(); return S.mode === "foryou" && !h.free && h.n < HAND_SIZE; }
 function handDone(){ const h = handState(); return S.mode === "foryou" && !h.free && h.n >= HAND_SIZE; }
-function handTick(){ const h = handState(); if(S.mode === "foryou" && !h.free && h.n < HAND_SIZE){ h.n++; persist(); } }
+function handTick(){ const h = handState(); if(S.mode === "foryou" && !h.free && h.n < HAND_SIZE){ h.n++; if(h.n >= HAND_SIZE) S.hintOver = true; persist(); } }
+function firstHand(){
+  if(S.hintOver || !inHand()) return false;
+  S.hintDay ??= todayKey();
+  S.hintOver = S.hintDay !== todayKey();   // a hand left unfinished yesterday was still the first
+  return !S.hintOver;
+}
 function handBack(){ const h = S.hand; if(S.mode === "foryou" && h && h.d === todayKey() && !h.free && h.n > 0) h.n--; }
 
 /* Author mute: "loved Sapiens, done with the later stuff." Muting only stops an author
@@ -529,7 +567,7 @@ function muteAuthor(b){
   S.deck = S.deck.filter((id, i) => i < S.deckPos || String(id).startsWith("ask:") || !isMuted(BY[id]));
   S.hunches = S.hunches.filter(id => !isMuted(BY[id]));
   extendDeck(); resortDeck(); persist();
-  toast(`No more ${b.author} in your deck. Change it in Library.`);
+  toast(`No more ${b.author}. Undo in Library.`);
 }
 function unmuteAuthor(name){
   S.mutedAuthors = (S.mutedAuthors || []).filter(a => a !== name);
@@ -604,12 +642,13 @@ function showReasonStrip(entry){
     dropReasonStrip();
   });
   if(lane) lane.appendChild(d); else bar.before(d);
+  seatToast();
   REASON_T = setTimeout(dropReasonStrip, 6500);
 }
 
 /* Place a book in its tier with pairwise duels — binary insertion, log2(n) questions. */
 function beginPlace(id, tier, retView){
-  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted: couldn't finish. It won't be dealt again."); return; }
+  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted. We won't deal it again."); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   delete S.seeded[id];
@@ -640,7 +679,7 @@ function afterPlace(id, retView){
   delete S.seeded[id];
   rebuildProfile(); refreshTasteTitle(); persist();
   const r = overallRank(id), n = rankAll().length;
-  const msg = `${BY[id]?.title || "It"} lands at #${r} of ${n} on your shelf`;
+  const msg = `${shortT(BY[id]?.title) || "It"} lands at #${r} of ${n}.`;
   // render first, then toast — a render wipes the stage, toasts included
   if(retView === "queue"){
     queueRun++;
@@ -648,7 +687,7 @@ function afterPlace(id, retView){
     if(queueCount()){ runQueue(); toast(msg); return; }
     const ranThrough = queueRun, ranIds = queueRunIds;
     queueRun = 0; queueRunIds = [];
-    const done = `${msg} — your shelf is in order.`;
+    const done = `${msg} Your shelf is in order.`;
     if(ranThrough < 3 && noteWanted(id)){ openNoteCard(id, "main", done); return; }
     // a long ranking session still earns ONE ask — for the book it placed highest,
     // so the session ends on the book most worth thirty seconds, never a gauntlet
@@ -711,12 +750,13 @@ function wireMic(root, field){
   };
   return stop;
 }
+const MOON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2Z"/></svg>`;
 const MIC_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>`;
 function noteFieldHtml(val){
   const sr = !!speechCtor();
   return `<div class="notewrap">
     ${sr ? `<div class="micarea"><button type="button" class="micbtn" data-mic aria-label="Record a voice note">${MIC_SVG}</button><span class="miclive" data-miclive hidden>listening\u2026</span></div>` : ""}
-    <textarea data-notetext rows="3" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
+    <textarea data-notetext rows="${Math.min(9, Math.max(3, Math.ceil(String(val || "").length / 36) + 1))}" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
     ${sr ? `<p class="micnote">Transcription runs through your browser\u2019s speech service.</p>` : ""}
   </div>`;
 }
@@ -1209,16 +1249,25 @@ function resetWhyState(){ whyState.pairsUsed.clear(); whyState.lastFrame = -1; w
    that same card), decided once per deal so repaints don't shuffle it; rotates among
    your noted books deal by deal. Never paraphrased, never invented. */
 const QUOTE_MIN = 12;   // "x" is not a quote
+const VIVID = /gorgeous|beautiful|funny|hilarious|devastat|wreck|fascinat|gripping|wild|tender|smart|brilliant|couldn.?t put|haunt|cried|loved/gi;
+/* How much opinion a fragment carries: what gets quoted back, and what a preview shows. */
+const opinion = s => (s.match(VIVID) || []).length + MARGIN_RULES.filter(([re]) => re.test(s)).length;
+const mostSaid = list => list.reduce((a, s) => a !== undefined && opinion(a) >= opinion(s) ? a : s, undefined);
+/* A long note previews as the sentence that says the most; the whole note is a tap away. */
+function notePreview(text){
+  const s = String(text || "").replace(/\s+/g, " ").trim();
+  if(s.length <= 110) return s;
+  return cutWords(mostSaid(s.split(/(?<=[.!?\u2026])\s+/).filter(x => x.length >= QUOTE_MIN)) || s, 110);
+}
 function noteSnippet(text){
   const clauses = String(text || "").split(/[.!?;,\u2014\u2013\n]+/).map(s => s.trim()).filter(s => s.length >= QUOTE_MIN && s.length <= 60);
-  const vivid = /gorgeous|beautiful|funny|hilarious|devastat|wreck|fascinat|gripping|wild|tender|smart|brilliant|couldn.?t put|haunt|cried|loved/i;
-  const pick = clauses.find(s => vivid.test(s)) || clauses[0];
+  // nothing short says much? the start of a long clause that does beats "I read it at the beach"
+  const long = mostSaid(String(text || "").split(/[.!?;\n]+/).map(x => x.trim()).filter(x => x.length > 60));
+  const pick = long && opinion(long) && !clauses.some(opinion) ? cutWords(long, 60) : mostSaid(clauses);
   if(pick) return pick;
   const raw = String(text || "").trim();
   if(raw.length < QUOTE_MIN) return "";
-  if(raw.length <= 60) return raw;
-  const cut = raw.slice(0, 60);
-  return cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : 60).trimEnd() + "\u2026";
+  return cutWords(raw, 60);
 }
 /* "You called N …" only reads right around a clause. A quote that opens like a sentence, or
    runs long, gets the colon instead: You said of N: "…". */
@@ -1276,7 +1325,7 @@ function bookPart(b){
       `${esc(b.hook)} File it under <b>${A1}</b>, with a <b>${A2}</b> streak.`,
       `${esc(b.hook)} The short version: <b>${A1}</b> and <b>${A2}</b>.`,
       `${esc(b.hook)} <b>${A1.charAt(0).toUpperCase() + A1.slice(1)}</b> is the promise; <b>${A2}</b> is what sneaks up on you.`,
-      `${esc(b.hook)} It gets called <b>${A1}</b> a lot — and <b>${A2}</b> by the people it keeps.`,
+      `${esc(b.hook)} It gets called <b>${A1}</b> a lot, and <b>${A2}</b> by the people it keeps.`,
     ];
     let i = hash32(b.id) % T.length;
     if(i === whyState.lastFrame) i = (i + 1) % T.length;
@@ -1285,11 +1334,11 @@ function bookPart(b){
   }
   if(b.hook) return esc(b.hook);
   if(b.src === "apple")
-    return `Sitting on <b>Apple Books\u2019 top charts</b> right now${b.apRank ? `, at <b>#${b.apRank}</b>` : ""} — the shop can barely keep it on the shelf.`;
+    return `Sitting on <b>Apple Books\u2019 top charts</b> right now${b.apRank ? `, at <b>#${b.apRank}</b>` : ""}.`;
   const tags = (b.tags || []).slice(0, 2);
   let s = tags.length ? `A <b>${esc(tags.join(" / "))}</b> standout` : `A readers' favorite`;
   if(b.year) s += ` from ${esc(String(b.year))}`;
-  if(b.rating && (b.ratings_count || 0) > 100) s += ` — <b>${b.rating.toFixed(2)}</b> from ${fmtCount(b.ratings_count)} readers`;
+  if(b.rating && (b.ratings_count || 0) > 100) s += `, rated <b>${b.rating.toFixed(2)}</b> by ${fmtCount(b.ratings_count)} readers`;
   return s + ".";
 }
 /* A duel may be cited only when we can NAME the bridge between that duel and this
@@ -1351,9 +1400,9 @@ function tieCandidates(b, ban = citeBan(b)){
     if(!bridge) continue;   // a duel we can't explain is a duel we don't cite
     const duel = `<b>you put ${esc(W.title)} above ${esc(L.title)}</b>`, br = `<b>${esc(bridge)}</b>`;
     out.push({ kind:"rank", key, cites:[w, l], html: say("rank", [
-      `And you've already told us something: ${duel} — given the choice you take ${br}, and <i>${T}</i> is squarely that.`,
+      `You've already told us something: ${duel}. Given the choice you take ${br}, and <i>${T}</i> is squarely that.`,
       `We remember that ${duel}. That was a vote for ${br}, and so is <i>${T}</i>.`,
-      `Head to head, ${duel}. What tipped it, by our reading, is ${br} — which is what <i>${T}</i> does.`,
+      `Head to head, ${duel}. What tipped it, by our reading, is ${br}, which is what <i>${T}</i> does.`,
       `Here's our tell: ${duel}. Call it ${br}; <i>${T}</i> has it too.`]) });
     break;
   }
@@ -1364,7 +1413,7 @@ function tieCandidates(b, ban = citeBan(b)){
     if(qt){
       const n = `<b>${esc(q.title)}</b>`, t = `<b>${esc(qt)}</b>`;
       out.push({ kind:"queue", cites:[q.id], html: say("queue", [
-        `And it sits right beside ${n} — top of your saved list — in the same ${t} vein.`,
+        `And it sits right beside ${n}, near the top of your saved list, in the same ${t} vein.`,
         `You've got ${n} waiting near the top of your list; this is ${t} too.`,
         `It would keep ${n} good company on your saved list: ${t}, both of them.`,
         `Since you saved ${n}, you already know the ${t} pull. Same pull here.`]) });
@@ -1376,7 +1425,7 @@ function tieCandidates(b, ban = citeBan(b)){
   if(kin.length){
     const nb = kin.find(x => free(x.id)), v = `<b>${esc(shared.join(", "))}</b>`, n = nb && `<b>${esc(nb.title)}</b>`;
     out.push({ kind:"vein", cites: nb ? [nb.id] : [], html: say("vein", nb ? [
-      `It runs in the same ${v} vein as your Loved shelf — we'd shelve it beside ${n}.`,
+      `It runs in the same ${v} vein as your Loved shelf. We'd shelve it beside ${n}.`,
       `On your Loved shelf it goes next to ${n}: ${v}, through and through.`,
       `${n} is on your Loved shelf, and this shares its ${v} side.`,
       `You loved ${n}. The ${v} in it is here as well.`] : [
@@ -1387,15 +1436,15 @@ function tieCandidates(b, ban = citeBan(b)){
   }
   const ans = lifeAnsFor(b), note = ans ? null : lifeNoteFor(b);
   if(ans) out.push({ kind:"life", cites:[], html: say("life", [
-    `And it fits the life around the reading — <b>${esc(ans.line)}</b>.`,
+    `And it fits the life around the reading: <b>${esc(ans.line)}</b>.`,
     `It also suits something you told us: <b>${esc(ans.line)}</b>.`,
     `We kept one more thing in mind: <b>${esc(ans.line)}</b>.`,
-    `And there's the rest of your week to think of — <b>${esc(ans.line)}</b>.`]) });
+    `And there's the rest of your week to think of: <b>${esc(ans.line)}</b>.`]) });
   else if(note){
-    const q = `“${esc(note.slice(0, 48))}”`;
+    const q = `“${esc(cutWords(note, 48))}”`;
     out.push({ kind:"life", cites:[], html: say("life", [
       `And it squares with what you told us: ${q}.`,
-      `You left us a note — ${q} — and this answers it.`,
+      `You left us a note, ${q}, and this answers it.`,
       `It's here partly because of your note: ${q}.`,
       `From the counter's notes on you: ${q}. This is about that.`]) });
   }
@@ -1412,42 +1461,29 @@ function strongestTie(b){
   if(planned) P.back.set(b.id, { html: pick.html, cites: [...pick.cites, ...(P.back.get(b.id)?.cites || [])] });
   return pick.html;
 }
-/* The shelf line on the card back: books that share a specific thread, minus any the
-   cards around this one already lean on. */
-function shelfNeighbors(b){
-  const bt = new Set(specific(b.tags)), ban = citeBan(b);
-  const ns = [...S.tiers.loved, ...S.tiers.fine].map(id => BY[id])
-    .filter(x => x && x.id !== b.id && !ban.has(x.id) && (x.tags || []).some(t => bt.has(t))).slice(0, 2);
-  if(PLAN.ev.has(b.id) && ns.length){
-    const e = PLAN.back.get(b.id);
-    if(e) e.cites.push(...ns.map(x => x.id));
-    else PLAN.back.set(b.id, { html:"", cites: ns.map(x => x.id) });
-  }
-  return ns;
-}
 function whyHtml(b, { hunch = false, surprise = false, noBook = false } = {}){
   rebuildProfile();
-  const enc = (S.encore || []).includes(b.id) ? `<b>Back on the counter</b> — it kept fitting you. ` : "";
+  const enc = (S.encore || []).includes(b.id) ? `<b>Back on the counter.</b> It kept fitting you. ` : "";
   const book = noBook ? "" : bookPart(b);   // the front already made the pitch: don't repeat it on the back
   if(readSet().has(b.id))
-    return `${enc}<b>#${overallRank(b.id)} on your shelf</b> — you've already made the call on this one.${book ? " " + book : ""}`;
+    return `${enc}<b>#${overallRank(b.id)} on your shelf.</b> You've already made the call on this one.${book ? " " + book : ""}`;
   if(hunch)
     return `${enc}${pickT([
-      `<b>A sideways bet from the counter</b> — not your usual lane, which is exactly why we're handing it to you.`,
+      `<b>A sideways bet from the counter.</b> Not your usual lane, which is exactly why we're handing it to you.`,
       `<b>A sideways bet from the counter.</b> Your shelf wouldn't predict this one. We would.`,
       `<b>A hunch</b>, and we'll own it: this sits off to the side of what you usually take home.`,
-      `<b>We're going off your map here</b> — on purpose, and only now and then.`], b.id, "hunch-back")}${book ? " " + book : ""}`;
+      `<b>We're going off your map here</b>, on purpose, and only now and then.`], b.id, "hunch-back")}${book ? " " + book : ""}`;
   if(surprise)
     return `${enc}${pickT([
       `<b>You asked to be surprised</b>, so this one's from the far shelves.`,
       `<b>You asked to be surprised.</b> We walked past your usual section and kept going.`,
-      `<b>A surprise, as ordered</b> — picked for how far it sits from your habits.`,
+      `<b>A surprise, as ordered</b>: picked for how far it sits from your habits.`,
       `<b>You said surprise me</b>, and we took that seriously.`], b.id, "surprise-back")}${book ? " " + book : ""}`;
   const seed = S.mode === "like" ? BY[S.likeId] : null;
   if(seed && seed.id !== b.id){
     const st = new Set(seed.tags || []);
     const t = (b.tags || []).find(x => st.has(x));
-    return `${enc}<b>You wanted more like ${esc(seed.title)}</b> — ${t ? pickT([`the same <b>${esc(t)}</b> thread runs through this one`,
+    return `${enc}<b>You wanted more like ${esc(seed.title)}</b>: ${t ? pickT([`the same <b>${esc(t)}</b> thread runs through this one`,
       `this one is <b>${esc(t)}</b> too`, `the <b>${esc(t)}</b> is what they have in common`, `we followed the <b>${esc(t)}</b> from there to here`], b.id, "like-back")
       : pickT([`this is one of its closest neighbors on our shelves`, `this sits close by on our shelves`,
         `we'd shelve this a few spines along`, `this has a similar feel, by our reckoning`], b.id, "near-back")}.${book ? " " + book : ""}`;
@@ -1471,12 +1507,12 @@ const shelfW = t => (S.tagW[t] || 0) - (S.lifeW?.[t] || 0);
    carry a card on its own. Choosing between them is the dealer's job. */
 function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   if(hunch) return [{ kind:"hunch", cites:[], w:0, say: ["hunch", [
-    `<b>A sideways bet</b> — not your usual lane, on purpose.`,
+    `<b>A sideways bet</b>, on purpose.`,
     `<b>A sideways bet</b>: your shelf didn't ask for this. We did.`,
     `<b>Off your usual path</b>, and we'd still press it on you.`,
-    `<b>Call it a hunch</b> — a step to the side of what you normally pick.`]] }];
+    `<b>Call it a hunch</b>: a step to the side of what you normally pick.`]] }];
   if(S.mode === "surprise") return [{ kind:"surprise", cites:[], w:0, say: ["surprise", [
-    `<b>From the far shelves</b> — you asked to be surprised.`,
+    `<b>From the far shelves.</b> You asked to be surprised.`,
     `<b>Surprise</b>: nowhere near your usual section.`,
     `<b>From the far shelves</b>, where you don't usually browse.`,
     `<b>You said surprise me.</b> This is us doing that.`]] }];
@@ -1501,7 +1537,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   if(ak) loved.filter(x => authorKey(x) === ak).slice(0, 3).forEach((x, i) => {
     const A = esc(b.author), n = `<b>${esc(shortT(x.title))}</b>`;
     out.push({ kind:"author", cites:[x.id], strong:true, w:.5 + i * .1, say: ["author", [
-      `More ${A} — ${n} sits on your Loved shelf.`, `You loved ${n}. This is the same author.`,
+      `More ${A}. You loved ${n}.`, `You loved ${n}. This is the same author.`,
       `${A} again, because ${n} made your Loved shelf.`, `From the hand that wrote ${n}, which you loved.`]] });
   });
   const shared = specific([...bt]).filter(t => shelfW(t) > .5);
@@ -1517,11 +1553,11 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
       out.push({ kind:"neighbor", cites:[k.x.id], strong:true, w:1 + i * .12, say: k.sv ? ["queue", [
         `Same ${t} vein as ${n}, near the top of your saved list.`,
         `You saved ${n}. This is ${t} too.`,
-        `It would sit well beside ${n} on your saved list — ${t}, both.`,
+        `It would sit well beside ${n} on your saved list: ${t}, both.`,
         `If ${n} caught your eye, the ${t} here might as well.`]] : ["neighbor", [
         `Same ${t} vein as ${n} on your shelf.`,
-        `You shelved ${n} — this is the same ${t} shelf, one spine over.`,
-        `If ${n} earned its place with you, the ${t} running through this one might too.`,
+        `You shelved ${n}. This is the same ${t} shelf, one spine over.`,
+        `Same ${t} streak as ${n}.`,
         `Cut from the same ${t} cloth as ${n}.`,
         `${n} is on your Loved shelf. This keeps the ${t} going.`]] });
     });
@@ -1556,7 +1592,7 @@ function evidenceOptions(b, { hunch = S.hunches.includes(b.id) } = {}){
   if(leans.length >= 2){
     const [l, m] = leans;
     out.push({ kind:"axes", cites:[], w:2.2, say: ["axes", [
-      `On the <b>${l}, ${m}</b> end of your shelf — right where you keep landing.`,
+      `On the <b>${l}, ${m}</b> end of your shelf, right where you keep landing.`,
       `Sits in your <b>${l}, ${m}</b> corner of the shelves.`,
       `Your lean is <b>${l}</b> and <b>${m}</b>; so is this one's.`,
       `You tend toward <b>${l}</b> and <b>${m}</b>. This does too.`]] });
@@ -1698,7 +1734,7 @@ function trimCopy(txt){
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[\d+\]/g, "")  // markdown links, footnote refs
     .replace(/https?:\/\/\S+/g, "").replace(/[*_]{1,2}([^*_]*)[*_]{1,2}/g, "$1")
     .replace(/\s+/g, " ").trim();
-  if(txt.length > 300) txt = txt.slice(0, 300).replace(/\s+\S*$/, "") + "…";
+  if(txt.length > 300) txt = cutWords(txt, 300);
   return txt.length < 40 ? null : txt;   // a stub ("1st ed.") isn't jacket copy
 }
 /* copy fetched on an earlier visit is knowledge we already have: put it on the books */
@@ -2162,7 +2198,7 @@ async function confirmList(lines, afterApply){
       <button class="btn ghost" id="saveall">Save for later</button>
       <button class="btn" id="readall">I've read these</button>
     </div>
-    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine”. Quick duels sort them properly whenever you like.</p>
+    <p class="demonote" id="applyhint" style="display:none">Read books join as “Fine”. Duels sort them whenever you like.</p>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
@@ -2249,7 +2285,7 @@ async function ocrToLines(file){
   const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
   d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center;padding-bottom:28px">
     <span class="kicker">Reading your photo</span>
-    <h2 class="h-display" style="font-size:21px;margin:8px 0 6px">One sec — this runs on your device.</h2>
+    <h2 class="h-display" style="font-size:21px;margin:8px 0 6px">One sec. This runs on your device.</h2>
     <p class="muted" style="font-size:13.5px">The photo never leaves your phone.</p>
     <div class="ocrbar" aria-hidden="true"><i></i></div></div>`;
   const close = () => { veil.remove(); d.remove(); };
@@ -2266,7 +2302,7 @@ async function ocrToLines(file){
     await worker.terminate();
     close();
     const lines = parseTitleLines(titleCandidates(data.text).join("\n"));
-    if(!lines.length){ toast("Couldn't read titles from that image — a straight-on screenshot works best."); return null; }
+    if(!lines.length){ toast("Couldn't read titles from that image. A straight-on screenshot works best."); return null; }
     return lines;
   } catch(e){
     close();
@@ -2285,7 +2321,7 @@ async function scanFlow(){
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
     <div class="inner" style="text-align:center"><span class="kicker">Scan the back cover</span>
     <video class="scanvid" autoplay playsinline muted></video>
-    <p class="muted" style="font-size:13.5px;margin-top:10px">Hold the ISBN barcode steady — we'll grab it.</p></div>`;
+    <p class="muted" style="font-size:13.5px;margin-top:10px">Hold the barcode steady. We'll grab it.</p></div>`;
   let stream = null, live = true;
   const close = () => { live = false; stream?.getTracks().forEach(t => t.stop()); veil.remove(); d.remove(); };
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
@@ -2302,10 +2338,10 @@ async function scanFlow(){
         const isbn = codes.map(c => c.rawValue).find(v => /^97[89]\d{10}$/.test(v));
         if(isbn){
           close();
-          toast("Got it — looking it up…");
+          toast("Got it. Looking it up…");
           const res = await olSearch("isbn:" + isbn, { limit: 3, rank: false });
           if(res[0]){ const id = adopt(res[0]); tierSheet(BY[id], t => { markRead(BY[id], t); repaintHere(); shelvedToast(BY[id], t); }); }
-          else toast("Found the barcode but not the book — try typing the title.");
+          else toast("Found the barcode but not the book. Try typing the title.");
           return;
         }
       } catch(e){}
@@ -2326,7 +2362,7 @@ function repaintHere(){
   else render();
 }
 function shelvedToast(b, tier){
-  toast(tier === "dnf" ? "Noted: couldn't finish. It won't be dealt again."
+  toast(tier === "dnf" ? "Noted. We won't deal it again."
     : S.view === "build" ? `${shortT(b.title)} is on your shelf. Ranking comes next.`
     : "On your shelf. Rank it from your Library whenever.");
 }
@@ -2370,8 +2406,8 @@ const VIEWS = {
         <span class="kicker">Your shelf</span>
         <h1 class="h-display" style="font-size:26px">${addMode ? "Add to your shelf" : "What have you read?"}</h1>
         <p class="muted" style="font-size:15px">${addMode
-          ? "Just thought of one? Search it and tell us how it was — ranking comes after, two at a time."
-          : "Add 5–10 books you remember clearly. No ranking yet — that comes after, two at a time."}</p>
+          ? "Search it and tell us how it was. Ranking comes after."
+          : "Add 5 to 10 you remember clearly. Ranking comes after, two at a time."}</p>
         <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin">
         ${barcodeSupported() ? `<button class="chip achip" id="scanb" style="align-self:flex-start;margin-top:8px">Scan a barcode</button>` : ""}
       </div>
@@ -2380,7 +2416,7 @@ const VIEWS = {
         <div class="pad" style="padding-top:4px">
           <div class="statcard" style="margin:0">
             <b class="cardtitle">Bring a list instead?</b>
-            <p class="muted" style="font-size:13.5px;margin-top:3px">A Goodreads export (goodreads.com → My Books → Import/Export) seeds your ranks from your stars. Or drop any list — a .txt, a screenshot, even a photo of a shelf.</p>
+            <p class="muted" style="font-size:13.5px;margin-top:3px">On goodreads.com: My Books → Import/Export. Or drop any list: text, a screenshot, a photo of a shelf.</p>
             <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
               <label class="chip achip" style="cursor:pointer">Goodreads CSV<input id="grfile" type="file" accept=".csv,text/csv" hidden></label>
               <label class="chip achip" style="cursor:pointer">List or photo<input id="dropfile" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
@@ -2391,13 +2427,13 @@ const VIEWS = {
       </div>
       <div class="foot" style="flex-direction:column;gap:6px">
         <button class="btn" id="done">${addMode ? "Done" : n ? "To the shelves" : "Skip for now"}</button>
-        <span class="muted" id="cnt" style="font-size:13px">${addMode ? `${n} on your shelf.` : n ? `${n} added — 5–10 gives us a real read on you.` : "Even three books gives us a real start."}</span>
+        <span class="muted" id="cnt" style="font-size:13px">${addMode ? `${n} on your shelf.` : n ? `${n} added. ${n >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start."}</span>
       </div>`;
     const res = el.querySelector("#res"), q = el.querySelector("#q");
     const bump = () => {
       const m = rankAll().length;
       el.querySelector("#cnt").textContent = addMode ? `${m} on your shelf.`
-        : m ? `${m} added — ${m >= 5 ? "that's a real shelf. Add more or move on." : "5–10 gives us a real read on you."}` : "Even three books gives us a real start.";
+        : m ? `${m} added. ${m >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start.";
       if(!addMode) el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
     };
     BUILD = () => { res.querySelectorAll(".rowb").forEach(r => r._sync?.()); bump(); };
@@ -2412,7 +2448,7 @@ const VIEWS = {
           row.innerHTML = `${cover(bb)}<div class="ri">
               <div class="t">${esc(bb.title)}</div>
               <div class="sub nw">${esc(bb.author)}${bb.year ? " · " + esc(bb.year) : ""}</div>
-              <div class="sub nw">${bb.rating ? `${stars(bb.rating)} ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
+              <div class="sub nw">${bb.rating ? `<span class="stars" style="font-size:13px">★</span> ${bb.rating.toFixed(2)}${bb.ratings_count ? " · " + fmtCount(bb.ratings_count) + " ratings" : ""}` : ""}</div>
             </div>
             <button class="chip achip" style="flex:none"></button>`;
           const btn = row.querySelector("button");
@@ -2442,7 +2478,7 @@ const VIEWS = {
             if(shown.has(fpOf(bb))) return;
             shown.add(fpOf(bb)); res.appendChild(rowFor(bb));
           });
-          if(!res.children.length) res.innerHTML = `<div class="empty" style="padding:14px">Nothing by that name — try the author?</div>`;
+          if(!res.children.length) res.innerHTML = `<div class="empty" style="padding:14px">Nothing by that name. Try the author?</div>`;
         } catch(e){
           if(e.name === "AbortError") return;
           wait.remove();
@@ -2482,9 +2518,8 @@ const VIEWS = {
     el.innerHTML = `
       <span class="kicker">Set up your shelf</span>
       <h1 class="h-display" style="font-size:30px;max-width:16ch">Now the fun part.</h1>
-      <p class="tagline" style="font-size:17px;font-style:normal;max-width:30ch">${n} book${n>1?"s":""} to place. We'll show you two at a time —
-        pick the one you liked better. Every pick sharpens your taste graph.</p>
-      ${seededElsewhere ? `<p class="muted" style="font-size:13.5px;max-width:32ch">Your import already ordered ${seededElsewhere} more by your stars — duels sharpen those whenever you like.</p>` : ""}
+      <p class="tagline" style="font-size:17px;font-style:normal;max-width:30ch">${n} book${n>1?"s":""} to place, two at a time. Pick the one you liked better.</p>
+      ${seededElsewhere ? `<p class="muted" style="font-size:13.5px;max-width:32ch">Your stars already ordered ${seededElsewhere} more. Duels sharpen those whenever you like.</p>` : ""}
       <button class="btn" id="go">Rank my books</button>
       <button class="btn quiet alt" id="later">Finish later</button>`;
     el.querySelector("#go").onclick = runQueue;
@@ -2515,7 +2550,7 @@ const VIEWS = {
         <span class="vs">or</span>
         <button class="card2" data-pick="B">${cover(B)}<span class="t">${esc(B.title)}</span></button>
       </div>
-      <div class="rankline" style="opacity:.8">${esc(TIER_LABEL[p.tier])} shelf · question ${Math.min(p.asked + 1, total)} of ~${total}</div>
+      <div class="rankline">${Math.min(p.asked + 1, total)} of about ${total}</div>
       <button class="btn quiet" id="skip">Too close to call</button>
       ${p.retView === "queue" ? `<button class="btn quiet" id="bail" style="font-size:13.5px;opacity:.75">Finish the rest later</button>` : ""}
       ${S.compLog.length > 1 ? `<div class="striplane"></div>` : ""}`;
@@ -2542,7 +2577,7 @@ const VIEWS = {
       rebuildProfile(); refreshTasteTitle(); persist();
       S.view = "main"; render();
       const left = queueCount();
-      toast(left ? `Saved your progress — ${left} still to place, in your Reader file.` : `All placed — your shelf is in order.`);
+      toast(left ? `Saved. ${left} still to place, in your Library.` : "All placed. Your shelf is in order.");
     });
   },
 
@@ -2555,8 +2590,8 @@ const VIEWS = {
     el.classList.add("duel");
     el.innerHTML = `
       <span class="kicker">${esc(shortT(b.title))} is on the shelf</span>
-      <h1 class="h-display" style="font-size:24px;max-width:22ch">Thirty seconds, like you\u2019d tell a friend</h1>
-      <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">${fineShelf ? "What worked \u2014 and what didn\u2019t? Your words sharpen what we hand you next." : "What made it great? Your words sharpen what we hand you next."}</p>
+      <h1 class="h-display" style="font-size:24px;max-width:22ch">${fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
+      <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">Tell it like you would to a friend. We quote you back word for word.</p>
       ${noteFieldHtml("")}
       <button class="btn" id="keepnote" disabled>Keep it</button>
       <button class="btn quiet" id="skipnote">Skip</button>`;
@@ -2572,7 +2607,7 @@ const VIEWS = {
     keep.onclick = () => {
       if(!saveNote(b.id, field.value)) return;
       leave();
-      toast("Kept \u2014 we\u2019ll quote you on it.");
+      toast("Kept. We\u2019ll quote you on it.");
     };
     el.querySelector("#skipnote").onclick = leave;
   },
@@ -2583,7 +2618,7 @@ const VIEWS = {
         <span class="brandcol"><span class="wordmark">${APP}<span class="dot"></span></span><span class="tagline-s">Like a friend would.</span></span>
         <span style="display:flex;gap:2px;align-items:center">
           <button class="btn quiet" id="addbk" style="padding:6px 10px;font-weight:600">+ Add</button>
-          <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 10px">◐</button>
+          <button class="btn quiet" id="themeb" aria-label="Toggle theme" style="padding:6px 10px">${MOON_SVG}</button>
         </span>
       </div>
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
@@ -2597,6 +2632,7 @@ const VIEWS = {
       const r = document.documentElement;
       const next = r.getAttribute("data-theme") === "light" ? "dark" : "light";
       if(next === "dark") r.removeAttribute("data-theme"); else r.setAttribute("data-theme", "light");
+      document.querySelector('meta[name="theme-color"]')?.setAttribute("content", next === "light" ? "#F7EFDE" : "#0E1410");
       try{ localStorage.setItem("handed-theme", next); }catch(e){}
     };
     el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); S.tab = t.dataset.tab; paintTab(el); });
@@ -2623,8 +2659,12 @@ function spineWall(view){
 function paintTab(el){
   spineWall(el);
   el.querySelectorAll("[role=tab]").forEach(t => t.setAttribute("aria-selected", String(t.dataset.tab === S.tab)));
-  const w = el.querySelector("#tabwrap"); w.innerHTML = "";
+  const w = el.querySelector("#tabwrap");
+  // the same tab repainting under the reader keeps its place; a new tab starts at the top
+  const at = w.dataset.showing === S.tab ? w.querySelector(":scope > .scroll")?.scrollTop : 0;
+  w.dataset.showing = S.tab; w.innerHTML = "";
   TABS[S.tab](w);
+  if(at) w.querySelector(":scope > .scroll").scrollTop = at;
   persist();
 }
 function bumpBadge(){
@@ -2658,9 +2698,22 @@ function tierSheet(b, after){
 }
 
 /* ---------- tabs ---------- */
+/* The strip repaints with every choice: put it back where it was, then make sure the
+   chosen tab is really in view (the right edge fades, so "in view" stops short of it). */
+let STRIP_X = 0;
+function seatStrip(m){
+  if(!m || !m.isConnected) return;
+  m.scrollLeft = STRIP_X;
+  const on = m.querySelector('[aria-pressed="true"]');
+  if(on){
+    const a = on.getBoundingClientRect(), b = m.getBoundingClientRect();
+    if(a.left < b.left + 12 || a.right > b.right - 30) m.scrollLeft += a.left + a.width / 2 - b.left - b.width / 2;
+  }
+  STRIP_X = m.scrollLeft;
+}
 const TABS = {
   discover(w){
-    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New & notable"]];
+    const modeChips = [["foryou","For you"],["surprise","Surprise me"],["fresh","New"]];
     modeChips.splice(1, 0, ["mood","Mood"]);   // second, so it's on screen at every phone width
     const liking = S.mode === "like" && BY[S.likeId];
     w.innerHTML = `
@@ -2669,9 +2722,11 @@ const TABS = {
         ${modeChips.map(([k,t]) => `<button class="chip" data-m="${k}" aria-pressed="${String(S.mode===k)}">${t}</button>`).join("")}
         ${GENRES.map(([k,t]) => `<button class="chip" data-g="${k}" aria-pressed="${String(S.mode==="genre"&&S.genre===k)}">${t}</button>`).join("")}
       </div>
-      <div class="tastebar"><span class="kicker" style="font-size:10.5px">Reading you as</span><em data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</em></div>
       <div id="deckarea" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>`;
     refreshTasteTitle();
+    const strip = w.querySelector("#modes");
+    seatStrip(strip); requestAnimationFrame(() => seatStrip(strip));   // a first render paints before it's on the page
+    strip.addEventListener("scroll", () => { if(strip.isConnected) STRIP_X = strip.scrollLeft; }, { passive: true });
     w.querySelector("#likechip")?.addEventListener("click", () => {
       S.mode = "foryou"; S.likeId = null; buildDeck(); paintTab(w.closest(".view"));
     });
@@ -2711,16 +2766,15 @@ const TABS = {
   saved(w){
     const ids = S.saved;
     w.innerHTML = `<div class="pad" style="padding-bottom:8px">
-        <span class="kicker">Saved for later</span>
         <h1 class="h-display" style="font-size:26px">${ids.length ? `${ids.length} book${ids.length>1?"s":""} saved` : "Nothing saved yet"}</h1>
-        ${ids.length ? `<p class="muted" style="font-size:14.5px">Top one's next. Drag ≡ to reorder — the order tunes your recommendations. Swipe a row left to remove it.</p>` : ""}
+        ${ids.length ? `<p class="muted" style="font-size:14.5px">Top one's next. Drag to reorder.</p>` : ""}
       </div>
       <div class="scroll"><div class="rows nsrows" id="rows"></div></div>`;
     const rows = w.querySelector("#rows");
     const repaint = () => { const v = w.closest(".view"); if(v){ paintTab(v); bumpBadge(); } };
     if(!ids.length){
       rows.innerHTML = `<div class="empty"><span style="font-size:34px" aria-hidden="true">⌂</span>
-        Swipe right on anything you'd want handed to you.<br>It lands here, ready for bed.
+        Swipe right on anything you'd want handed to you.<br>It lands here.
         <button class="chip achip" id="addsv" style="font-style:normal;font-size:14px;margin-top:6px">+ Add books you've read</button></div>`;
       rows.querySelector("#addsv").onclick = () => { S.addFrom = "saved"; setView("build"); };
       return;
@@ -2733,8 +2787,6 @@ const TABS = {
     };
     ids.forEach(id => {
       const b = BY[id]; if(!b) return;
-      const fm = S.savedMeta[id];
-      const when = fm ? new Date(fm.d).toLocaleDateString(undefined, {month:"short", day:"numeric"}) : "";
       const row = document.createElement("div"); row.className = "rowb ns"; row.dataset.id = id;
       row.innerHTML = `
         <button class="rowrm" data-a="rm" aria-label="Remove ${esc(b.title)}">Remove</button>
@@ -2742,8 +2794,7 @@ const TABS = {
           ${cover(b)}
           <div class="ri">
             <div class="t">${esc(b.title)}</div>
-            <div class="sub nw">${esc(b.author)}${b.rating ? ` · ${stars(b.rating)} ${b.rating.toFixed(2)}` : ""}</div>
-            ${fm ? `<div class="sub nw" style="font-style:italic">Saved ${esc(when)} · from ${esc(fm.m)}</div>` : ""}
+            <div class="sub nw">${esc(b.author)}</div>
             <div class="sub actions2">
               <button class="chip achip" data-a="read">I read it</button>
               <button class="chip achip buychip" data-a="buy" aria-label="Get a copy of ${esc(b.title)}">
@@ -2764,7 +2815,7 @@ const TABS = {
     });
     const ground = document.createElement("p");
     ground.className = "groundline";
-    ground.textContent = "Every saved book is a promise to yourself. No due dates here.";
+    ground.textContent = "No due dates here.";
     rows.appendChild(ground);
   },
 
@@ -2782,19 +2833,16 @@ const TABS = {
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
           <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1></div>
         ${qn ? `<div class="pad" style="padding-top:0;padding-bottom:4px">
-          <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b> — rank ${qn>1?"them":"it"} two at a time →</button></div>` : ""}
+          <button class="queuepill" id="runq"><b>${qn} book${qn>1?"s":""} to place</b>, two at a time →</button></div>` : ""}
         ${all.length ? `
         <div class="pad" style="padding-top:0;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:center;gap:8px">
-          <span class="kicker">Your shelf, ranked · ${all.length}</span>
-          <span style="display:flex;gap:6px;flex:none">
-            <button class="chip achip" id="addb2" style="font-size:13px">+ Add books</button>
-            ${all.length > 2 ? `<button class="chip achip" id="sharpen" style="font-size:13px">Sharpen</button>` : ""}
-          </span>
+          <span class="kicker">Your shelf · ${all.length}</span>
+          ${all.length > 2 ? `<button class="chip achip" id="sharpen" style="font-size:13px;flex:none">Sharpen</button>` : ""}
         </div>
         <div class="rows" id="rank" style="padding-top:2px"></div>` : `
         <div class="pad" style="padding-top:0"><div class="statcard" style="margin:0">
           <b class="cardtitle">Your shelf is empty.</b>
-          <p class="muted" style="font-size:14px;margin-top:4px">Add books you've read and rank them two at a time — that ranking is what teaches us your taste.</p>
+          <p class="muted" style="font-size:14px;margin-top:4px">Add books you've read and rank them two at a time. That's how we learn your taste.</p>
           <button class="chip achip" id="addb" style="margin-top:10px">Add books</button></div></div>`}
         ${dn.length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker" style="color:var(--ink2)">Couldn't finish · ${dn.length}</span></div>
@@ -2806,26 +2854,26 @@ const TABS = {
         <div class="statcard" style="margin-top:0">
           ${all.length || S.saved.length
             ? axes.map(([a,b2,v]) => `<div class="axis"><div class="lbl"><span>${a}</span><span>${b2}</span></div><div class="bar"><i style="left:${(v*100).toFixed(0)}%"></i></div></div>`).join("")
-              + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Every swipe nudges this. Duels move it most.</p>`
-            : `<p class="muted" style="font-size:14px">Your taste profile draws itself after your first few books — four axes, from what you rank and save.</p>`}
+              + `<p class="muted" style="font-size:12.5px;font-style:italic;margin:10px 0 0">Duels move this most.</p>`
+            : `<p class="muted" style="font-size:14px">This draws itself after your first few books.</p>`}
         </div>
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Your marginalia</span></div>
         <div class="statcard" id="margcard" style="margin-top:0">
           ${notedList.length ? `
-          <p class="muted" style="font-size:13px;margin-bottom:9px">Your own words about books you\u2019ve read \u2014 they feed straight into what we hand you. Tap one to edit.</p>
+          <p class="muted" style="font-size:13px;margin-bottom:9px">Your words, quoted back when we hand you something.</p>
           ${notedList.map(([id, n]) => `<button class="margrow" data-note="${esc(id)}">
-            <b>${esc(shortT(BY[id].title))}</b><span>${esc(n.text.length > 110 ? n.text.slice(0, 109).trimEnd() + "\u2026" : n.text)}</span></button>`).join("")}`
-          : `<p class="muted" style="font-size:13.5px">Your own words about books you\u2019ve shelved \u2014 open any book and tap \u201cAdd a note\u201d. We quote you back, verbatim, when we hand you something similar.</p>`}
+            <b>${esc(shortT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`).join("")}`
+          : `<p class="muted" style="font-size:13.5px">Open a book you\u2019ve read and tap \u201cAdd a note\u201d. We quote you back word for word.</p>`}
         </div>
         ${(S.mutedAuthors || []).length ? `
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">Muted authors</span></div>
         <div class="statcard" id="mutedcard" style="margin-top:0">
-          <p class="muted" style="font-size:13px;margin-bottom:9px">They stay on your shelf — they just stop being recommended.</p>
+          <p class="muted" style="font-size:13px;margin-bottom:9px">Still on your shelf, just not recommended.</p>
           <div class="tagrow">${S.mutedAuthors.map((a, i) => `<button class="chip" data-unmute="${i}" style="font-size:13px">${esc(a)} <span style="opacity:.7">×</span></button>`).join("")}</div>
         </div>` : ""}
         <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker">The counter's notes</span></div>
         <div class="statcard" id="lifecard" style="margin-top:0">
-          <p class="muted" style="font-size:14px;margin-bottom:10px">What you've told us, beyond the shelf. The richer this gets, the better we hand-sell.</p>
+          <p class="muted" style="font-size:14px;margin-bottom:10px">Anything else we should know about you?</p>
           ${S.lifeAns.length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeAns.map(a => `<span class="tag" style="font-size:13px">${esc(a.label)}</span>`).join("")}</div>` : ""}
           ${(S.lifeNotes || []).length ? `<div class="tagrow" style="margin-bottom:12px">${S.lifeNotes.map((n, i) =>
             `<button class="chip" data-ln="${i}" aria-label="Remove note: ${esc(n)}" style="font-size:13px">${esc(n)} <span style="opacity:.7">×</span></button>`).join("")}</div>` : ""}
@@ -2835,16 +2883,16 @@ const TABS = {
           </form>
           <div class="intros" style="margin-top:14px">
             <div class="introw">
-              <div class="ipn"><b>Goodreads</b><small>Bring your library over in one go — stars seed the ranks.</small>
-                ${S.grImported ? `<small class="insight">Imported — duels will keep sharpening the order.</small>` : ""}</div>
+              <div class="ipn"><b>Goodreads</b><small>Your stars set the first order.</small>
+                ${S.grImported ? `<small class="insight">Imported. Duels sharpen the order.</small>` : ""}</div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">${S.grImported ? "Import again" : "Import CSV"}<input id="grfile2" type="file" accept=".csv,text/csv" hidden></label>
             </div>
             <div class="introw">
-              <div class="ipn"><b>Drop any list</b><small>A .txt, a screenshot of any list, or a photo of a shelf — we read it on your device and match the titles.</small></div>
+              <div class="ipn"><b>Drop any list</b><small>Text, a screenshot or a shelf photo. Read on your device.</small></div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
             <div class="introw">
-              <div class="ipn"><b>Apple Books charts</b><small>This week's top sellers feed New &amp; notable automatically — no account needed. (The NYT retired its public lists API in Dec 2026.)</small></div>
+              <div class="ipn"><b>Apple Books charts</b><small>This week's top sellers feed New automatically.</small></div>
             </div>
           </div>
         </div>
@@ -2859,14 +2907,13 @@ const TABS = {
         rank.appendChild(hd);
         S.tiers[t].forEach(id => {
           const b = BY[id]; if(!b) return;
-          const fav = (S.faves || []).includes(id);
           const row = document.createElement("div"); row.className = "rowb rank ns";
           row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
             <div class="rowslide"><span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
               <div class="t">${esc(b.title)}</div>
               <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
             </div>
-            <button class="favpin${fav ? " on" : ""}" aria-label="${fav ? "Unpin from" : "Pin to"} bookplate" aria-pressed="${fav}">${fav ? "★" : "☆"}</button></div>`;
+            </div>`;
           const doRemove = b2 => {
             const sn = removeBook(b2.id);
             paintTab(w.closest(".view"));
@@ -2874,10 +2921,6 @@ const TABS = {
               const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2); });
           };
           row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doRemove(b); };
-          row.querySelector(".favpin").onclick = e => {
-            e.stopPropagation();
-            if(toggleFave(id)) paintTab(w.closest(".view"));
-          };
           wireNsRow(row, b, doRemove, rank, () => paintTab(w.closest(".view")));
           rank.appendChild(row);
         });
@@ -2896,7 +2939,7 @@ const TABS = {
         const doForget = b2 => {
           unDnf(b2.id);
           paintTab(w.closest(".view"));
-          toastUndo("Forgotten — it can be dealt again", () => {
+          toastUndo("Forgotten. It can be dealt again.", () => {
             if(!(S.dnf || []).includes(b2.id)) S.dnf.push(b2.id);
             rebuildProfile(); refreshTasteTitle(); persist();
             const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2);
@@ -2917,8 +2960,7 @@ const TABS = {
     w.querySelector("#runq")?.addEventListener("click", runQueue);
     w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
-    w.querySelector("#addb2")?.addEventListener("click", () => { S.addFrom = "you"; setView("build"); });
-    w.querySelector("#plateb")?.addEventListener("click", () => bookplate(four));
+    w.querySelector("#plateb")?.addEventListener("click", () => bookplate(plateFour()));
     const lf = w.querySelector("#lnote");
     lf.onsubmit = e => {
       e.preventDefault();
@@ -2926,13 +2968,13 @@ const TABS = {
       const v = input.value.trim();
       if(!v) return;
       S.lifeNotes = S.lifeNotes || [];
-      if(S.lifeNotes.length >= 8){ toast("The counter's notes are full — remove one to add another."); return; }
+      if(S.lifeNotes.length >= 8){ toast("The notes are full. Remove one to add another."); return; }
       if(S.lifeNotes.some(n => n.toLowerCase() === v.toLowerCase())){ input.value = ""; toast("Already in the notes."); return; }
       S.lifeNotes.push(v);
       input.value = "";
       rebuildProfile(); refreshTasteTitle(); persist();
       paintTab(w.closest(".view"));
-      toast("Noted — the counter remembers.");
+      toast("Noted. We'll remember.");
     };
     w.querySelectorAll("[data-ln]").forEach(x => x.onclick = () => {
       S.lifeNotes.splice(+x.dataset.ln, 1);
@@ -3047,7 +3089,7 @@ function wireNsRow(row, b, doRemove, rows, repaint){
         const [m] = S.saved.splice(myIdx, 1);
         S.saved.splice(tgt, 0, m);
         rebuildProfile(); refreshTasteTitle(); persist();
-        if(tgt === 0) toast(`${b.title} is up next — noted.`);
+        if(tgt === 0) toast(`${shortT(b.title)} is up next.`);
       }
       repaint();
     };
@@ -3098,9 +3140,8 @@ function sharpen(w){
 }
 
 /* ---------- bookplate: four favorites, typeset, genuinely shareable ----------
-   The four are the reader's pinned favorites (☆ on Library rows), topped up from the
-   rank. The share is a real PNG drawn on canvas — covers are tried with CORS and fall
-   back to painted spines (the Goodreads CDN sends no CORS headers), so the canvas
+   The four are chosen in the composer's own picker (S.faves), topped up from the rank.
+   The share is a real PNG drawn on canvas: covers are tried with CORS and fall back to painted spines (the Goodreads CDN sends no CORS headers), so the canvas
    never taints and export always works. */
 const topOfShelf = () => rankAll().map(id => BY[id]).find(Boolean) || null;   // the actual #1, whatever is pinned
 function plateFour(){
@@ -3112,7 +3153,7 @@ function toggleFave(id){
   prunePins();
   const i = S.faves.indexOf(id);
   if(i >= 0) S.faves.splice(i, 1);
-  else if(S.faves.length >= 4){ toast("Four favorites is the bookplate. Unpin one first."); return false; }
+  else if(S.faves.length >= 4){ toast("That's four. Tap one to take it off first."); return false; }
   else S.faves.push(id);
   persist(); return true;
 }
@@ -3190,9 +3231,9 @@ async function plateBlob(four){
   }
   const top = topOfShelf();
   x.fillStyle = ink2; x.font = `26px ${body}`;
-  if(top) x.fillText(plateWrap(x, "Top of the shelf: " + top.title, 820, 1)[0], W / 2, y0 + ch + 74);
+  if(top) x.fillText("Top of the shelf: " + cutWords(top.title.split(":")[0], 46), W / 2, y0 + ch + 74);
   // foot: rule, wordmark, tagline, date
-  const fy = H - 180;
+  const fy = H - 250;   // the date has to clear both frame lines
   x.strokeStyle = line; x.lineWidth = 1;
   x.beginPath(); x.moveTo(140, fy); x.lineTo(W - 140, fy); x.stroke();
   x.fillStyle = ink; x.font = `700 30px ${body}`;
@@ -3221,12 +3262,13 @@ async function sharePlate(btn, four){
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       btn.textContent = "Saved ✓";
     }
-  } catch(e){ btn.textContent = e && e.name === "AbortError" ? old : "Couldn't render — screenshot instead"; }
+  } catch(e){ btn.textContent = e && e.name === "AbortError" ? old : "Couldn't render. Screenshot instead."; }
   btn.disabled = false;
 }
+const PICK_FIRST = 20;   // four rows of the shelf, then the rest on request
 function bookplate(four){
   const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet"; d.style.top = "8%";
+  const d = document.createElement("div"); d.className = "sheet platesheet"; d.style.top = "8%";
   const title = S.tasteTitle || localTasteTitle();
   const date = new Date().toLocaleDateString(undefined, {month:"long", year:"numeric"});
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
@@ -3234,7 +3276,7 @@ function bookplate(four){
       <div class="plate-in">
         <span class="kicker" style="letter-spacing:.2em">${APP} · Reader file</span>
         <div class="plate-title">${esc(title)}</div>
-        <div class="plate-four">${four.map(id => BY[id] ? `<span>${cover(BY[id])}</span>` : "").join("")}</div>
+        <div class="plate-four"></div>
         <div class="plate-trait">Top of the shelf: ${esc(topOfShelf()?.title || "")}</div>
         <div class="plate-foot">
           <span><span class="wordmark" style="font-size:17px">${APP}<span class="dot"></span></span><span class="tagline-s" style="display:block;margin-top:2px">Like a friend would.</span></span>
@@ -3246,15 +3288,39 @@ function bookplate(four){
       <button class="btn" id="shareplate" style="flex:1">Share the card</button>
       <button class="btn ghost" id="copyplate">Copy as text</button>
     </div>
-    <p class="demonote">Pin favorites from your shelf (☆) to choose the four.</p>
+    <h3>Choose your four</h3>
+    <div class="pickgrid" role="group" aria-label="Choose your four"></div>
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
+  // the picker: every shelved book, best first. Whatever is on the plate is lit; a tap takes it off or puts it on
+  const grid = d.querySelector(".pickgrid"), shelf = rankAll().filter(id => BY[id]);
+  let open = false;
+  const sync = () => {
+    d.querySelector(".plate-four").innerHTML = [0, 1, 2, 3].slice(0, Math.min(4, shelf.length)).map(i => four[i] ? `<span>${cover(BY[four[i]])}</span>` : `<span class="gap"></span>`).join("");
+    grid.querySelectorAll("[data-pick]").forEach(c => { const i = four.indexOf(c.dataset.pick);
+      c.setAttribute("aria-pressed", String(i >= 0)); c.querySelector("i.pn").textContent = i >= 0 ? i + 1 : ""; });
+    d.querySelector("#shareplate").disabled = d.querySelector("#copyplate").disabled = !four.length;
+  };
+  const lay = () => {
+    const show = shelf.filter((id, i) => open || i < PICK_FIRST || four.includes(id));
+    grid.innerHTML = show.map(id => `<button class="pick" data-pick="${esc(id)}" aria-label="${esc(BY[id].title)}">${cover(BY[id])}<i class="pn"></i></button>`).join("")
+      + (show.length < shelf.length ? `<button class="chip achip pickall">Show all ${shelf.length}</button>` : "");
+    grid.querySelector(".pickall")?.addEventListener("click", () => { open = true; lay(); });
+    grid.querySelectorAll("[data-pick]").forEach(c => c.onclick = () => {
+      const was = S.faves;
+      S.faves = [...four];   // the plate as it stands is the starting point, topped-up books included
+      if(!toggleFave(c.dataset.pick)){ S.faves = was; persist(); return; }
+      four = [...S.faves]; sync();
+    });
+    sync();
+  };
+  lay();
   veil.onclick = close; d.querySelector(".sheetx").onclick = close;
   d.querySelector("#shareplate").onclick = e => sharePlate(e.target, four);
   d.querySelector("#copyplate").onclick = async e => {
     const txt = `My ${APP} reader file: ${title}\nTop of my shelf: ${topOfShelf()?.title || ""}\nMy four: ${four.map(id => BY[id]?.title).filter(Boolean).join(" · ")}`;
     try { await navigator.clipboard.writeText(txt); e.target.textContent = "Copied ✓"; }
-    catch(err){ e.target.textContent = "Couldn't copy — screenshot instead"; }
+    catch(err){ e.target.textContent = "Couldn't copy. Screenshot instead."; }
   };
   app.append(veil, d);
 }
@@ -3367,7 +3433,7 @@ function moodFlow(w){
     input.blur();
     res.innerHTML = "";
     picks.forEach(({b, why}) => {
-      const about = b.hook || (typeof b.desc === "string" ? trimWord(b.desc, 110) : aboutLine(b));
+      const about = b.hook || (typeof b.desc === "string" ? cutWords(undash(b.desc), 110) : aboutLine(b));
       const row = document.createElement("button"); row.className = "rowb";
       row.innerHTML = `${cover(b)}<div class="ri">
         <div class="t">${esc(b.title)}</div>
@@ -3412,15 +3478,17 @@ const TAG_LEX = {
   "nature": /\b(forest|river|wild|birds?|trees?|landscape)\b/i,
   "adventure": /\b(journey|voyage|quest|expedition|adventure)\b/i,
 };
-function trimWord(t, n){ return !t || t.length <= n ? t : t.slice(0, n).replace(/\s+\S*$/, "") + "…"; }
+/* Jacket copy arrives with its own punctuation; it's set in the house style like the rest. */
+const undash = t => typeof t !== "string" ? t
+  : t.replace(/([.!?…"\u201D])\s*\u2014+\s*/g, "$1 ").replace(/\s*\u2014+\s*$/, "").replace(/^\s*\u2014+\s*/, "").replace(/\s*[,;:]?\s*\u2014+\s*/g, ", ");
 /* The excerpt is chosen FOR this reader: each sentence of the jacket copy is scored
    against the taste axes and tag weights, the best one or two (original order) make
    the card. Deterministic and local; with no signal it reads as printed. */
 function pickJacket(b){
-  const d = b.desc;
+  const d = undash(b.desc);
   if(!d) return null;
   const sents = d.split(/(?<=[.!?…])\s+/).filter(s => s.length > 25);
-  if(sents.length < 2) return trimWord(d, 260);
+  if(sents.length < 2) return cutWords(d, 260);
   const axW = (i, dir) => dir > 0 ? Math.max(0, S.ax[i] - .5) * 2 : Math.max(0, .5 - S.ax[i]) * 2;
   const scoreS = s => {
     let sc = 0;
@@ -3429,7 +3497,7 @@ function pickJacket(b){
     return sc;
   };
   const ranked = sents.map((s, i) => ({ s, i, sc: scoreS(s) })).sort((a, z) => z.sc - a.sc || a.i - z.i);
-  if(ranked[0].sc <= 0) return trimWord(d, 260);
+  if(ranked[0].sc <= 0) return cutWords(d, 260);
   const chosen = [ranked[0]];
   if(ranked[1] && ranked[1].sc > 0 && ranked[0].s.length + ranked[1].s.length + 1 <= 260) chosen.push(ranked[1]);
   return chosen.sort((a, z) => a.i - z.i).map(x => x.s).join(" ");
@@ -3486,6 +3554,11 @@ function readyFacing(){
   }
   if(moved){ resortDeck(); persist(); }
 }
+/* The hint is the one thing on a card that gives way: a long pitch takes its room. */
+function fitHint(c){
+  const f = c.querySelector(".cfront");
+  if(f && f.scrollHeight > f.clientHeight) f.querySelector(".fliphint")?.remove();
+}
 const byLine = b => `${b.author}${b.year ? " · " + b.year : ""}`;
 function drawDeck(area){
   area.innerHTML = `<div class="deckwrap"><div class="deck" id="deck"></div></div>`;
@@ -3505,9 +3578,8 @@ function drawDeck(area){
     readyFacing();
     if(handDone()){
       deckEl.innerHTML = `<div class="empty handclose">
-        <span class="kicker">Tonight's hand</span>
-        <div class="hc-title h-display">That's the hand for tonight.</div>
-        <p class="hc-line">Five books, picked for you. Come back tomorrow for five more — or keep going, the shelves don't close.</p>
+        <div class="hc-title h-display">That's today's hand.</div>
+        <p class="hc-line">Five more tomorrow. Or keep going.</p>
         <button class="btn ghost" id="keepb">Keep browsing</button>
       </div>`;
       deckEl.querySelector("#keepb").onclick = () => { handState().free = true; persist(); paint(); };
@@ -3520,7 +3592,7 @@ function drawDeck(area){
       persist();
     }
     if(!next.length){
-      deckEl.innerHTML = `<div class="empty">You've seen everyone at the counter for now.<br>Check back later — or loosen the mode.<br><br><button class="btn ghost" id="re">Deal again</button></div>`;
+      deckEl.innerHTML = `<div class="empty">That's everyone for now. Try another tab.<br><br><button class="btn ghost" id="re">Deal again</button></div>`;
       deckEl.querySelector("#re").onclick = () => { S.passes = S.passes.slice(-4); buildDeck(); paint(); };
       return;
     }
@@ -3545,7 +3617,7 @@ function drawDeck(area){
             S.askSeen.push(ask.id);
             refreshTasteTitle();
             buildDeck();
-            toast("Noted — the shelves just rearranged for you.");
+            toast("Noted. The shelves just rearranged for you.");
             out(paint);
           });
           c.querySelector("[data-skip]").onclick = () => { S.askSeen.push(ask.id); S.deckPos++; extendDeck(); persist(); out(paint); };
@@ -3559,7 +3631,8 @@ function drawDeck(area){
       c.dataset.bid = b.id;
       c.style.transform = top ? "" : `scale(${1 - (next.length-1-k)*0.045}) translateY(${(next.length-1-k)*-12}px)`;
       const tease = frontTeaser(b, { hunch: wager });
-      const mark = top && inHand() ? `Hand ${handState().n + 1} of ${HAND_SIZE}<span class="ht"> · tonight</span>` : "";
+      const hint = firstHand();
+      const mark = top && inHand() ? `Hand ${handState().n + 1} of ${HAND_SIZE} · today` : "";
       c.innerHTML = `
         <div class="cardinner">
           <div class="cface cfront">
@@ -3575,7 +3648,7 @@ function drawDeck(area){
             </div>
             ${b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>` : `<div class="t2wrap" data-t2>${t2Html(b, wager)}</div>`}
             ${b.sell && (tease || spareLine(b)) ? `<div class="tease">${tease || spareLine(b)}</div>` : ""}
-            <div class="fliphint">tap for ratings &amp; more</div>
+            ${hint ? `<div class="fliphint">Tap for more</div>` : ""}
             <div class="acts">
               <button class="actpass" data-flyleft>← Pass</button>
               <button class="chip readchip" data-read>I've read this</button>
@@ -3590,15 +3663,13 @@ function drawDeck(area){
             <div class="brate" data-brate>${backRateHtml(b)}</div>
             <div class="whyk kicker">Why you</div>
             <div class="whyhtml" data-why></div>
-            <div class="nbrline" data-nbr></div>
             ${srcNote(b) ? `<div class="srcline">${esc(srcNote(b))}</div>` : ""}
             <div class="tagrow backtags">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
             <div class="backacts">
               <button class="chip achip" data-buy>Get a copy</button>
-              <button class="chip achip" data-readb>I've read this</button>
               <button class="chip achip" data-like>More like this</button>
             </div>
-            <button class="morelink" data-more>more detail</button>
+            <button class="morelink" data-more>Full details</button>
             </div>
           </div>
         </div>`;
@@ -3614,7 +3685,7 @@ function drawDeck(area){
             paint();
           });
         };
-        c.querySelectorAll("[data-read],[data-readb]").forEach(x => {
+        c.querySelectorAll("[data-read]").forEach(x => {
           x.addEventListener("pointerdown", e => e.stopPropagation());
           x.addEventListener("click", readIt);
         });
@@ -3641,13 +3712,10 @@ function drawDeck(area){
           const why = whyHtml(b, { hunch: wager, surprise: S.mode === "surprise" && !wager, noBook: !!b.sell });
           c.querySelector("[data-why]").innerHTML = why;
           if(!why) c.querySelector(".whyk").style.display = "none";
-          const ns = shelfNeighbors(b).filter(x => !why.includes(esc(x.title)));   // the why may already shelve it
-          c.querySelector("[data-nbr]").innerHTML = ns.length
-            ? `On your shelf it'd sit near <b>${esc(ns[0].title)}</b>${ns[1] ? ` and <b>${esc(ns[1].title)}</b>` : ""}.` : "";
           requestAnimationFrame(updFade);
         });
       } else c.style.pointerEvents = "none";
-      deckEl.appendChild(c);
+      deckEl.appendChild(c); fitHint(c);
     });
     // jacket copy: prefetch for the next few second-shelf cards, and when it lands
     // for a card already up, set the words into the reserved slot in place
@@ -3661,7 +3729,7 @@ function drawDeck(area){
         if(noCopy(b2) && S.deck[S.deckPos] === b2.id && !handDone()
           && (hunch || S.mode === "surprise" || !meetsStandard(b2, evidenceFor(b2)))){ paint(); return; }   // facing with too little to say: let another step up
         const slot = card.querySelector("[data-t2]");
-        if(slot) slot.innerHTML = t2Html(b2, hunch);
+        if(slot){ slot.innerHTML = t2Html(b2, hunch); fitHint(card); }
         // the lookup may also have brought the year, a rating or a cover the feed didn't have
         card.querySelector("[data-by]").textContent = byLine(b2);
         card.querySelector("[data-rate]").innerHTML = rateLineHtml(b2);
@@ -3709,7 +3777,7 @@ function wireSwipe(c, b, repaint){
     LAST_SWIPE = { id: b.id, dir, wasSaved: S.saved.includes(b.id), wasPassed: S.passes.includes(b.id), meta: S.savedMeta[b.id] };
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
-      S.passes = S.passes.filter(x => x !== b.id); toastUndo("Saved — it's on your list", undoSwipe); bumpBadge(); }
+      S.passes = S.passes.filter(x => x !== b.id); toastUndo("Saved", undoSwipe); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
@@ -3763,7 +3831,7 @@ function sheetRateHtml(b){
 function sheetDistHtml(b){
   const dd = distOf(b), total = (dd || []).reduce((a, x) => a + x, 0) || 0;
   if(!total) return "";
-  return `<h3>How ${fmtCount(b.ratings_count)} readers rated it${esc(ratedOn(b))}</h3>
+  return `<h3>${fmtCount(b.ratings_count)} ratings${esc(ratedOn(b))}</h3>
     <div class="dist">${[5,4,3,2,1].map(i => { const v = dd[i-1];
       return `<div class="dr"><span>${i} ★</span><span class="db"><i style="width:${(v/total*100).toFixed(1)}%"></i></span><span>${(v/total*100).toFixed(0)}%</span></div>`; }).join("")}</div>`;
 }
@@ -3775,7 +3843,7 @@ function noteSheet(b){
   const d = document.createElement("div"); d.className = "sheet notesheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
     <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(shortT(b.title))}</h3>
-    <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Like you\u2019d tell a friend. We quote you back \u2014 verbatim, never reworded.</p>
+    <p class="muted" style="font-size:13.5px;margin:4px 0 10px">Tell it like you would to a friend. We quote you back word for word.</p>
     ${noteFieldHtml(cur ? cur.text : "")}
     <div class="actions" style="margin-top:14px">
       ${cur ? `<button class="btn ghost" data-delnote>Delete it</button>` : ""}
@@ -3794,11 +3862,11 @@ function noteSheet(b){
   keep.onclick = () => {
     if(!saveNote(b.id, field.value)) return;
     close(); repaintYou();
-    toast("Kept \u2014 we\u2019ll quote you on it.");
+    toast("Kept. We\u2019ll quote you on it.");
   };
   d.querySelector("[data-delnote]")?.addEventListener("click", () => {
     deleteNote(b.id); close(); repaintYou();
-    toast("Note gone \u2014 your ranking still counts.");
+    toast("Note gone. Your ranking still counts.");
   });
   app.append(veil, d);
 }
@@ -3816,12 +3884,12 @@ function openSheet(b, { scrollBuy = false } = {}){
         <span data-shrate>${sheetRateHtml(b)}</span>
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
         ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
-        ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished — it won't be dealt again.</div>` : ""}
-        ${read ? `<button class="chip achip" id="noteb2" style="margin-top:9px;font-size:12.5px">${(S.notes || {})[b.id] ? "✎ Edit your note" : "✎ Add a note"}</button>` : ""}
+        ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished. It won't be dealt again.</div>` : ""}
+        ${read ? `<button class="chip achip" id="noteb" style="margin-top:9px;font-size:12.5px">${(S.notes || {})[b.id] ? "✎ Edit your note" : "✎ Add a note"}</button>` : ""}
       </div>
     </div>
 
-    <h3>Why you, specifically</h3>
+    <h3>Why you</h3>
     <div class="whylive" id="why">${whyHtml(b, { hunch: S.hunches.includes(b.id) })}</div>
 
     <div data-jacket></div>
@@ -3840,7 +3908,6 @@ function openSheet(b, { scrollBuy = false } = {}){
       <button class="chip achip" id="likeb">More like this</button>
     </div>
     <div class="quietacts">
-      ${read ? `<button class="morelink" id="noteb">${(S.notes || {})[b.id] ? "Edit your note" : "Add a note"}</button>` : ""}
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
       ${(S.dnf || []).includes(b.id) ? `<button class="morelink" id="undnfb">Forget that I set it down</button>` : ""}
       ${b.author ? `<button class="morelink" id="muteb">${isMuted(b) ? `Show ${esc(b.author)} again` : `Don't show me ${esc(b.author)}`}</button>` : ""}
@@ -3864,7 +3931,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     const slot = d.isConnected && txt ? d.querySelector("[data-jacket]") : null;
     // the title check may just have vouched for this ISBN: the links can now be direct
     if(d.isConnected && trustedIsbn(b) !== vouched) d.querySelector(".prices").innerHTML = buyHtml(b);
-    if(slot) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(txt)}</div>`;
+    if(slot) slot.innerHTML = `<h3>What it's about</h3><div class="muted" style="font-size:14.5px;line-height:1.55">${esc(undash(txt))}</div>`;
   });
   if(scrollBuy) requestAnimationFrame(() => {
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
@@ -3873,7 +3940,6 @@ function openSheet(b, { scrollBuy = false } = {}){
   d.querySelector("#readb")?.addEventListener("click", () => { close();
     tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
   d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b); });
-  d.querySelector("#noteb2")?.addEventListener("click", () => { close(); noteSheet(b); });
   d.querySelector("#undnfb")?.addEventListener("click", () => {
     unDnf(b.id); close();
     repaintHere();
@@ -3902,13 +3968,13 @@ function openSheet(b, { scrollBuy = false } = {}){
   });
   d.querySelector("#saveb").onclick = async e => {
     if(readSet().has(b.id)){
-      try { await navigator.clipboard.writeText(`I think this one has your name on it: ${b.title} — ${b.author}`);
+      try { await navigator.clipboard.writeText(`I think this one has your name on it: ${b.title} by ${b.author}`);
         e.target.textContent = "Copied ✓"; } catch(err){ e.target.textContent = "Screenshot it"; }
       return;
     }
     if(!S.saved.includes(b.id)){ keepLive(b.id); S.saved.unshift(b.id); S.savedMeta[b.id] = { d: Date.now(), m: "the shop" };
       S.passes = S.passes.filter(x => x !== b.id);
-      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved — it's on your list"); bumpBadge(); }
+      rebuildProfile(); persist(); e.target.textContent = "Saved ✓"; toast("Saved"); bumpBadge(); }
   };
 }
 

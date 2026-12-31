@@ -1,7 +1,7 @@
 {
   "name": "Handed",
   "short_name": "Handed",
-  "description": "Book recommendations pressed into your hands — hand-sold by an engine that knows your taste. Like a friend would.",
+  "description": "Book recommendations pressed into your hands, hand-sold by an engine that knows your taste. Like a friend would.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",
