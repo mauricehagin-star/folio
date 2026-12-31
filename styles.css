@@ -683,6 +683,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .how li::before{content:counter(how);position:absolute;left:4px;top:-2px;font-family:var(--disp);font-size:19px;font-weight:600;color:var(--brass)}
 .how li b{display:block;font-family:var(--disp);font-size:16px;font-weight:600;line-height:1.3}
 .how li span{display:block;font-size:13.5px;line-height:1.5;color:var(--ink2);margin-top:2px}
+.howfine{font-size:12.5px;line-height:1.5;color:var(--ink2);opacity:.85;margin:14px 0 0;padding-left:30px}
 
 /* ---------- Settings and the reader file: ledgers, like the Library ---------- */
 .pagehead{flex:none;min-height:46px;display:flex;align-items:center;padding:0 60px 0 22px}

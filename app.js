@@ -2857,15 +2857,18 @@ function render(){
 let SPLASH = "rule";
 const RULE_SVG = `<svg class="swell" viewBox="0 0 160 8" width="160" height="8" aria-hidden="true"><path d="M0 4C46 3.8 62 2.4 80 2.4S114 3.8 160 4C114 4.2 98 5.6 80 5.6S46 4.2 0 4Z"/></svg>`;
 const WALL_TITLES = ["Middlemarch","The Waves","Beloved","Dune","Emma","The Odyssey","Persuasion","Ulysses","Walden","Rebecca","Kindred","Dracula","Stoner","Possession","The Trial","Frankenstein"];
-/* How it works, under the splash and nowhere else. Step three is the pledge. */
+/* How it works, under the splash and nowhere else. The pledge is the fine print. */
 const HOW = [
-  ["Shelve what you've read.", "Add your books, rank favorites in quick head-to-heads."],
-  ["Say why, in your words.", "Thirty seconds, voice or text. It sharpens everything."],
-  ["Get handed your next book.", "Picked for you, explained, and yours to buy anywhere: paper or audio, new or used, any store. Some links may earn us a small commission. The app is free and always will be, and the recommendation never depends on where you buy."],
+  ["Bring the books you love.", "The ones you still think about."],
+  ["Tell us what they meant to you.", "A line or two, in your own words. Voice, if you like."],
+  ["Browse a shelf stocked for you alone.", "A small, curated hand, every pick explained. That bookstore feeling, tailored to you."],
+  ["Buy wherever you like.", "Paper or audio, new or used, any store."],
 ];
+const HOW_FINE = "Free, always. Some links may earn us a small commission; the picks never depend on where you buy.";
 const howHtml = () => `<section class="how" aria-label="How ${APP} works">
     <p class="howval">Your personal bookstore, with a bookseller who truly knows you.</p>
-    <ol>${HOW.map(([t, d]) => `<li><b>${t}</b><span>${d.replace("head-to-heads", `<em class="nw">$&</em>`)}</span></li>`).join("")}</ol></section>`;
+    <ol>${HOW.map(([t, d]) => `<li><b>${t}</b><span>${d}</span></li>`).join("")}</ol>
+    <p class="howfine">${HOW_FINE}</p></section>`;
 /* A new calendar day, by the reader's own date and nothing finer. The reader lands on the
    shelves with today's hand up and a line over it saying so. The line stays until the first
    card is dealt with, so a reload, or a detour through a duel, doesn't lose it. Someone in
@@ -4745,7 +4748,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 14;   // moves with the shell cache in sw.js
+const VERSION = 15;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";

@@ -31,9 +31,9 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
 
   /* ---------- how it works, on the splash ---------- */
   const how = await page.evaluate(() => { const h = document.querySelector('.view.intro .how'); return { t: h?.textContent.replace(/\s+/g, ' ') || '', below: !!(document.querySelector('#skip').compareDocumentPosition(h) & 4), li: h?.querySelectorAll('li').length }; });
-  const STEPS = ["Your personal bookstore, with a bookseller who truly knows you.", "Shelve what you've read.", "Add your books, rank favorites in quick head-to-heads.", "Say why, in your words.", "Thirty seconds, voice or text. It sharpens everything.", "Get handed your next book.",
-    "Picked for you, explained, and yours to buy anywhere: paper or audio, new or used, any store. Some links may earn us a small commission. The app is free and always will be, and the recommendation never depends on where you buy."];
-  check('splash: value line and three steps, word for word, under the buttons', how.below && how.li === 3 && STEPS.every(s => how.t.includes(s)), how.t.slice(0, 80));
+  const STEPS = ["Your personal bookstore, with a bookseller who truly knows you.", "Bring the books you love.", "The ones you still think about.", "Tell us what they meant to you.", "A line or two, in your own words. Voice, if you like.", "Browse a shelf stocked for you alone.", "A small, curated hand, every pick explained. That bookstore feeling, tailored to you.", "Buy wherever you like.", "Paper or audio, new or used, any store.",
+    "Free, always. Some links may earn us a small commission; the picks never depend on where you buy."];
+  check('splash: value line, four steps and the fine-print pledge, word for word, under the buttons', how.below && how.li === 4 && STEPS.every(s => how.t.includes(s)), how.t.slice(0, 80));
   check('splash: a brand-new reader is not "arriving"', await page.evaluate(() => S.view === 'intro' && S.lastVisit === todayKey()));
 
   /* ---------- arrival: by date only ---------- */
@@ -76,7 +76,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   const inn = (k, ...w) => w.every(x => pages[k].toLowerCase().includes(x.toLowerCase()));
   check('settings: every control is behind the right door', inn('taste', 'Reader file', "THE COUNTER'S NOTES", 'MUTED AUTHORS', 'Yuval Noah Harari') && inn('look', 'Green', 'Cream') && inn('data', 'Backup', 'Restore', 'Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.') && inn('about', 'HOME SCREEN', 'Version'), JSON.stringify(pages).slice(0, 200));
   check('settings: how it works lives on the splash alone', !/how handed works|head-to-heads|small commission/i.test(st) && !/howHtml\(\)/.test(fn.slice(fn.indexOf('function settingsSheet'))));
-  check('the version line and the shell cache move together', fs.readFileSync(path.join(APP, 'sw.js'), 'utf8').includes(`handed-shell-v${await page.evaluate(() => VERSION)}"`) && /handed-shell-v14/.test(fs.readFileSync(path.join(APP, 'sw.js'), 'utf8')));
+  check('the version line and the shell cache move together', fs.readFileSync(path.join(APP, 'sw.js'), 'utf8').includes(`handed-shell-v${await page.evaluate(() => VERSION)}"`));
   check('settings: never "export", no dashes or hours', !/export/i.test(st) && !BAD.test(st));
   check('settings: no feedback row, no address, while the constant is empty', !(await page.$('[data-feedback]')) && /const FEEDBACK_EMAIL = "";/.test(fn) && !/mailto:[^$]/.test(fn));
   await door('look'); await page.click('[data-theme-to="light"]');
