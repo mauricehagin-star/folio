@@ -383,6 +383,34 @@ function restoreShelf(sn){
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue; S.lib.of = sn.libOf;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
+/* One way back for every change of verdict and every re-rank. What the shelf knew about this one
+   book is noted before the change (S.pending carries it through the duels, reloads too), and Undo
+   puts that back: band, slot, settling, pile, pins, its duels as they were. Only this book moves,
+   so anything else done in the meantime stands. */
+function rankMemo(id){
+  const at = l => (l || []).indexOf(id), q = (S.placeQueue || []).findIndex(e => e.id === id), tier = tierNow(id);
+  return { id, tier, i: at(S.tiers[tier]), seeded: S.seeded[id], since: S.shelvedAt[id], q, entry: q < 0 ? null : { ...S.placeQueue[q] }, fave: at(S.faves),
+    log: S.compLog.map((c, i) => [i, [...c]]).filter(([, c]) => c[0] === id || c[1] === id), of: { ...S.lib.of }, themes: [...(S.lib.themes || [])] };
+}
+function undoRank(m){
+  const id = m.id, not = x => x !== id, back = (l, i) => { if(i >= 0) l.splice(i, 0, id); return l; };
+  dropReasonStrip();
+  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(not);
+  back(S.tiers[m.tier], m.i);
+  S.dnf = (S.dnf || []).filter(not); S.faves = back((S.faves || []).filter(not), m.fave);
+  if(m.seeded) S.seeded[id] = m.seeded; else delete S.seeded[id];
+  if(m.since) S.shelvedAt[id] = m.since; else delete S.shelvedAt[id];
+  S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id); if(m.entry) S.placeQueue.splice(m.q, 0, m.entry);
+  S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id); m.log.forEach(([i, c]) => S.compLog.splice(i, 0, c));
+  S.lib.of = { ...m.of }; S.lib.themes = [...m.themes];
+  rebuildProfile(); refreshTasteTitle(); resortDeck();
+  // the placement may have gone on to ask for a note: that question goes with it, unless it's being answered
+  if(S.view === "note" && NOTE_CTX?.id === id && !document.querySelector("[data-notetext]")?.value.trim()){
+    const ret = NOTE_CTX.ret; NOTE_CTX = S.noteCtx = null; S.view = ret === "build" ? "build" : "main"; render(); }
+  else if(S.view !== "note") repaintHere();
+  persist();
+}
+const sayRank = (msg, m) => m ? toastUndo(msg, () => undoRank(m)) : toast(msg);
 function removeBook(id){
   const sn = snapshotShelf();
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
@@ -632,6 +660,7 @@ function modeLabel(){
 }
 
 /* ---------- the stack rank ---------- */
+const TIER_LABEL = { loved:"Loved", fine:"Fine" };
 const VERDICTS = [["loved", "Loved it"], ["fine", "It was fine"], ["nope", "Not for me"]];
 function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope]; }
 function readSet(){ return new Set(rankAll()); }
@@ -783,14 +812,15 @@ function parkPlacing(id){
 const RE_ASKS = 2;
 function beginPlace(id, tier, retView, re){
   parkPlacing(id); markHanded(id);
-  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted. We won't deal it again."); return; }
+  const was = retView !== "queue" && tierNow(id) ? rankMemo(id) : null;   // already read: this is a change, and changes can be undone
+  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); sayRank("Noted. We won't deal it again.", was); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   delete S.seeded[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   const arr = S.tiers[tier];
+  S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView, ...(re ? { re: 1 } : {}), ...(was ? { was } : {}) };
   if(!arr.length){ arr.push(id); afterPlace(id, retView, re && "alone"); return; }
-  S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView, ...(re ? { re: 1 } : {}) };
   setView("place");
 }
 /* A new verdict on a book already read. Into Loved or Fine it's placed by duels like any other;
@@ -801,7 +831,7 @@ function reverdict(b, tier){
   if(tier !== "nope"){ beginPlace(id, tier, S.view === "build" ? "build" : "main", true); return; }
   const midDuel = S.view === "place";
   parkPlacing(id);
-  const sn = snapshotShelf();
+  const was = rankMemo(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   S.tiers.nope.unshift(id);   // it was ranked until now: the mildest of these
   delete S.seeded[id];
@@ -809,7 +839,7 @@ function reverdict(b, tier){
   S.faves = (S.faves || []).filter(x => x !== id);
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
   if(midDuel){ S.view = "main"; render(); } else repaintHere();
-  toastUndo("Moved to Not for me. It's out of your ranking.", () => { restoreShelf(sn); repaintHere(); });
+  sayRank("Moved to Not for me. It's out of your ranking.", was);
 }
 /* ---------- the note moment: thirty seconds in your own words, always skippable ----------
    Offered once per book, only after Loved/Fine placements. A long ranking session
@@ -821,14 +851,15 @@ function noteWanted(id){
   return !!BY[id] && (S.tiers.loved.includes(id) || S.tiers.fine.includes(id))
     && !(S.dnf || []).includes(id) && (!(S.notes || {})[id] || S.notes[id].mid) && !(S.noteAsked || {})[id];   // one jotted halfway still gets its last word
 }
-function openNoteCard(id, ret, msg){
+function openNoteCard(id, ret, msg, was){
   NOTE_CTX = S.noteCtx = { id, ret };   // asked only counts once it's answered: Keep or Skip
   dropReasonStrip();
   setView("note");
-  if(msg) toast(msg);
+  if(msg) sayRank(msg, was);
 }
 /* re, after a change of verdict: "alone" in its new band, "rough" when the duels ran out first, or "set". */
 function afterPlace(id, retView, re){
+  const was = S.pending?.was;
   S.pending = null;
   delete S.seeded[id];
   if(re === "rough") S.seeded[id] = 2;   // Settle it reaches for these first
@@ -836,11 +867,11 @@ function afterPlace(id, retView, re){
   const r = overallRank(id), n = ranked().length, t = shortT(BY[id]?.title) || "It";
   const msg = !r ? `${t} goes under Not for me.`
     : re === "alone" ? `${t} goes straight in at #${r} of ${n}. It's the only one you've ${S.tiers.loved.includes(id) ? "loved" : "called fine"}, so no duel.`
-    : `${t} lands at #${r} of ${n}.${re === "rough" ? " Settle it to fine-tune." : ""}`;
+    : `${t} lands at #${r} of ${n}.${re === "rough" ? " Settle it to fine\u2011tune." : ""}`;
   if(re){   // the deck follows the new verdict, and nobody is asked for a note twice
     resortDeck();
     if(retView === "build") setView("build"); else { S.view = "main"; render(); }
-    toast(msg);
+    sayRank(msg, was);
     return;
   }
   // render first, then toast — a render wipes the stage, toasts included
@@ -861,10 +892,10 @@ function afterPlace(id, retView, re){
     S.view = "main"; render(); toast(done);
     return;
   }
-  if(noteWanted(id)){ openNoteCard(id, retView === "build" ? "build" : "main", msg); return; }
+  if(noteWanted(id)){ openNoteCard(id, retView === "build" ? "build" : "main", msg, was); return; }
   if(retView === "build") setView("build");
   else { S.view = "main"; render(); }
-  toast(msg);
+  sayRank(msg, was);
 }
 /* raw: what the microphone heard, kept beside the tidied words and never shown unless asked for. */
 function saveNote(id, text, raw){
@@ -1010,12 +1041,21 @@ function wireMic(root, field, raw = null){
   };
   return stop;
 }
-const QUILL_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.7"><path d="M20 4c-7.5.6-12.6 4.6-14 12.4"/><path d="M20 4c-.3 6.8-4.2 11-12.6 11.4"/><path d="M4.5 20c.4-1.8.8-2.8 1.5-3.8"/></svg>`;
+/* The marginalia mark: a quill pen, drawn once. A bare pointed nib, a shaft that runs on up through
+   the plume, and barbs stepped along one side only, so it never reads as a leaf. Both states share
+   every path: outlined the shaft is drawn, inked in it's cut out of the fill. */
+const QUILL = { nib: "M1 23L8.300 11.700L11.300 14.500Z", shaft: "M9.700 12.100L17.900 5L18.400 5.500L11 13.400Z",
+  vane: "M22.500 1.500C15.500 2.300 10.200 5.800 9 12.300L10.700 13.900L15.700 13.100L14.600 11.200L19.200 9.900L18 8L21.400 6.200C22.100 4.700 22.400 3.100 22.500 1.500Z" };
+const quill = (n, full) => `<svg class="${full ? "inked" : "hollow"}" viewBox="0 0 24 24" width="${n}" height="${n}" ${full ? `role="img" aria-label="Has your note"` : `aria-hidden="true"`}><path class="vane" d="${QUILL.vane}"/><path class="ink" d="${full ? QUILL.vane + QUILL.shaft : QUILL.shaft}"/><path class="ink" d="${QUILL.nib}"/></svg>`;
+/* A title with its mark: inked in when there's a note, an outline to tap when one is wanted, in the
+   same spot. The mark is held to the title's last word, so a wrap never leaves it on its own. */
+const markTitle = (b, ask, stop = "") => { const t = b.title, has = !!S.notes[b.id];
+  if(!has && !ask) return esc(t + stop);
+  const [, head, last] = (t + stop).match(/^(.*[\s\u2013/-])?([^]*)$/);
+  return `${esc(head || "")}<span class="glued">${esc(last)}${has ? `<span class="mark">${quill(16, true)}</span>`
+    : `<button class="mark quill" data-quill aria-label="Add a note on ${esc(t)}">${quill(16)}</button>`}</span>`; };
 const SETTINGS_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M4 8h8.5M17.5 8H20M4 16h2.5M11.5 16H20"/><circle cx="15" cy="8" r="2.5"/><circle cx="9" cy="16" r="2.5"/></svg>`;
 const CHEV = `<svg class="chev" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true"><path d="m9.5 5.5 6.5 6.5-6.5 6.5"/></svg>`;
-const bigQuill = n => QUILL_SVG.replace('width="17" height="17"', `width="${n}" height="${n}"`);
-/* A note kept: the same quill, inked in. */
-const QUILL_FULL = `<svg class="inked" viewBox="0 0 24 24" width="13" height="13" role="img" aria-label="Has your note"><path d="M20.5 3.5C12 4 6.6 8.4 5.3 16.2L4 20.2l1.7-.3 1.6-3.2C16 16.7 20.2 11.5 20.500 3.500Z"/></svg>`;
 /* The note's telling sentence under its row: the best whole one that sits on a line there, or,
    when they all run longer, the best one whole over two. */
 const rowNote = id => { const t = S.notes?.[id]?.text; if(!t) return "";
@@ -1036,7 +1076,7 @@ function noteFieldHtml(val){
 }
 /* The first note, and only the first, says why it's worth the thirty seconds. */
 /* Where a note can start: brass, with room around it, and one line on what it's good for. */
-const noteCta = (id, why, head = "Add a note") => `<button class="notecta" id="${id}">${bigQuill(26)}<span><b>${head}</b><small>${why}</small></span></button>`;
+const noteCta = (id, why, head = "Add a note") => `<button class="notecta" id="${id}">${quill(26)}<span><b>${head}</b><small>${why}</small></span></button>`;
 const teachNote = () => S.noteTaught ? "" : `<p class="noteteach"><b>Why we ask.</b> Stars say how much. Your words say why, and why is what finds the next one.</p>`;
 
 /* ---------- taste engine ---------- */
@@ -2419,6 +2459,7 @@ function migrateDupes(){
     .filter(id => String(id).startsWith("ask:") || !known(id));
   S.hunches = (S.hunches || []).map(id => remap[id] || id);
   if(S.pending && remap[S.pending.id]) S.pending = null;
+  if(Object.keys(remap).length) delete S.pending?.was;   // its undo names books by their old ids
   persist();
 }
 
@@ -3355,7 +3396,7 @@ function nowHtml(ids){
     ${ids.map(id => { const b = BY[id], said = rowNote(id), t = esc(b.title);
       return `<div class="nowrow" data-now="${esc(id)}"><button class="nowcov" data-n="open" aria-label="Open ${t}">${cover(b)}</button>
         <div class="ri"><button class="nowt" data-n="open"><span class="t">${esc(fullT(b.title))}</span><span class="sub">${esc(b.author)}</span><span class="sub since">${sinceLine(id)}</span></button>
-          <button class="nownote" data-n="note" aria-label="${said ? "Your note on" : FRESH_NOTE + ", on"} ${t}">${QUILL_SVG}${said || `<span>${FRESH_NOTE}</span>`}</button></div>
+          <button class="nownote" data-n="note" aria-label="${said ? "Your note on" : FRESH_NOTE + ", on"} ${t}">${quill(17, !!said)}${said || `<span>${FRESH_NOTE}</span>`}</button></div>
         <div class="nowacts"><button data-n="done" aria-label="Finished ${t}">Finished it</button><button data-n="down" aria-label="Set ${t} down">Set it down</button><button data-n="back" aria-label="Put ${t} back in its pile">Back to the pile</button></div></div>`; }).join("")}</section>`;
 }
 function wireNow(w){
@@ -4639,7 +4680,7 @@ const VIEWS = {
     const fineShelf = S.tiers.fine.includes(b.id), cur = S.notes[b.id];   // what they said halfway through, if they did
     el.classList.add("duel");
     el.innerHTML = `<div class="notecard">
-      <span class="bigquill">${bigQuill(40)}</span>
+      <span class="bigquill">${quill(40)}</span>
       <span class="kicker">${esc(fullT(b.title))} is on the shelf</span>
       <h1 class="h-display" style="font-size:24px;max-width:22ch">${cur ? "Anything to add, now it\u2019s finished?" : fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
       <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">${cur ? "This is what you said along the way." : "Tell it like you would to a friend. We quote you back."}</p>
@@ -5022,11 +5063,10 @@ const TABS = {
       const row = document.createElement("div"); row.className = "rowb rank ns"; row.dataset.id = id;
       row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
         <div class="rowslide">${at ? `<span class="rn">${at}</span>` : ""}${cover(b)}<div class="ri">
-          <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
+          <div class="t">${markTitle(b, !!at)}</div>
           <div class="sub nw">${esc(b.author)}${at && S.seeded[id] ? ` · <i>${S.seeded[id] === 2 ? "still settling" : "not dueled yet"}</i>` : ""}</div>
           ${rowNote(id)}
-        </div>${at && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}</button>` : ""}
-        </div>`;
+        </div></div>`;
       row.querySelector("[data-quill]")?.addEventListener("click", () => noteSheet(b));
       const doRemove = b2 => {
         const sn = removeBook(b2.id);
@@ -5039,7 +5079,14 @@ const TABS = {
       box.appendChild(row);
     };
     if(rank){
-      ids.forEach(id => readRow(id, rank));
+      if(at.id !== ALL) ids.forEach(id => readRow(id, rank));
+      else for(const t of ["loved", "fine"]){   // two headings over one ranking: the numbers run straight through
+        const l = ids.filter(id => S.tiers[t].includes(id) && BY[id]); if(!l.length) continue;
+        const hd = document.createElement("h2");
+        hd.className = "tierhead"; hd.textContent = TIER_LABEL[t];
+        rank.appendChild(hd);
+        l.forEach(id => readRow(id, rank));
+      }
       if(!ids.length) rank.innerHTML = `<div class="empty pileempty">${at.id === ALL ? "Nothing ranked yet. The books you like line up here, best first." : "Room here for something good. Open any book in your ranking and tap Move to a pile."}</div>`;
       const nos = w.querySelector("#noperows"); no.forEach(id => readRow(id, nos));
     }
@@ -5050,7 +5097,7 @@ const TABS = {
         const row = document.createElement("div"); row.className = "rowb rank ns";
         row.innerHTML = `<button class="rowrm" aria-label="Forget that you set ${esc(b.title)} down">Forget</button>
           <div class="rowslide">${cover(b)}<div class="ri">
-            <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
+            <div class="t">${markTitle(b)}</div>
             <div class="sub nw">${esc(b.author)}</div>
             ${rowNote(id) || `<div class="sub"><i>set down unfinished</i></div>`}
           </div></div>`;
@@ -6626,7 +6673,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 22;   // moves with the shell cache in sw.js
+const VERSION = 23;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -6696,7 +6743,7 @@ function readerFile(back){
   const life = [...(S.lifeNotes || []).map(n => [n, n]), ...S.lifeAns.map(a => [a.label, a.label])];
   const words = noted.slice(0, 6).map(([id, n]) => `<button class="wordrow" data-w="${esc(id)}">
       <q>${esc(notePreview(n.text))}</q>
-      <small>On ${esc(fullT(BY[id].title))}. ${!onShelf(id) ? "No longer on your shelf, so it doesn't steer your picks." : usedLine(S.wordUse.notes[id])
+      <small>On ${markTitle({ id, title: fullT(BY[id].title) }, false, ".")} ${!onShelf(id) ? "No longer on your shelf, so it doesn't steer your picks." : usedLine(S.wordUse.notes[id])
         || (noteWorks(id, n.text) ? "Already steering your picks. Not quoted yet." : "On file for the right book.")}</small></button>`)
     .concat(life.map(([t, k]) => `<div class="wordrow"><q>${esc(t)}</q>
       <small>Told to the counter. ${usedLine(S.wordUse.life[k]) || "On file for the right book."}</small></div>`));

@@ -385,6 +385,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb.rank.ns{padding:0}
 .rowb.rank.ns .rowslide{padding:6px 2px}
 .nsrows,#rank,#noperows,#dnfrows{gap:0}
+#rank .tierhead{padding-top:16px}
 /* the duel afterthought: one optional tap, never a gate. It sits in the flow, in room of its
    own (a reserved lane under the duel, a band above the tab bar), so it covers nothing. */
 .reasonstrip{position:relative; flex:none; text-align:left;
@@ -404,6 +405,8 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .reasonstrip .rs-x::after{content:""; position:absolute; inset:-6px -4px -2px -2px}
 
 /* ---------- the stack rank ---------- */
+.tierhead{font-size:11.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--brass);
+  font-weight:600; padding:10px 2px 2px}
 .rowb.rank{padding:9px 11px}
 .rowb.rank .rn{font-family:var(--disp); font-weight:600; font-size:15px; color:var(--ink2);
   min-width:26px; text-align:center; font-variant-numeric:tabular-nums}
@@ -652,13 +655,21 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .asheard{margin-top:10px;font-size:13px;color:var(--ink2)}
 .asheard .morelink{color:var(--ink2);text-decoration:underline;text-underline-offset:3px;font-size:12.5px;padding:2px 0}
 .asheard p{margin-top:6px;line-height:1.5}
-/* a ranked book with no note yet: a faint outline quill at the row's end, a full 44px to the thumb */
-.quill{flex:none;display:grid;align-items:center;justify-items:end;width:44px;height:44px;margin:0 -2px 0 -13px;padding-right:5px;color:color-mix(in srgb,var(--ink2) 72%,transparent);transition:color .12s}
-.quill svg{display:block;stroke-width:1.5!important}
+/* the quill. One drawing, two states: outlined, or inked in (QUILL in app.js) */
+:is(.hollow,.inked){flex:none;fill:none;stroke:currentColor;stroke-width:1.4}
+:is(.hollow,.inked) .ink{fill:currentColor;fill-rule:evenodd;stroke:none}
+.inked{color:var(--brass)}
+/* it follows the title, held to its last word. Outlined it's a button, and its 44px reach past the
+   glyph: mostly to the right, in room the title leaves free, so a tap on the words still opens the book */
+.glued{white-space:nowrap}
+.mark{display:inline-block;position:relative;top:-1px;width:16px;height:16px;margin-left:6px;padding:0;vertical-align:middle;line-height:0}
+.mark svg{display:block}
+.quill{color:color-mix(in srgb,var(--ink2) 80%,transparent);transition:color .12s}
+.quill::after{content:"";position:absolute;top:-14px;left:-7px;width:46px;height:44px}
+:is(#rank,#noperows,#dnfrows) .t{padding-right:23px}
 .quill:active,.quill:focus-visible{color:var(--brass)}
 @media (hover:hover){ .quill:hover{color:var(--brass)} }
-/* and one that has it: the quill inked in by the title, the telling line under the author */
-.inked{display:inline-block;fill:var(--brass);margin-left:6px;vertical-align:-1px}
+/* the telling line, under the author */
 .rownote{font-family:var(--disp);font-style:italic;font-size:13.5px;line-height:1.35;color:var(--ink);margin-top:3px;text-wrap:pretty}
 .saywhy{padding:0 20px;font-family:var(--disp);font-style:italic;font-size:15px;color:var(--brass)}
 .notecta{display:flex;align-items:center;gap:14px;width:100%;margin-top:16px;padding:13px 16px;text-align:left;border-radius:var(--r);color:var(--brass);

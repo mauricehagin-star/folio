@@ -178,7 +178,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   await reset({ tab: 'you', tiers: RICH.tiers, notes: { circe: { text: 'I loved how lonely it was.', d: 1 } }, noteTaught: false });
   const q = await page.evaluate(() => [...document.querySelectorAll('#rank .rowb, #noperows .rowb')].map(r => +!!r.querySelector('[data-quill]')).join(''));
   check('quill on Loved and Fine rows without a note, and only those', q === '101111110', q);
-  await page.click('#rank .rowb:nth-of-type(1) [data-quill]').catch(() => page.click('[data-quill]')); await W(300);
+  await page.click('#rank [data-quill]'); await W(300);
   check('quill opens the note for that book; the first time says why we ask', /The Secret History/.test(await text('.notesheet h3').then(t => t.replace(/\w\S*/g, x => x[0].toUpperCase() + x.slice(1).toLowerCase()))) && /Why we ask\./.test(await text('.noteteach')));
   await page.click('.notesheet [data-mic]');
   const hear = t => page.evaluate(t => __SR.at(-1).onresult({ results: [Object.assign([{ transcript: t }], { isFinal: true })] }), t);
@@ -213,7 +213,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   check('file: opens from the Library with the taste title', rf.includes(await page.evaluate(() => S.tasteTitle)));
   const ev = await page.evaluate(() => { rebuildProfile(); return { leans: fileLeans().length, thr: fileThreads().length, ok: [...document.querySelectorAll('.filerow')].every(r => r.querySelector('small').textContent.trim().length > 8 && /[.\w]$/.test(r.querySelector('b').textContent)) }; });
   check('file: leans and threads, each with its evidence', ev.leans > 0 && ev.thr > 0 && ev.ok && /Going by .+(Secret History|Circe|Overstory|Stoner)/.test(rf), JSON.stringify(ev));
-  check('file: your words, quoted, with their counts', /I loved how lonely it was/.test(rf) && /On Circe\. Quoted for Never Let Me Go and 1 more\./.test(rf) && /I do triathlons/.test(rf));
+  check('file: your words, quoted, with their counts', /I loved how lonely it was/.test(rf) && /On Circe\.\s+Quoted for Never Let Me Go and 1 more\./.test(rf) && /I do triathlons/.test(rf));
   check('file: DNF, not-for-me and mutes in plain words', /You set down Piranesi\./.test(rf) && /Sapiens: not for you\./.test(rf) && /No more Yuval Noah Harari or Paulo Coelho\./.test(rf));
   check('file: on-device line; no scores, axes or percentages', /Your shelf, ranks and notes live on this device\. Book details and covers come from Open Library\./.test(rf) && !/%|axis|\b0\.\d/i.test(rf) && !BAD.test(rf));
   await page.click('.filesheet [data-w="circe"]'); await W(200); await page.click('.notesheet .sheetx'); check('file: a quote opens its note, and closing comes back', !!(await page.$('.filesheet')));

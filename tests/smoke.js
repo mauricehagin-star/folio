@@ -312,7 +312,7 @@ const FIX = {
   await page.click('[data-tab="you"]').catch(()=>{}); await page.waitForTimeout(500);
   const preShelf = await page.evaluate(() => rankAll().length);
   const victimTitle = await page.evaluate(() => BY[rankAll()[0]].title);
-  await page.locator('.rowb.rank').first().click(); await page.waitForTimeout(500);
+  await page.locator('.rowb.rank .covw').first().click();   // by its cover: the quill follows the title now, so a short one puts it mid-row await page.waitForTimeout(500);
   check('sheet offers Remove from shelf', !!(await page.$('#rmbook')));
   await page.click('#rmbook'); await page.waitForTimeout(500);
   check('remove from shelf shrinks the rank list', (await page.evaluate(() => rankAll().length)) === preShelf - 1);
