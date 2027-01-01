@@ -26,7 +26,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
     resetWhyState(); rebuildProfile(); render(); }, x);
   const keep = async () => { const t = await page.evaluate(() => [...document.querySelectorAll('.sheet, .toast')].map(e => e.innerText).join('\n')); copy.add(t); return t; };
   const rows = () => page.$$eval('.trow', r => r.map(x => ({ t: x.querySelector('.t').textContent, d: x.querySelector('[data-d][aria-pressed="true"]')?.dataset.d, own: x.querySelector('.owntog').getAttribute('aria-pressed') === 'true' })));
-  const settled = () => page.waitForFunction(() => { const h = document.querySelector('.sheet h2')?.textContent || ''; return h && !/Matching|One sec|Reading|Show us/.test(h); }, null, { timeout: 300000 });
+  const settled = () => page.waitForFunction(() => { const h = document.querySelector('.sheet h2')?.textContent || ''; return h && !/Matching|so far|One sec|Reading|Show us/.test(h); }, null, { timeout: 300000 });
   const photo = async (file, input = '#shelffile') => { if(input === '#shelffile') await page.click('#shelfb'); await page.setInputFiles(input, file);
     await settled(); await sleep(100); };
   const render = async (html, w, h) => { const g = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: 2 }); await g.setContent(html); const b = await g.screenshot(); await g.close(); return { name: 'p.png', mimeType: 'image/png', buffer: b }; };
@@ -75,7 +75,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   await page.locator('.trow', { has: page.locator('.t:text-is("Circe")') }).locator('[data-d="read"]').click(); await page.locator('.trow').first().locator('[data-d="skip"]').click(); const skipped = L[0].t;
   check('a list of finds offers another photo', await page.isVisible('#morephoto label:has-text("Add another photo")')); await keep();
   await page.setInputFiles('#morephoto input', await render(shelf('', '', MORE), 400, 560)); await page.waitForSelector('#morephoto .ocrbar'); await keep();
-  check('while it reads, the list stays up and nothing can be added yet', (await rows()).length === first && await page.isHidden('.sheetfoot') && /Reading the next photo/.test(await page.textContent('.triage h2')));
+  check('while it reads, the list stays up and what it has can go in already', (await rows()).length === first && await page.isVisible('#applyb') && /^Add \d+ books$/.test(await page.textContent('#applyb')) && /Still looking/.test(await page.textContent('#applyhint')) && /Reading the next photo/.test(await page.textContent('.triage h2')));
   await settled(); await sleep(150); L = await rows(); const TT = L.map(x => x.t); await keep();
   check('two photos, one list, no book twice', L.length >= first + 2 && new Set(TT).size === L.length && TT.filter(x => x === 'Circe').length === 1 && ['Dune', 'Beloved', 'Piranesi'].filter(x => TT.includes(x)).length >= 2, TT.join('|'));
   check('the sorting already done stays done', L.find(x => x.t === 'Circe').d === 'read' && L.find(x => x.t === skipped).d === 'skip' && L.slice(first).every(x => x.d === 'want' && x.own));

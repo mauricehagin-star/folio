@@ -2385,14 +2385,59 @@ async function fetchJacket(b, key){
   try { localStorage.setItem(DESC_KEY, JSON.stringify(cache)); } catch(e){}
   return b.desc;
 }
+/* One request that always ends: an answer, a failure, or ms gone by. The clock is raced as well
+   as the fetch aborted, because a phone's fetch has been known to ignore the abort. */
+async function olAsk(url, ms, signal){
+  const c = new AbortController(); let t, off;
+  const ends = new Promise((_, no) => {
+    t = setTimeout(() => { no(new Error("no answer in time")); c.abort(); }, ms);
+    off = () => { no(new DOMException("stopped", "AbortError")); c.abort(); };
+    if(signal?.aborted) off(); else signal?.addEventListener("abort", off);
+  });
+  const go = async () => { const r = await fetch(url, { signal: c.signal }); if(!r.ok) throw new Error("search " + r.status); return r.json(); };
+  try { return await Promise.race([go(), ends]); }
+  finally { clearTimeout(t); signal?.removeEventListener("abort", off); }
+}
+/* A batch of questions for Open Library: a few at a time, the pressing ones first, and the same
+   question asked once. get() gives the answer or throws; stop() ends whatever is still out.
+   When nothing has answered for a while the rest fail at once, so nobody waits on a dead line. */
+const OL_LANES = 4, OL_WAIT = 6000, OL_DRY = 8;
+function olRun(){
+  const seen = new Map(), line = [], ctl = new AbortController(), n = { asked: 0, ok: 0, dead: 0 };
+  let out = 0, dry = 0, armed = false;
+  const pump = () => {
+    while(out < OL_LANES && line.length){
+      const job = line.splice(line.reduce((b, j, i) => j.rank < line[b].rank ? i : b, 0), 1)[0];
+      if(ctl.signal.aborted || dry >= OL_DRY || navigator.onLine === false){ n.dead++; job.no(new Error("not asked")); continue; }
+      out++; n.asked++;
+      olAsk(job.url, OL_WAIT, ctl.signal).then(j => { dry = 0; n.ok++; job.ok(j); }, e => {
+        dry++;
+        if(!job.again && dry < OL_DRY / 2 && !ctl.signal.aborted){ job.again = true; job.rank += 3; line.push(job); }   // once more, after the others
+        else { n.dead++; job.no(e); }
+      }).finally(() => { out--; pump(); });
+    }
+  };
+  return {
+    n, signal: ctl.signal,
+    get(url, rank = 0){
+      const old = seen.get(url);
+      if(old){ old.job.rank = Math.min(old.job.rank, rank); return old.p; }
+      const job = { url, rank }, p = new Promise((ok, no) => Object.assign(job, { ok, no }));
+      seen.set(url, { job, p });
+      p.catch(() => { if(!armed) seen.delete(url); });   // missed while the photo was still being read: worth asking again
+      line.push(job); pump();
+      return p;
+    },
+    arm(){ armed = true; dry = 0; },
+    stop(){ ctl.abort(); pump(); },
+  };
+}
 let searchCtl = null;
-async function olSearch(q, {limit = 20, rank = true} = {}){
-  if(searchCtl) searchCtl.abort();
-  searchCtl = new AbortController();
+/* run: part of a batch, which has its own limits; otherwise a new search replaces the last one. */
+async function olSearch(q, {limit = 20, rank = true, run = null} = {}){
   const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${OL_FIELDS}&limit=${limit}`;
-  const r = await fetch(u, { signal: searchCtl.signal });
-  if(!r.ok) throw new Error("search " + r.status);
-  const j = await r.json();
+  if(!run){ if(searchCtl) searchCtl.abort(); searchCtl = new AbortController(); }
+  const j = await (run ? run.get(u) : olAsk(u, 15000, searchCtl.signal));
   const docs = (j.docs || []).filter(d => d.title && d.author_name), shelf = localSearch(q);
   const books = realFirst(docs, shelf).map(d => { const b = olToBook(d); if(rank && knockoff(d, [...docs, ...shelf])) b.knock = true; return b; });
   return rank ? rankResults(books, q) : books;
@@ -2827,34 +2872,46 @@ function triageSheet(opts){
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button>
     <div class="inner"><span class="kicker">${esc(opts.kicker)}</span>
       <h2 class="h-display">${esc(opts.title)}</h2>
+      <div class="ocrbar lookbar" aria-hidden="true" hidden><i></i></div>
+      <p class="muted" id="seenline" role="status"></p>
       <p class="muted triagesay" hidden>What is each one to you? Skip any we got wrong.</p>
       <div class="markall" hidden><span>Mark all</span>
         <button class="chip" id="readall" aria-pressed="false">Read it</button><button class="chip" id="wantall" aria-pressed="false">Want to</button></div>
       <div class="rows" id="found"></div>
       <p class="muted" id="missline"></p>
       <div id="morephoto"></div>
+      <p class="muted ranline" id="ranline"></p>
     </div>
     <div class="sheetfoot" hidden><p class="muted" id="applyhint"></p><button class="btn" id="applyb"></button></div>`;
   const items = [], $ = q => d.querySelector(q), found = $("#found");
+  let looking = false, added = 0;   // more may still come in; books already added from this sheet
   const settled = it => it.already;   // read already: only the ownership is still a question
   const drop = its => its.forEach(it => { if(it.fresh && !known(it.id) && !S.owned[it.id]){ delete S.extra[it.id]; delete BY[it.id]; } });
   const shut = () => { veil.remove(); d.remove(); };
-  $(".sheetx").onclick = () => { shut(); drop(items); };
+  const left = () => items.filter(it => !it.done);
+  /* Closing is never a question, but it always says what came of it. */
+  $(".sheetx").onclick = () => {
+    const n = open().filter(it => it.dest !== "skip").length, said = added ? n && `Only the first ${added === 1 ? "one was" : added + " were"} added.` : (items.length || looking) && "Nothing added.";
+    shut(); drop(left());
+    if(said) toast(said);
+  };
   app.append(veil, d);
-  const open = () => items.filter(it => !settled(it));
+  const open = () => left().filter(it => !settled(it));
   const changes = it => settled(it) ? it.own !== !!S.owned[it.id] : it.dest !== "skip";
   const sync = () => {
-    for(const it of items){
+    for(const it of left()){
       it.row.classList.toggle("off", !settled(it) && it.dest === "skip");
       it.row.querySelectorAll("[data-d]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.d === it.dest)));
       it.row.querySelector(".owntog").setAttribute("aria-pressed", String(it.own));
     }
     const live = open().filter(it => it.dest !== "skip"), n = live.length, rest = live.filter(it => it.dest !== "now");
     for(const [k, q] of [["read", "#readall"], ["want", "#wantall"]]) $(q).setAttribute("aria-pressed", String(rest.length > 0 && rest.every(it => it.dest === k)));
-    $("#applyb").textContent = n ? `Add ${n} book${n > 1 ? "s" : ""}` : "Done";
-    $("#applyhint").textContent = !live.some(it => it.dest === "read") ? "" : opts.stars ? "Your stars set the first order." : "Read books join as Fine. Duels sort them after.";
+    $("#applyb").textContent = n ? `Add ${n} ${added ? "more" : n > 1 ? "books" : "book"}` : "Done";
+    $("#applyhint").textContent = looking || added && n ? [added && n ? `${n} more found.` : "", looking ? "Still looking\u2026" : ""].filter(Boolean).join(" ") : !live.some(it => it.dest === "read") ? "" : opts.stars ? "Your stars set the first order." : "Read books join as Fine. Duels sort them after.";
   };
   // a row someone skipped was skipped for a reason, and a book that's open is neither read nor wanted: "all" leaves both alone
+  const foot = () => { $(".sheetfoot").hidden = !added && !left().some(changes) && !open().length; };
+  const sorting = () => { if(open().length){ $(".triagesay").hidden = false; $(".markall").hidden = open().length < 2; } else if(added) $(".triagesay").hidden = $(".markall").hidden = true; };
   const markAll = k => { open().forEach(it => { if(it.dest !== "skip" && it.dest !== "now") it.dest = k; }); sync(); };
   $("#readall").onclick = () => markAll("read");
   $("#wantall").onclick = () => markAll("want");
@@ -2868,19 +2925,41 @@ function triageSheet(opts){
       if(S.saved.includes(id)) return;
       leaveLists(id); S.saved.push(id); S.savedMeta[id] = { d: Date.now(), m: opts.from };
     });
-    items.forEach(it => { if(settled(it) || it.dest !== "skip") setOwned(it.id, it.own); });
-    drop(items);
+    const stay = looking && live.some(it => it.dest !== "skip");   // more on the way: these go in now, and the list stays up for the rest
+    left().forEach(it => {
+      if(!settled(it) && it.dest === "skip") return;
+      setOwned(it.id, it.own);
+      if(stay && !settled(it)){
+        it.done = true; it.row.classList.add("done");
+        it.row.querySelector(".seg").outerHTML = `<div class="sub offnote">${{ read: "On your shelf", now: "In Reading", want: "Saved" }[it.dest]} \u2713</div>`;
+        it.row.querySelector(".owntog").remove();
+      }
+    });
+    const before = added; added += read.length + later.length + now.length;
+    if(!stay) drop(left());
     if(opts.stars) S.grImported = true;
-    rebuildProfile(); refreshTasteTitle(); persist(); shut();
+    rebuildProfile(); refreshTasteTitle(); persist(); if(stay){ sorting(); sync(); } else shut();
     const said = [read.length && `${read.length} on your shelf`, later.length && `${later.length} saved`, now.length && `${now.length} in Reading`].filter(Boolean).join(", ");
     opts.after?.({ read: read.length, want: later.length, now: now.length });
-    toast(said ? said + "." : "Nothing added.");   // after the repaint, which clears toasts
+    if(said || !before) toast(said ? said + "." : "Nothing added.");   // after the repaint, which clears toasts
   };
   return {
     d, get live(){ return d.isConnected; }, has: id => items.some(it => it.id === id), count: () => items.length, titles: () => items.map(it => BY[it.id].title),
     title: t => { $("h2").textContent = t; },
     miss: t => { $("#missline").textContent = t; },
-    more: got => { const at = $("#morephoto"); at.innerHTML = ""; if(got) photoPick(at, "Add another photo", "ghost", got); },
+    seen: t => { $("#seenline").textContent = t; },
+    ran: t => { $("#ranline").textContent = t; },
+    /* While books are still coming in, the button is there from the first one. */
+    look(on){ looking = on; if(items.length) this.ready(); },
+    bar(p){ const b = $(".lookbar"); b.hidden = p === null; b.firstElementChild.style.width = Math.round((p || 0) * 100) + "%"; },
+    /* One that turned out to be another book. Once the reader has touched it, it's theirs. */
+    take(id){
+      const i = items.findIndex(it => it.id === id), it = items[i];
+      if(!it || it.done || it.touched) return false;
+      items.splice(i, 1); it.row.remove(); drop([it]); if(looking) this.ready();
+      return true;
+    },
+    more: (got, label = "Add another photo") => { const at = $("#morephoto"); at.innerHTML = ""; if(got) photoPick(at, label, "ghost", got); },
     add(it){
       const b = BY[it.id];
       if(!b || this.has(it.id)) return;
@@ -2897,15 +2976,13 @@ function triageSheet(opts){
         ${note ? `<div class="sub offnote">${esc(note)}</div>` : ""}
         ${it.already ? "" : `<div class="seg" role="group" aria-label="${esc(b.title)}">${DEST.map(([k, t]) => `<button data-d="${k}">${t}</button>`).join("")}</div>`}
         <button class="owntog">${HOME_SVG}<span>On your shelf at home</span></button></div>`;
-      row.querySelectorAll("[data-d]").forEach(x => x.onclick = () => { it.dest = x.dataset.d; sync(); });
-      row.querySelector(".owntog").onclick = () => { it.own = !it.own; sync(); };
-      items.push(it); found.appendChild(row); sync();
+      row.querySelectorAll("[data-d]").forEach(x => x.onclick = () => { it.dest = x.dataset.d; it.touched = true; sync(); });
+      row.querySelector(".owntog").onclick = () => { it.own = !it.own; it.touched = true; sync(); };
+      items.push(it); found.appendChild(row); if(looking) this.ready(); else sync();
     },
     ready(){
-      if(!items.length) return;
-      if(open().length){ $(".triagesay").hidden = false; $(".markall").hidden = open().length < 2; }
-      $(".sheetfoot").hidden = !items.some(changes) && !open().length;
-      sync();
+      if(!items.length){ $(".sheetfoot").hidden = $(".triagesay").hidden = $(".markall").hidden = true; return; }
+      sorting(); foot(); sync();
     },
   };
 }
@@ -3453,19 +3530,19 @@ function goodreadsFlow(text, afterApply){
 /* One listed line, matched. Our own shelves answer first, offline included; Open Library only
    sees what we don't carry. A search engine always answers with something, so only a result
    that is this title counts. */
-async function matchLine(ln){
+async function matchLine(ln, run = olRun()){
   const own = localMatch(ln.title, ln.author);
   if(own) return { id: own.id, fresh: false };
-  const hit = (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6 })).find(x => isAsked(x, ln.title, ln.author));
+  const hit = (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6, run })).find(x => isAsked(x, ln.title, ln.author));
   return hit ? adoptNew(hit) : null;
 }
 async function confirmList(lines, afterApply){
   const n = lines.length;
   const t = triageSheet({ kicker:"Your list", title:`Checking ${n} title${n > 1 ? "s" : ""} against the stacks…`, from:"your list", after: afterApply });
-  const misses = [];
+  const misses = [], run = olRun();
   for(const ln of lines){
     let got = null;
-    try { got = await matchLine(ln); } catch(e){ if(e.name === "AbortError") return; }
+    try { got = await matchLine(ln, run); } catch(e){}
     if(!t.live) return;
     if(got) t.add(got); else misses.push(ln.title);
   }
@@ -3498,17 +3575,32 @@ async function loadPhoto(file){
   finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 const breath = () => new Promise(r => setTimeout(r));   // let the sheet paint between the heavy steps
+/* A phone gives a page only so much canvas, and past that it hands back blank ones without a
+   word. So every canvas is on a list, their sizes are added up before a new one is made, and
+   sweep() empties all but the ones still needed: waiting for the garbage collector is too late. */
+const PX_MAX = 13e6, PHOTO_PX = 5.5e6, PX = { now: 0, peak: 0, live: new Set() };
 function blank(w, h, paint){
-  const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
+  w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+  if(PX.now + w * h > PX_MAX) throw new Error("no room for the canvas");
+  const c = document.createElement("canvas"); c.width = w; c.height = h;
+  PX.live.add(c); PX.now += w * h; PX.peak = Math.max(PX.peak, PX.now);
   const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high";
   if(paint){ g.fillStyle = paint; g.fillRect(0, 0, c.width, c.height); }
   return [c, g];
 }
-function fitted(im, side){
-  const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height, k = Math.min(1, side / Math.max(w, h));
-  const [c, g] = blank(w * k, h * k); g.drawImage(im, 0, 0, c.width, c.height);
-  return c;
+function free(c){ if(PX.live.delete(c)){ PX.now -= c.width * c.height; c.width = c.height = 0; } }
+const sweep = (...keep) => PX.live.forEach(c => { if(!keep.includes(c)) free(c); });
+/* A picture was drawn here. Nothing but clear pixels means the phone didn't really do it. */
+function drawn(c, g){
+  for(const y of [.2, .5, .8]) for(const x of [.2, .5, .8]) if(g.getImageData(Math.floor(c.width * x), Math.floor(c.height * y), 1, 1).data[3]) return c;
+  throw new Error("the canvas came back empty");
 }
+function fitted(im, side, area = PHOTO_PX){
+  const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height, k = Math.min(1, side / Math.max(w, h), Math.sqrt(area / (w * h)));
+  const [c, g] = blank(w * k, h * k); g.drawImage(im, 0, 0, c.width, c.height);
+  return drawn(c, g);
+}
+const SMALLER = [1, .7, .5];   // what didn't fit is tried again at these sizes
 /* The same picture in one color of light. Red on black and white on orange vanish in gray and stand out here. */
 function oneColor(c, ch){
   const [o, g] = blank(c.width, c.height), px = c.getContext("2d").getImageData(0, 0, c.width, c.height), a = px.data;
@@ -3526,6 +3618,7 @@ const LEAN = 30;   // degrees either way
 function survey(c){
   const s = fitted(c, 1100), w = s.width, h = s.height, a = s.getContext("2d").getImageData(0, 0, w, h).data, G = new Float32Array(w * h);
   for(let i = 0; i < G.length; i++) G[i] = .3 * a[4 * i] + .59 * a[4 * i + 1] + .11 * a[4 * i + 2];
+  free(s);
   return { G, w, h, k: w / c.width };
 }
 /* Rows of books are full of upright edges; the boards and gaps between them have next to none. */
@@ -3599,6 +3692,7 @@ function spineStrips(row){
       t = Math.abs(t) / n; if(t > 7 && t > .6 * all / n) B[x] += Math.min(1, t / 14) / BLOCKS / 3;
     }
   }
+  free(s);
   const sum = B.map((v, x) => v + .6 * ((B[x - 1] || 0) + (B[x + 1] || 0))), R = Math.max(4, Math.round(w * .006)), slim = w * .013, edges = [];
   for(let x = 2; x < w - 2; x++){
     if(sum[x] <= .5 || sum.subarray(Math.max(0, x - R), x + R + 1).some((v, j) => v > sum[x])) continue;
@@ -3610,11 +3704,11 @@ function spineStrips(row){
 }
 /* One spine laid on its side, top edge at the left, about STRIP_H tall. */
 const STRIP_H = 100;
-function layFlat(row, [a, b]){
+function layFlat(row, [a, b], size = 1){
   const p = Math.min(8, (b - a) * .06); a = Math.max(0, a - p); b = Math.min(row.width, b + p);
-  const k = Math.min(2, STRIP_H / (b - a)), [c, g] = blank(row.height * k, (b - a) * k);
+  const k = Math.min(2, STRIP_H / (b - a)) * size, [c, g] = blank(row.height * k, (b - a) * k);
   g.setTransform(0, -k, k, 0, 0, b * k); g.drawImage(row, 0, 0);
-  return { c, k, b };
+  return { c: drawn(c, g), k, b };
 }
 /* Just the letters, dark on white, whatever colors they were printed in: how far each pixel is
    from the color of the spine around it, minus every piece that can't be a letter (the edges of
@@ -3715,74 +3809,131 @@ const SPINE_LOOKS = [[-1, "11", "0", 1.5], [0, "6", "2"], [1, "11", "0"]];
 const wordWorth = ws => ws.reduce((s, w) => s + (w.c >= 75 && w.n.length > 2 && lexicon().has(w.n) ? w.n.length : 0), 0);
 const surely = ws => wordWorth(ws) + ws.reduce((s, w) => s + (w.c >= 75 && w.n.length > 3 ? w.n.length * w.c / 300 : 0), 0);   // names and odd titles count too, for which way is up
 const MORE_LOOKS = [[1, "11", "2"], [-1, "11", "0"], [-1, "6", "0"]];   // [color or -1 for all, page model, threshold]
+const READ_MS = 45000, LOAD_MS = 120000;   // one piece, and the reader itself (11 MB the first time)
 /* The photo's words, as one list per way of holding it that turned out to say something:
    {deg, words}. Upright is the picture as it is, a screenshot or a cover; 270 is a row of spines
    read top to bottom, 90 bottom to top, each in the row's own measure (x along the spine, y
-   across the shelf). One worker, one piece at a time, so a phone keeps breathing. */
-async function ocrPhoto(im, onStep, live = () => true){
-  const T = await loadTesseract(), V = new URL("vendor", location.href).href;
-  let done = 0, todo = 1, shown = 0;
-  const worker = await T.createWorker("eng", 1, { workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang" });
-  const tick = () => { done++; shown = Math.max(shown, Math.min(1, done / todo)); onStep(shown); };
-  const read = async (c, psm, how) => {
-    await worker.setParameters({ tessedit_pageseg_mode: psm, thresholding_method: how, debug_file: "/dev/null" });
-    const { data } = await worker.recognize(c, {}, { text: false, blocks: true });
-    return passWords(data);
+   across the shelf). One photo, one worker, one piece at a time, so a phone keeps breathing.
+   The list also carries .seen, how many books stand there as far as we can tell (0: can't say),
+   and .ran, what the phone managed: pieces read, the widest picture, pieces redone smaller and lost. */
+let OCR_TURN = Promise.resolve();
+function ocrPhoto(...a){ const p = OCR_TURN.then(() => ocrOne(...a)); OCR_TURN = p.catch(() => {}); return p; }
+async function ocrOne(im, onStep, live = () => true, onSpine = () => {}){
+  const ran = { tiles: 0, px: 0, small: 0, lost: 0 }, V = new URL("vendor", location.href).href;
+  const closed = new Error("closed"), slow = new Error("the reader stopped answering");
+  /* whatever the reader is asked, this ends: with the answer, out of time, or when the sheet closes */
+  const ends = (p, ms) => new Promise((ok, no) => {
+    const t0 = Date.now(), t = setInterval(() => { if(!live()) no(closed); else if(Date.now() - t0 > ms) no(slow); }, 200);
+    p.then(ok, no).finally(() => clearInterval(t));
+  });
+  let worker = null, redo = 0;
+  const hire = async () => {
+    try { worker = await ends(loadTesseract().then(T => T.createWorker("eng", 1, { workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang" })), LOAD_MS); }
+    catch(e){ if(e !== closed) e.reader = true; throw e; }
   };
-  const looks = async (way, c) => { for(const [ch, psm, how] of MORE_LOOKS){ way.words.push(...await read(ch < 0 ? c : oneColor(c, ch), psm, how)); tick(); } return way; };
-  try {
-    todo = 40;   // a guess, until the spines are counted
-    const whole = fitted(im, PHOTO_W), view = deg => deg ? quarterTurn(whole, deg) : whole, flat = async deg => ({ deg, flat: true, words: await read(view(deg), "11", "2") });   // sparse text, local threshold: print of every color
-    const ways = [], up = await flat(0), straight = wordWorth(up.words); tick();
-    let sides = 0;
-    if(straight >= 12) for(const deg of [270, 90]){ sides += wordWorth((await flat(deg)).words); tick(); }
-    if(straight >= FLAT_WORTH && sides < straight * .4){ todo = done + MORE_LOOKS.length; return [await looks(up, whole)]; }   // a list, a cover or a pile: nothing here stands on a shelf
-    if(straight >= 12 && straight >= sides * .4) ways.push(await looks(up, whole));
-    const photo = fitted(im, SHELF_W), map = survey(photo), rows = [];
-    for(const [y0, y1] of shelfRows(map)){
-      await breath();
-      const row = straighten(photo, y0 / map.k, y1 / map.k, leanAlong(map, y0, y1));
-      rows.push({ row, strips: spineStrips(row) });
+  let done = 0, todo = 1, shown = 0;
+  const step = p => { shown = Math.max(shown, Math.min(1, p)); onStep(shown); }, tick = () => step(++done / todo);
+  const read = async (c, psm, how) => {
+    try {
+      const png = await ends(new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error("the canvas came back empty")), "image/png")), READ_MS);
+      if(!worker) await hire();
+      await ends(worker.setParameters({ tessedit_pageseg_mode: psm, thresholding_method: how, debug_file: "/dev/null" }), READ_MS);
+      return passWords((await ends(worker.recognize(png, {}, { text: false, blocks: true }), READ_MS)).data);
+    } catch(e){
+      if(e === slow){ worker?.terminate(); worker = null; if(++redo > 2) e.reader = true; }   // a reader that ran out of memory never says so: start over with a new one
+      throw e;
     }
-    todo = done + rows.reduce((s, r) => s + r.strips.length, 0);
-    for(const { row, strips } of rows){
+  };
+  /* Do it, and if the phone can't, do it smaller. null when even that didn't work. */
+  const fit = async (job, ...keep) => {
+    for(const size of SMALLER){
+      try { const got = await job(size); if(size < 1) ran.small++; return got; }
+      catch(e){ if(e === closed || e.reader) throw e; await breath(); }
+      finally { sweep(...keep); }
+    }
+    ran.lost++; return null;
+  };
+  /* the whole picture, turned, in the looks asked for */
+  const flat = (deg, looks) => fit(async size => {
+    const w = fitted(im, PHOTO_W * size), c = deg ? quarterTurn(w, deg) : w, words = [], side = Math.max(c.width, c.height);
+    if(deg) free(w);
+    for(const [ch, psm, how] of looks){ const o = ch < 0 ? c : oneColor(c, ch); words.push(...await read(o, psm, how)); if(o !== c) free(o); tick(); }
+    ran.tiles++; ran.px = Math.max(ran.px, side);
+    return words;
+  }).then(words => ({ deg, flat: true, words: words || [] }));
+  const FIRST = [[-1, "11", "2"]];   // sparse text, local threshold: print of every color
+  const more = async way => { way.words.push(...(await flat(way.deg, MORE_LOOKS)).words); return way; };
+  /* One spine, read every way it takes. */
+  const spine = async (row, strip, size) => {
+    const { c, k, b } = layFlat(row, strip, size), ink = inkOf(c);
+    if(ink.n < 4) return { words: [] };
+    const sq = squareUp(ink.c), clean = squared(ink.c, sq), W = clean.c.width, H = clean.c.height, id = ++STRIP_NO, words = [];
+    free(ink.c);
+    // words come back in the strip's measure; put them where they are in the row
+    const place = (ws, turned) => ws.map(w => {
+      const mid = (w.x0 + w.x1) / 2, [x, y] = clean.back(turned ? W - mid : mid, turned ? H - w.y : w.y), half = (w.x1 - w.x0) / 2, X = (turned ? -x : x) / k, U = b - y / k;
+      return { ...w, x0: X - half / k, x1: X + half / k, y: turned ? U : -U, h: w.h / k, strip: id };
+    });
+    const over = halfTurn(clean.c), a = await read(clean.c, "11", "0"), z = await read(over, "11", "0"), turned = surely(z) > surely(a);
+    words.push(...place(turned ? z : a, turned));
+    const real = squared(c, sq).c, seen = turned ? halfTurn(real) : real, sharp = turned ? over : clean.c;
+    const mute = ![...a, ...z].some(w => w.c >= 60 && w.n.length > 2);   // not a word either way up: one more try, in color, and on
+    for(const [ch, psm, how, zoom = 1] of mute ? SPINE_LOOKS.slice(1, 2) : SPINE_LOOKS){
+      const src = ch < 0 ? sharp : oneColor(seen, ch), big = zoom === 1 ? src : quarterTurn(src, 0, zoom), ws = await read(big, psm, how);
+      if(big !== sharp) free(big);
+      words.push(...place(ws.map(w => ({ ...w, x0: w.x0 / zoom, x1: w.x1 / zoom, y: w.y / zoom, h: w.h / zoom })), turned));
+    }
+    // a thick book may carry a name straight across its spine
+    if(b - strip[0] > row.width * .03){
+      const over = await read(quarterTurn(c, 90, 1.5), "6", "2");
+      words.push(...over.filter(w => w.c >= 60).map(w => { const x = w.y / 1.5 / k, h = w.h / 1.5 / k, X = turned ? -x : x, U = strip[0] + (w.x0 + w.x1) / 3 / k; return { ...w, x0: X - h / 2, x1: X + h / 2, y: turned ? U : -U, h, strip: id, across: true }; }));
+    }
+    return { words, turned };
+  };
+  const all = async () => {
+    todo = 40;   // a guess, until the spines are counted
+    const ways = [], up = await flat(0, FIRST), straight = wordWorth(up.words);
+    let sides = 0;
+    if(straight >= 12) for(const deg of [270, 90]) sides += wordWorth((await flat(deg, FIRST)).words);
+    if(straight >= FLAT_WORTH && sides < straight * .4){ todo = done + MORE_LOOKS.length; return [await more(up)]; }   // a list, a cover or a pile: nothing here stands on a shelf
+    if(straight >= 12 && straight >= sides * .4) ways.push(await more(up));
+    /* the big copy of the photo; a smaller one each time the phone refuses */
+    let photo = null, map = null, tries = 0, seen = 0;
+    const open = () => { while(tries < SMALLER.length){ sweep(); try { photo = fitted(im, SHELF_W * SMALLER[tries++]); map = survey(photo); return true; } catch(e){} } return false; };
+    const rows = open() ? shelfRows(map) : [], from = shown;
+    for(let r = 0; r < rows.length; r++){
+      await breath();
+      let row = null, strips = [];
+      do try { sweep(photo); row = straighten(photo, rows[r][0] / map.k, rows[r][1] / map.k, leanAlong(map, ...rows[r])); strips = spineStrips(row); break; } catch(e){ row = null; } while(open());
+      if(!row) break;
+      ran.px = Math.max(ran.px, photo.width, photo.height);
       const down = { deg: 270, words: [] }, rise = { deg: 90, words: [] };
-      for(const strip of strips){
-        if(!live()) return [];
+      for(let i = 0; i < strips.length; i++){
         await breath();
-        const { c, k, b } = layFlat(row, strip), ink = inkOf(c);
-        if(ink.n >= 4){
-          STRIP_NO++;
-          const sq = squareUp(ink.c), clean = squared(ink.c, sq), W = clean.c.width, H = clean.c.height, id = STRIP_NO;
-          // words come back in the strip's measure; put them where they are in the row
-          const place = (ws, turned) => ws.map(w => {
-            const mid = (w.x0 + w.x1) / 2, [x, y] = clean.back(turned ? W - mid : mid, turned ? H - w.y : w.y), half = (w.x1 - w.x0) / 2, X = (turned ? -x : x) / k, U = b - y / k;
-            return { ...w, x0: X - half / k, x1: X + half / k, y: turned ? U : -U, h: w.h / k, strip: id };
-          });
-          const a = await read(clean.c, "11", "0"), z = await read(halfTurn(clean.c), "11", "0"), turned = surely(z) > surely(a), way = turned ? rise : down;
-          way.words.push(...place(turned ? z : a, turned));
-          const real = squared(c, sq).c, seen = turned ? halfTurn(real) : real;
-          const sharp = turned ? halfTurn(clean.c) : clean.c;
-          const mute = ![...a, ...z].some(w => w.c >= 60 && w.n.length > 2);   // not a word either way up: one more try, in color, and on
-          for(const [ch, psm, how, zoom = 1] of mute ? SPINE_LOOKS.slice(1, 2) : SPINE_LOOKS){
-            const src = ch < 0 ? sharp : oneColor(seen, ch), ws = await read(zoom === 1 ? src : quarterTurn(src, 0, zoom), psm, how);
-            way.words.push(...place(ws.map(w => ({ ...w, x0: w.x0 / zoom, x1: w.x1 / zoom, y: w.y / zoom, h: w.h / zoom })), turned));
-          }
-          // a thick book may carry a name straight across its spine
-          if(b - strip[0] > row.width * .03){
-            const over = await read(quarterTurn(c, 90, 1.5), "6", "2");
-            way.words.push(...over.filter(w => w.c >= 60).map(w => { const x = w.y / 1.5 / k, h = w.h / 1.5 / k, X = turned ? -x : x, U = strip[0] + (w.x0 + w.x1) / 3 / k; return { ...w, x0: X - h / 2, x1: X + h / 2, y: turned ? U : -U, h, strip: id, across: true }; }));
-          }
-        }
-        tick();
+        if(!live()) throw closed;
+        let got = null;
+        try { got = await fit(size => spine(row, strips[i], size), photo, row); }
+        catch(e){ if(e === closed || !e.reader || !(ways.length + down.words.length + rise.words.length)) throw e; r = rows.length; break; }   // the reader gave out: keep what it read
+        if(got?.words.length){ (got.turned ? rise : down).words.push(...got.words); onSpine(got.words); }
+        if(got && "turned" in got) ran.tiles++;
+        if(got?.words.some(SPINE_SAID)) seen++;
+        step(from + (1 - from) * (r + (i + 1) / strips.length) / rows.length);
       }
       for(const w of [down, rise]) if(wordWorth(w.words) >= 6) ways.push(w);
     }
-    if(!ways.length) for(const deg of [270, 90, 180]){ const w = await flat(deg); tick(); if(wordWorth(w.words) >= 6) ways.push(await looks(w, view(deg))); }   // no shelf we could find: the whole picture, every way up
-    if(!ways.length && straight >= 6) ways.push(await looks(up, whole));
-    return ways.sort((a, z) => wordWorth(z.words) - wordWorth(a.words));
-  } finally { worker.terminate(); }
+    if(tries > 1) ran.small++;
+    const stood = ways.some(w => !w.flat);
+    if(!ways.length) for(const deg of [270, 90, 180]){ const w = await flat(deg, FIRST); if(wordWorth(w.words) >= 6) ways.push(await more(w)); }   // no shelf we could find: the whole picture, every way up
+    if(!ways.length && straight >= 6) ways.push(await more(up));
+    ways.sort((a, z) => wordWorth(z.words) - wordWorth(a.words));
+    return Object.assign(ways, { seen: stood ? seen : 0 });
+  };
+  try { return Object.assign(await all(), { ran }); }
+  catch(e){ if(e === closed) return Object.assign([], { ran }); e.ran = ran; throw e; }
+  finally { sweep(); worker?.terminate(); }
 }
+/* A strip counts as a book when it says something: gaps between books and bits of board don't. */
+const SPINE_SAID = w => w.c >= 60 && w.n.length > 2;
 
 /* ---- from words to books ---- */
 const SMALL_WORDS = new Set(["the","a","an","of","and","or","to","in","on","for","as","at","is","it","by","with","from","not"]);
@@ -3931,22 +4082,16 @@ function spineNames(words, taken){
     if(b.y > a.y + a.h * .5 && beside(a, b, 1.9) && a.x0 < b.x1 && b.x0 < a.x1 && Math.max(a.h, b.h) < 1.6 * Math.min(a.h, b.h)) push(a, b, rank(a, b));
   return out.filter(x => x.rank > .5).sort((a, z) => z.rank - a.rank);
 }
-const OL_LIGHT = "key,title,author_name,ratings_count,editions,editions.title";
+const OL_LIGHT = "key,title,author_name,ratings_count,first_publish_year,cover_i";   // enough to match a book and to show it
+const OL_NAMES = OL_LIGHT + ",editions,editions.title";   // and the name of the edition it found: Open Library takes seconds over these, so only for a few
+const olUrl = (q, fields, limit) => `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${fields}&limit=${limit}`;
+const realDocs = j => { const docs = (j.docs || []).filter(x => x.title && x.author_name); return docs.filter(x => !knockoff(x, docs)); };   // a guide to the book is not the book on the shelf
 /* Open Library, asked quietly: no shared abort, three tries, and a throw only if it never answered. */
 async function olDocs(q, fields = OL_LIGHT, limit = 100){
-  const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${fields}&limit=${limit}`;
   for(let go = 0; ; go++){
-    try {
-      const r = await fetch(u, AbortSignal.timeout ? { signal: AbortSignal.timeout([5000, 8000, 12000][go]) } : {});
-      if(!r.ok) throw new Error("search " + r.status);
-      const docs = ((await r.json()).docs || []).filter(x => x.title && x.author_name);
-      return docs.filter(x => !knockoff(x, docs));   // a guide to the book is not the book on the shelf
-    } catch(e){ if(go > 1 || navigator.onLine === false) throw e; }
+    try { return realDocs(await olAsk(olUrl(q, fields, limit), OL_WAIT)); }
+    catch(e){ if(go > 1 || navigator.onLine === false) throw e; }
   }
-}
-async function inTurns(list, n, fn){
-  const q = [...list];
-  await Promise.all(Array.from({ length: n }, async () => { while(q.length) await fn(q.shift()); }));
 }
 const docBook = (x, author) => ({ title: x.title, author, ratings_count: x.ratings_count || 0, doc: x });
 const theBookItself = b => !NOT_THE_BOOK.test(b.title) && !isCompanion(b) && !isCompilation(b);
@@ -3971,7 +4116,7 @@ async function soleBook(docs, words, get){
   if(!top) return null;
   const long = spineTitle(top.b.title).filter(w => !SMALL_WORDS.has(w)).length > 2, rivals = all.filter(b => name(b) === name(top.b) && !b.doc.author_name.some(a => authorKey({ author: a }) === authorKey(top.b)));
   if(rivals.length && !(long && top.b.ratings_count >= 20 && rivals.every(b => b.ratings_count * 20 < top.b.ratings_count))) return null;
-  if(!long && name(top.b).split(" ").length === 2 && (await get(`author:"${name(top.b)}"`, 100)).length) return null;   // two words on their own may be the writer's name
+  if(!long && name(top.b).split(" ").length === 2 && (await get(`author:"${name(top.b)}"`, 100))?.length !== 0) return null;   // two words on their own may be the writer's name
   return top;
 }
 /* What to ask about the spines still unnamed: each row's own words, then everything on the
@@ -3999,42 +4144,78 @@ function spineAsks(words, taken){
   }).filter(x => x.asks.length && x.worth > 4).sort((a, z) => z.worth - a.worth).map(x => x.asks);
 }
 const ASK_SPINES = 30, ASK_NAMES = 16;
+/* A batch's answers as records to match against. null when it never answered, so that "nobody
+   has heard of it" and "nobody picked up" stay two different things. */
+const docsFrom = run => async (q, n, rank, fields = OL_LIGHT) => { try { return realDocs(await run.get(olUrl(q, fields, n), rank)); } catch(e){ return null; } };
+/* One spine's questions, best first, until an answer fits. Every spine's first question goes
+   out before anybody's second. */
+async function askSpine(qs, words, get, live, found, sole = () => {}){
+  const near = []; let whole = false;   // a title read whole, if not its writer
+  const fits = async (docs, rank) => {
+    const named = docs.map(x => docMatch(x, words)).filter(Boolean);
+    if(named.length) found(named);
+    if(named.some(c => !c.m.gone)) return true;
+    const one = await soleBook(docs, words, (q, n) => get(q, n, rank)); if(one){ sole(one); whole = true; }
+    return false;
+  };
+  for(let i = 0; i < qs.length && i < 5; i++){
+    if(!live()) return;
+    const docs = await get(qs[i], 40, i), l = qs[i].split(" ");
+    if(!docs) continue;
+    if(!docs.length && l.length > 2 && i < 2) qs.push(l.slice(0, -1).join(" "), l.slice(1).join(" "));   // one misread word at either end finds nothing
+    if(await fits(docs, i)) return;
+    if(docs.length) near.push([qs[i], docs]);
+  }
+  /* A translation is filed under its first language, and only the edition has the name on the spine. */
+  for(const [q, docs] of near.slice(0, 2)){
+    if(whole || !live()) return;
+    const more = await get(q, 10, 7, OL_NAMES);
+    if(more?.some(x => docTitles(x).length > 1) && await fits([...more, ...docs.filter(x => !more.some(y => y.key === x.key))], 7)) return;
+  }
+}
 /* What our own shelves couldn't name. First each spine's own words are asked for, and every
    answer is checked against the photo. Then the authors: going through a writer's books survives
-   a misread title, where searching for the misreading finds nothing. */
-async function spinesAfar(words, taken, live, ask = olDocs){
-  let asked = 0, dead = 0;
+   a misread title, where searching for the misreading finds nothing. land() hears of the sure
+   ones as they come; what's returned is the last word. */
+async function spinesAfar(words, taken, live, get, land = () => {}){
   findRows(words);
-  const get = async (q, n) => { asked++; try { return await ask(q, OL_LIGHT, n); } catch(e){ dead++; return []; } };
-  const cands = [], alone = [];
-  await inTurns(spineAsks(words, taken).slice(0, ASK_SPINES), 5, async qs => {
-    for(let i = 0; i < qs.length && i < 5; i++){
-      if(!live()) return;
-      const q = qs[i], docs = await get(q, 40), l = q.split(" ");
-      if(!docs.length && l.length > 2 && i < 2) qs.push(l.slice(0, -1).join(" "), l.slice(1).join(" "));   // one misread word at either end finds nothing
-      const named = docs.map(x => docMatch(x, words)).filter(Boolean);
-      cands.push(...named);
-      if(named.some(c => !c.m.gone)) return;
-      const sole = await soleBook(docs, words, get); if(sole) alone.push(sole);
-    }
-  });
-  await inTurns(spineNames(words, [...taken, ...settleSpines(untied(cands), taken)]).slice(0, ASK_NAMES), 4, async ({ name }) => {
-    if(!live()) return;
-    for(const x of await get(`author:"${name}"`, 100)){
+  const cands = [], alone = [], best = () => settleSpines(untied(cands), taken);
+  const found = l => { cands.push(...l); land(best().filter(c => c.m.who && !c.m.gone)); };
+  await Promise.all(spineAsks(words, taken).slice(0, ASK_SPINES).map(qs => askSpine(qs, words, get, live, found, x => alone.push(x))));
+  if(live()) await Promise.all(spineNames(words, [...taken, ...best()]).slice(0, ASK_NAMES).map(async ({ name }) => {
+    const l = [];
+    for(const x of await get(`author:"${name}"`, 100, 5) || []){
       const author = x.author_name.find(a => alike(plain(a).split(" ").pop(), name.split(" ")[1]));
       const c = author && docMatch({ ...x, author_name: [...new Set([author, ...x.author_name])] }, words);
-      if(c) cands.push(c);
+      if(c) l.push(c);
     }
-  });
-  const won = settleSpines(untied(cands), taken);
+    if(l.length) found(l);
+  }));
+  const won = best();
   won.push(...settleSpines(alone, [...taken, ...won]));
-  // the light answer named the book; now fetch the record we'd keep
-  await inTurns(won, 3, async w => {
-    let full = null;
-    try { full = (await olDocs("key:" + w.b.doc.key, OL_FIELDS, 1))[0]; } catch(e){}
-    w.b = olToBook(full && full.key === w.b.doc.key ? { ...full, title: w.b.title, author_name: [w.b.author] } : { ...w.b.doc, author_name: [w.b.author] });
-  });
-  return { won, offline: asked > 0 && dead === asked };
+  return won;
+}
+const lightBook = c => olToBook({ ...c.b.doc, title: c.b.title, author_name: [c.b.author] });
+/* While the rest of the photo is still being read, a finished spine's questions can already go
+   out. Only the answers are kept (the batch remembers them): the matching itself waits for all
+   the words. */
+function scout(strip, run, live){
+  const words = strip.map(w => ({ ...w }));
+  findRows(words);
+  for(const qs of spineAsks(words, spinesHere(words))) askSpine(qs, words, (q, n, i, f) => docsFrom(run)(q, n, 9 + i, f), live, () => {}).catch(() => {});
+}
+/* The records behind books that came in on a light answer: subjects, ratings, a number. One
+   question for all of them, asked once the list is up; without it they're simply plainer. */
+async function dress(ids, keys){
+  const all = ids.filter(id => S.extra[id] && keys.has(id)).slice(0, 40);
+  if(!all.length) return;
+  try {
+    for(const x of await olDocs(`key:(${all.map(id => keys.get(id)).join(" OR ")})`, OL_FIELDS, all.length)){
+      const id = all.find(id => keys.get(id) === x.key), b = S.extra[id];
+      if(b){ const { title, author } = b; Object.assign(b, olToBook({ ...x, title, author_name: [author] }), { id }); }
+    }
+    if(all.some(id => known(id))){ rebuildProfile(); persist(); }
+  } catch(e){}
 }
 /* Two of a writer's books that each fit with a word missing: no telling which, so neither. */
 function untied(cands){
@@ -4063,7 +4244,7 @@ function coverMatch(book, words, { top, big }){
   return say.length * 2 + hits.filter((h, i) => h.n === say[i]).length;
 }
 /* {id, fresh} for the one book on the cover, or null. */
-async function coverBook(words, ask = olDocs){
+async function coverBook(words, get){
   const type = coverType(words); if(!type) return null;
   const best = l => l.map(b => ({ b, s: coverMatch(b, words, type) })).filter(x => x.s).sort((a, z) => z.s - a.s || (z.b.ratings_count || 0) - (a.b.ratings_count || 0))[0]?.b;
   const own = best(CATALOG.filter(b => !isCompanion(b) && !isCompilation(b)));
@@ -4071,10 +4252,9 @@ async function coverBook(words, ask = olDocs){
   const say = type.big.filter(w => !SMALL_WORDS.has(w.n)).map(w => w.n);
   const names = spineNames(words, []).sort((a, z) => Math.max(...z.at.map(w => w.h)) - Math.max(...a.at.map(w => w.h))).slice(0, 4);
   for(const q of [...new Set([say.join(" "), ...names.map(n => `author:"${n.name}"`)])].filter(q => q.length > 3)){
-    const hit = best((await ask(q, OL_LIGHT, 100)).flatMap(x => x.author_name.slice(0, 4).map(a => docBook(x, a))).filter(theBookItself));
+    const hit = best((await get(q, 100) || []).flatMap(x => x.author_name.slice(0, 4).map(a => docBook(x, a))).filter(theBookItself));
     if(!hit) continue;
-    let full = null; try { full = (await olDocs("key:" + hit.doc.key, OL_FIELDS, 1))[0]; } catch(e){}
-    return adoptNew(olToBook({ ...(full?.key === hit.doc.key ? full : hit.doc), author_name: [hit.author] }));
+    return { ...adoptNew(olToBook({ ...hit.doc, author_name: [hit.author] })), key: hit.doc.key };
   }
   return null;
 }
@@ -4135,85 +4315,132 @@ function shelfSheet(afterApply){
 }
 const OCR_BAR = `<div class="ocrbar" aria-hidden="true"><i></i></div>`;
 /* A photo's words, with a bar under .ocrbar filling as they come. Throws if it isn't a picture. */
-async function readPhoto(file, d, live){
+async function readPhoto(file, d, live, run){
   const im = await loadPhoto(file);
   for(let i = 0; i < 40 && !SHELVED_ALL; i++) await new Promise(r => setTimeout(r, 150));   // our own shelves answer first, so they have to be up
-  return ocrPhoto(im, p => { const bar = d.querySelector(".ocrbar i"); if(bar) bar.style.width = Math.round(p * 100) + "%"; }, live);
+  return ocrPhoto(im, p => { const bar = d.querySelector(".ocrbar:not(.lookbar) i"); if(bar) bar.style.width = Math.round(p * 100) + "%"; }, live, ws => scout(ws, run, live));
 }
+/* What the phone managed with the last photo, in one plain line. It's the only report a reader
+   can send us from a phone, so it's kept for About as well. */
+const RAN_KEY = "handed-photo-v1";
+function ranLine(ran, n){
+  if(!ran) return "";
+  const t = [ran.tiles || ran.lost ? `Read ${ran.tiles} tile${ran.tiles === 1 ? "" : "s"} at up to ${Math.round(ran.px)}px${ran.small ? `, ${ran.small} made smaller` : ""}${ran.lost ? `, ${ran.lost} lost` : ""}.` : "Read no tiles.",
+    n?.asked ? `${n.asked} search${n.asked === 1 ? "" : "es"}${n.asked > n.ok ? `, ${n.asked - n.ok} unanswered` : ""}.` : ""].filter(Boolean).join(" ");
+  try { localStorage.setItem(RAN_KEY, t); } catch(e){}
+  return t;
+}
+const lastRan = () => { try { return localStorage.getItem(RAN_KEY) || ""; } catch(e){ return ""; } };
+const NO_READER = ["The reader didn't start on this device.", "Check your connection, close a few other apps, and try the photo again."];
 /* The reading sheet. It becomes the "nothing there" page when that's how it went. */
 async function photoFlow(file, afterApply){
   const { d, shut } = photoSheet(`<span class="kicker">Reading your photo</span>
     <h2 class="h-display">One sec. This runs on your device.</h2>
     <p class="muted">The photo never leaves your phone. A full shelf can take a minute.</p>${OCR_BAR}`);
-  const nothing = (h, p) => {
-    if(!d.isConnected) return;
+  const run = olRun(), live = () => d.isConnected;
+  const nothing = (h, p, ran) => {
+    run.stop();
+    if(!live()) return;
     d.querySelector(".inner").innerHTML = `<h2 class="h-display">${h}</h2> <p class="muted">${p}</p>`;
     offerPhoto(d.querySelector(".inner"), afterApply);
+    d.querySelector(".inner").insertAdjacentHTML("beforeend", `<p class="muted ranline">${ranLine(ran, run.n)}</p>`);
   };
   let ways;
-  try { ways = await readPhoto(file, d, () => d.isConnected); }
-  catch(e){ nothing("Couldn't open that image on this device.", "A photo or a screenshot works best."); return; }
-  if(!d.isConnected) return;   // closed while it read
+  try { ways = await readPhoto(file, d, live, run); }
+  catch(e){ nothing(...e.reader ? NO_READER : ["Couldn't open that image on this device.", "A photo or a screenshot works best."], e.ran); return; }
+  if(!live()){ run.stop(); return; }   // closed while it read
   const NONE = [NO_SPINES, "Straight-on, good light, and close helps."];
-  if(!ways.length){ nothing(...NONE); return; }
+  if(!ways.length){ nothing(...NONE, ways.ran); return; }
   shut();
-  await matchPhoto(ways, afterApply, NONE);
+  await matchPhoto(ways, afterApply, NONE, null, null, run);
 }
 /* The next photo of the same bookcase: its finds join the list that's already up, and whatever
    has been sorted so far stays sorted. */
 async function nextPhoto(file, t, afterApply){
-  t.more(null); t.title("Reading the next photo…"); t.miss(""); t.d.querySelector(".kicker").textContent = "From your photos";
-  const at = t.d.querySelector("#morephoto"), foot = t.d.querySelector(".sheetfoot");
-  foot.hidden = true;   // adding now would leave this photo behind
-  at.innerHTML = `<p class="muted">Reading the next photo…</p>${OCR_BAR}`; at.scrollIntoView({ block: "end" });
-  let ways = [], broken = false;
-  try { ways = await readPhoto(file, t.d, () => t.live); } catch(e){ broken = true; }
-  if(!t.live) return;
+  t.more(null); t.title("Reading the next photo\u2026"); t.miss(""); t.seen(""); t.ran(""); t.d.querySelector(".kicker").textContent = "From your photos";
+  const at = t.d.querySelector("#morephoto"), run = olRun();
+  t.look(true);   // what's here can go in already; this photo's books will follow
+  at.innerHTML = `<p class="muted">Reading the next photo\u2026</p>${OCR_BAR}`; at.scrollIntoView({ block: "end" });
+  let ways = [], broken = null;
+  try { ways = await readPhoto(file, t.d, () => t.live, run); }
+  catch(e){ broken = e.reader ? NO_READER.join(" ") : "We couldn't open that image on this device."; ways.ran = e.ran; }
+  if(!t.live){ run.stop(); return; }
   at.innerHTML = "";
-  await matchPhoto(ways, afterApply, [NO_SPINES, CLOSER], t, broken);
+  await matchPhoto(ways, afterApply, [NO_SPINES, CLOSER], t, broken, run);
 }
-async function matchPhoto(ways, afterApply, none, t = null, broken = false){
-  const again = !!t;
-  t ??= triageSheet({ kicker:"From your photo", title:"Matching what we read…", from:"your shelf photo", own: true, after: afterApply });
-  if(again) t.title("Matching what we read…");
-  let placed = 0;
-  const scraps = [], before = t.count(), answers = new Map(), strips = new Set();
-  let offline = false, cover = false;
-  // one photo asks a question once, however many ways it was held
-  const ask = (q, fields, n) => { const k = n + q; if(!answers.has(k)) answers.set(k, olDocs(q, fields, n)); return answers.get(k); };
-  for(const { deg, flat, words } of ways){
-    if(flat && ways.every(w => w.flat)){
-      let book = null;
-      try { book = await coverBook(words, ask); } catch(e){ offline = true; }
-      if(!t.live) return;
-      if(book){ t.add(book); cover = true; break; }   // one book, face up
-      if(coverType(words)) continue;   // a cover we can't place: its small print names other books
+/* A count of spines, said the way a person would after a glance. */
+const about = n => n < 10 ? n : n < 20 ? n - n % 2 : n - n % 5;
+const MATCH_MS = 20000, LANDED_MS = 5000, MATCH_MAX = 35000;   // for the whole of the matching; a find near the end buys a little more
+/* From words to books, on the sheet. It has two states, looking and finished, and the clock
+   sees to it that the first always turns into the second, whatever Open Library does. */
+async function matchPhoto(ways, afterApply, none, t = null, broken = null, run = olRun()){
+  const again = !!t, LOOK = "Matching what we read\u2026";
+  t ??= triageSheet({ kicker:"From your photo", title: LOOK, from:"your shelf photo", own: true, after: afterApply });
+  t.title(LOOK); t.look(true); run.arm();
+  const before = t.count(), hits = new Set(), keys = new Map(), scraps = [], strips = new Set(), get = docsFrom(run), t0 = Date.now();
+  let end = t0 + MATCH_MS, cut = false, over = false, cover = false, halt;
+  const halted = new Promise(r => halt = r), live = () => t.live && !over && !cut;
+  const say = () => t.title(hits.size ? `Matched ${hits.size} so far\u2026` : LOOK);
+  const tick = () => {
+    if(t.live && Date.now() < end){ t.bar((Date.now() - t0) / (end - t0)); return; }
+    clearInterval(clock); cut = true; run.stop(); halt();
+  };
+  const clock = setInterval(tick, 200); t.bar(0);
+  const put = (it, afar) => {
+    if(over || !t.live) return;
+    const n = t.count(); t.add(it); hits.add(it.id); say();
+    if(afar && !cut && t.count() > n) end = Math.max(end, Math.min(Date.now() + LANDED_MS, t0 + MATCH_MAX));
+  };
+  const bring = c => { const it = adoptNew(lightBook(c)); keys.set(it.id, c.b.doc.key); put(it, true); return it.id; };
+  const work = async () => {
+    await breath();
+    if(ways.length && ways.every(w => w.flat)) for(const { words } of ways){
+      const type = coverType(words); if(!type) continue;
+      const book = await coverBook(words, (q, n) => get(q, n));
+      if(book){ if(book.key) keys.set(book.id, book.key); put(book); cover = true; return; }   // one book, face up
     }
-    words.forEach(w => { if(w.strip && w.c >= 75 && w.n.length > 3) strips.add(w.strip); });
-    const mine = spinesHere(words);
-    const along = deg === 270 ? -1 : 1;   // left to right along the shelf, top to bottom down a pile
-    mine.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add({ id: b.id }));
-    const far = await spinesAfar(words, mine, () => t.live, ask);
-    if(!t.live) return;
-    far.won.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add(adoptNew(b)));
-    offline ||= far.offline;
-    const taken = [...mine, ...far.won]; placed += taken.length;
-    if(deg || words.some(w => w.strip)) { scraps.push(...spineScraps(words, taken)); continue; }
-    for(const ln of uprightLines(words, taken)){
-      let got = null;
-      try { got = await matchLine(ln); } catch(e){ if(e.name === "AbortError") return; }
-      if(!t.live) return;
-      if(got){ t.add(got); placed++; }
+    // our own shelves know some of them at once; the rest are asked for
+    const jobs = [];
+    for(const way of ways){
+      if(way.flat && ways.every(w => w.flat) && coverType(way.words)) continue;   // a cover we can't place: its small print names other books
+      way.words.forEach(w => { if(w.strip && w.c >= 75 && w.n.length > 3) strips.add(w.strip); });
+      const mine = spinesHere(way.words), along = way.deg === 270 ? -1 : 1;   // left to right along the shelf, top to bottom down a pile
+      mine.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => put({ id: b.id }));
+      jobs.push({ ...way, mine, along });
+      await breath();
     }
-    scraps.push(...spineScraps(words, taken).filter(x => !t.titles().some(y => plain(y).includes(plain(x)) || plain(x).includes(plain(y)))));
-  }
-  const n = t.count(), got = n - before, miss = [...new Set(scraps)].slice(0, 3), few = placed < 3 && !cover || strips.size > 2 * placed;
-  t.title(!n ? miss.length ? "We couldn't place any of these." : none[0] : again ? got ? `${got} more. That makes ${n}.` : "Nothing new in that one." : `We found ${n} book${n > 1 ? "s" : ""}.`);
-  t.miss([miss.length ? `No luck with: ${miss.join(", ")}.` : "", offline ? "Open Library isn't answering, so this is only what we carry." : "", broken ? "We couldn't open that image on this device." : !n ? none[1] : few ? CLOSER : ""].filter(Boolean).join(" "));
-  if(!n){ t.d.style.top = "auto"; offerPhoto(t.d.querySelector(".inner"), afterApply); }
+    await Promise.all(jobs.map(async ({ deg, words, mine, along }) => {
+      const came = new Map();   // fingerprint of a book that came in early, and its row
+      const far = await spinesAfar(words, mine, live, get, list => list.forEach(c => { const f = fpOf({ title: c.b.title, author: c.b.author }); if(live() && !came.has(f)) came.set(f, bring(c)); }));
+      if(over) return;
+      const last = new Set(far.map(c => fpOf({ title: c.b.title, author: c.b.author })));
+      came.forEach((id, f) => { if(!last.has(f) && t.take(id)){ hits.delete(id); say(); } });   // a better fit for that spine turned up
+      far.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(c => { if(!came.has(fpOf({ title: c.b.title, author: c.b.author }))) bring(c); });
+      const taken = [...mine, ...far];
+      if(!deg && !words.some(w => w.strip)) await Promise.all(uprightLines(words, taken).map(async ln => { let got = null; try { got = await matchLine(ln, run); } catch(e){} if(got) put(got, true); }));
+      scraps.push(...spineScraps(words, taken));
+    }));
+  };
+  try { await Promise.race([work(), halted.then(() => new Promise(r => setTimeout(r, 1500)))]); }   // stopped, it has a moment to hand over what it has
+  catch(e){}
+  over = true; clearInterval(clock); run.stop();
+  const ids = [...hits];
+  if(!t.live){ dress(ids.filter(known), keys); return; }   // closed while it looked: nothing more to say
+  const n = t.count(), got = n - before, m = hits.size, deaf = run.n.dead > 0 && !run.n.ok, short = !deaf && (cut || run.n.dead > 2);
+  const has = t.titles().map(plain), miss = [...new Set(scraps)].filter(x => !has.some(y => y.includes(plain(x)) || plain(x).includes(y))).slice(0, 3);
+  const N = !cover && ways.seen >= Math.max(3, m) ? Math.max(m, about(ways.seen)) : 0, gap = N ? N - m >= 2 && m < N * .85 : m < 3 && !cover || strips.size > 2 * m;
+  t.bar(null); t.look(false);
+  t.title(!n ? miss.length || N || deaf || short ? "We couldn't place any of these." : none[0] : again ? got ? `${got} more. That makes ${n}.` : "Nothing new in that one." : `We found ${n} book${n > 1 ? "s" : ""}.`);
+  t.seen(N ? `We can see about ${N} spines. We matched ${m || "none"}.${gap && n ? " " + CLOSER : ""}` : "");
+  t.miss([miss.length ? `No luck with: ${miss.join(", ")}.` : m && (gap || short) ? "No luck with the others this time." : "",
+    deaf ? "Open Library isn't answering, so this is only what we carry." : short ? "Open Library was slow, so the same photo may find more on a second try." : "",
+    broken || (!n ? none[1] : gap && !N ? CLOSER : "")].filter(Boolean).join(" "));
+  t.ran(ranLine(ways.ran, run.n));
+  if(!n){ t.d.style.top = "auto"; t.more(f => photoFlow(f, afterApply), "Try another photo"); }
   else t.more(f => nextPhoto(f, t, afterApply));
   t.ready();
-  if(again) (got ? t.d.querySelectorAll(".trow")[before] : t.d.querySelector("#missline")).scrollIntoView({ block: "center" });
+  if(again) (got ? t.d.querySelectorAll(".trow")[before] : t.d.querySelector("#missline"))?.scrollIntoView({ block: "center" });
+  dress(ids, keys);
 }
 
 /* ---------- barcode scan ----------
@@ -6729,7 +6956,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 24;   // moves with the shell cache in sw.js
+const VERSION = 25;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -7134,7 +7361,7 @@ const SET_PAGES = {
       <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
         ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
         ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up in Your data first, then restore there.</p>` : ""}</div>`}
-      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>`; },
+      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>${lastRan() ? `<p class="muted ranline">Last photo: ${esc(lastRan())}</p>` : ""}`; },
     (on, redo, { d, draw, close }) => { on("[data-invite]", () => { close(); inviteSheet(SET_PAGES.about); }); on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); }); }),
 };
 

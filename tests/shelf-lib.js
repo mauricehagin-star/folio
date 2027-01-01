@@ -15,6 +15,7 @@ function serve(port){
 const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 function ask(docs, q, limit){
   let m;
+  if((m = q.match(/^key:\((.+)\)$/))) return docs.filter(d => m[1].split(' OR ').includes(d.key));
   if((m = q.match(/^key:(.+)$/))) return docs.filter(d => d.key === m[1]);
   if((m = q.match(/^isbn:(\d+)$/))) return docs.filter(d => (d.isbn || []).includes(m[1]));
   if((m = q.match(/^author:"(.+)"$/))) return docs.filter(d => d.author_name.some(a => ` ${norm(a)} `.includes(` ${norm(m[1])} `))).slice(0, limit);
@@ -27,6 +28,12 @@ function recording(file){
   const r = JSON.parse(fs.readFileSync(file));
   return Array.isArray(r) ? { docs: r, asked: {} } : r;
 }
+/* As much as was asked for and no more: the real one stops at the limit, and only names an
+   edition when the fields say so. */
+function answer(state, q, limit, fields){
+  const docs = (state.asked?.[q]?.map(i => state.docs[i]) || ask(state.docs, q, limit)).slice(0, limit);
+  return /\beditions\b/.test(fields || 'editions') ? docs : docs.map(({ editions, ...d }) => d);
+}
 /* Mocks every outside host on the page; state.docs is what it knows, state.asked the answers it
    has by heart, state.down turns it off. Returns the list of searches that were made. */
 async function mockOL(page, state){
@@ -35,7 +42,7 @@ async function mockOL(page, state){
     const u = new URL(r.request().url());
     if(u.hostname !== 'openlibrary.org' || u.pathname !== '/search.json' || state.down) return r.abort();
     const q = u.searchParams.get('q'); if(q === null) return r.abort(); asked.push(q);
-    r.fulfill({ contentType:'application/json', headers:{ 'access-control-allow-origin':'*' }, body: JSON.stringify({ docs: state.asked?.[q]?.map(i => state.docs[i]) || ask(state.docs, q, +u.searchParams.get('limit') || 20) }) });
+    r.fulfill({ contentType:'application/json', headers:{ 'access-control-allow-origin':'*' }, body: JSON.stringify({ docs: answer(state, q, +u.searchParams.get('limit') || 20, u.searchParams.get('fields')) }) });
   });
   return asked;
 }
