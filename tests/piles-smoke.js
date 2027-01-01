@@ -54,9 +54,9 @@ const CHECKS = [];
     const { piles, pileOf, pins, pileAt, ...v1 } = packState(), t = Date.UTC(2026, 11, 30, 12);
     const older = pick(readBackup(pack(1, v1)));
     v1.savedMeta = { circe: { d: t, m: 'For you' }, piranesi: { d: t + 9e6, m: 'For you' }, stoner: { d: t - 9e6, m: 'For you' } };
-    let newer = ''; try { readBackup(pack(3, v1)); } catch(e){ newer = e.message; }
+    let newer = ''; try { readBackup(pack(4, v1)); } catch(e){ newer = e.message; }
     return { head, now, older, dragged: pick(readBackup(pack(1, v1))), bad: pick(readBackup(pack(2, { ...v1, piles: 'x', pileOf: [], pins: { circe: 'a' } }))), newer, file: pack(1, v1) }; }, { LOVED });
-  check('backup: version 2, piles and pins inside', B.head === 'HANDED-BACKUP/2' && B.now.piles[0].name === 'Beach' && B.now.pileOf.circe === 'b' && B.now.pins.stoner === 1, B.now);
+  check('backup: version 3, piles and pins inside', B.head === 'HANDED-BACKUP/3' && B.now.piles[0].name === 'Beach' && B.now.pileOf.circe === 'b' && B.now.pins.stoner === 1, B.now);
   check('backup: a version 1 file reads, all of it in Up next', B.older.saved.length === 3 && !B.older.piles.length && !Object.keys(B.older.pileOf).length && !Object.keys(B.older.pins).length, B.older);
   check('backup: and its dragged order comes back as pins', B.dragged.pins.circe === 0 && B.dragged.pins.stoner === 2, B.dragged);
   check('backup: wrong shapes are dropped, a later version is refused', !B.bad.piles.length && !Object.keys(B.bad.pins).length && B.newer === 'newer', B.bad);
@@ -134,7 +134,7 @@ const CHECKS = [];
   await page.click('#unpinall'); v = await see(); check('"Let Handed order it" unpins the pile, no questions', !v.pins.length && !Object.keys((await st()).pins).length && !v.sheet && /In our order/.test(v.line) && await page.evaluate(() => { const x = pileIds('next').map(pileScore); return x.every((n, i) => !i || n <= x[i - 1]); }), v);
   await page.click('.toast .undob'); check('…and undo takes that back', (await see()).pins.length === 1);
   await put(base({ piles: [{ id: 'b', name: 'Beach' }], pileOf: { circe: 'b', stoner: 'b' }, pins: { circe: 0, piranesi: 0 } })); await page.click('#unpinall'); s = await st(); check('only that pile\'s', s.pins.circe === 0 && !('piranesi' in s.pins), s.pins);
-  await page.evaluate(() => { const ids = CATALOG.filter(b => !heldOff(b)).slice(20, 50).map(b => b.id); S.saved = ids; S.pins = {}; S.pileOf = {}; S.tiers.loved = []; rebuildProfile(); render(); }); v = await see();
+  await page.evaluate(() => { const ids = CATALOG.filter(b => !heldOff(b)).slice(20, 50).map(b => b.id); S.saved = ids; S.pins = {}; S.piles = [{ id: 'long', name: 'Long' }]; S.pileAt = 'long'; S.pileOf = Object.fromEntries(ids.map(id => [id, 'long'])); S.tiers.loved = []; rebuildProfile(); render(); }); v = await see();
   { const h = page.locator('.nshandle').nth(1), g = await h.boundingBox(); await page.mouse.move(g.x + 8, g.y + 20); await page.mouse.down(); const edge = await page.evaluate(() => document.querySelector('.view .scroll').getBoundingClientRect().bottom - 10); await page.mouse.move(g.x + 8, edge, { steps: 6 }); await sleep(900); await page.mouse.up(); await sleep(60); const w = await see(); check('held at the edge, a long pile scrolls under the drag', w.rows.indexOf(v.rows[1]) > 6 && w.pins.join() === v.rows[1], w.rows.indexOf(v.rows[1])); }
 
   /* ---------- 8. why it's on top ---------- */
@@ -159,7 +159,7 @@ const CHECKS = [];
   check('"Want to" lands in Up next; a book already in a pile stays in it', s.saved.length === 7 && s.pileOf.circe === 'b' && Object.keys(s.pileOf).length === 1, s);
   const CSV = 'Book Id,Title,Author,ISBN13,My Rating,Average Rating,Exclusive Shelf\n1,Emma,Jane Austen,,0,4,to-read\n2,Dracula,Bram Stoker,,0,4,currently-reading\n';
   await put({ tiers: { loved: LOVED, fine: [], nope: [] }, piles: [{ id: 'b', name: 'Beach' }], pileAt: 'b' }); await page.evaluate(c => goodreadsFlow(c, () => {}), CSV); await page.click('#applyb'); await page.evaluate(() => { S.pileAt = 'next'; render(); }); v = await see();
-  check('Goodreads lands there too; what they\'re reading now leads and says so', v.rows.length === 2 && v.why.join() === "You're partway through this one.", v);
+  check('Goodreads lands there too; what they\'re reading now is in Reading now, not in a pile', v.rows.join() === await page.evaluate(() => CATALOG.find(b => b.title === 'Emma').id) && await page.evaluate(() => Object.keys(S.reading).length === 1 && BY[Object.keys(S.reading)[0]].title === 'Dracula' && !S.saved.includes(Object.keys(S.reading)[0]) && document.querySelector('.nowrow .t').textContent === 'Dracula'), v);
   await put(base({ tab: 'discover', piles: [{ id: 'b', name: 'Beach' }], pileAt: 'b' })); await page.evaluate(() => openSheet(BY['emma'] || CATALOG.find(b => b.title === 'Emma'))); await page.click('#saveb'); s = await st(); check('and so does "Save it"', s.saved.length === 7 && !Object.keys(s.pileOf).length);
 
   /* ---------- 10. it fits, and reads right ---------- */

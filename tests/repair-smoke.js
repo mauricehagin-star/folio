@@ -127,9 +127,9 @@ async function ol(page){   // answers every title/author search with that very b
   const im = await page.evaluate(csv => { const id = t => CATALOG.find(b => b.title === t).id;
     S = Object.assign(freshState(), { view: 'main', tab: 'you' }); S.passes = [id('1984')]; S.saved = [id('Dune')]; S.dnf = [id('Piranesi')]; S.faves = [];
     let r; goodreadsFlow(csv, x => r = x); document.querySelector('#applyb').click(); render();
-    return { r, loved: ['1984', 'Dune', 'Piranesi'].every(t => S.tiers.loved.includes(id(t))), clean: !S.passes.length && !S.dnf.length && !S.saved.includes(id('Dune')), cur: S.saved.includes(id('Circe')) && !readSet().has(id('Circe')), order: S.saved.indexOf(id('Circe')) < S.saved.indexOf(id('Emma')), once: rankAll().filter(x => x === id('Beloved')).length }; }, CSV);
+    return { r, loved: ['1984', 'Dune', 'Piranesi'].every(t => S.tiers.loved.includes(id(t))), clean: !S.passes.length && !S.dnf.length && !S.saved.includes(id('Dune')), cur: !!S.reading[id('Circe')] && !S.saved.includes(id('Circe')) && !readSet().has(id('Circe')), order: S.saved.includes(id('Emma')), once: rankAll().filter(x => x === id('Beloved')).length }; }, CSV);
   check('A3 import shelves passed, saved and set-down books, and clears them off those lists', im.loved && im.clean && im.r.read === 4, JSON.stringify(im));
-  check('B13 currently-reading lands in Saved, ahead of to-read, never on the shelf', im.cur && im.order && im.r.want === 2);
+  check('B13 currently-reading lands in Reading now, to-read in Saved, neither on the shelf', im.cur && im.order && im.r.want === 1 && im.r.now === 1);
   check('B13 two editions of one book import once', im.once === 1);
   const bad = [];
   for(const [name, body] of [['notes.csv', 'just some words\nand more of them'], ['empty.csv', ''], ['bin.csv', '\u0000\u0001,\u0002']]){

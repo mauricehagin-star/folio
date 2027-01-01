@@ -377,9 +377,9 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb.ns.dragging{z-index:5; position:relative; box-shadow:var(--shadow); background:var(--wash)}
 .rowb.ns.dragging .rowrm{visibility:hidden}
 .rowb.ns.dragging .rowslide{background:var(--wash)}
-.nsrows .actions2 .chip{border-color:transparent; padding:4px 0; margin-right:14px}
-.nsrows .actions2 .chip::after{inset:-9px -10px}
-.nsrows .actions2 .buychip::after{right:-20px}
+.nsrows .actions2 .chip{border-color:transparent; padding:4px 0; margin-right:7px}
+.nsrows .actions2 .chip::after{inset:-9px -7px}   /* each reaches halfway to the next */
+.nsrows .actions2 .buychip{min-width:30px; justify-content:center}
 
 /* a ranked (or couldn't-finish) row swipes left to remove, like the nightstand */
 .rowb.rank.ns{padding:0}
@@ -557,11 +557,11 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .covw .covt i{font-style:italic; font-size:clamp(9px,4.4cqw,13px); opacity:.8; font-family:var(--body)}
 .covw img{position:absolute; inset:0; width:100%; height:100%; object-fit:cover}
 .card .cov .covw{position:absolute; inset:0}
-.rowb .covw{width:52px; aspect-ratio:2/3; border-radius:5px; flex:none; box-shadow:0 2px 6px rgba(0,0,0,.2)}
-.rowb .covw img{border-radius:5px}
-.rowb .covw .covt{padding:10% 6%; gap:2px; overflow:hidden}
-.rowb .covw .covt b{--fs:8.5px; --aw:86cqw; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
-.rowb .covw .covt i{font-size:7px}
+:is(.rowb, .nowrow) .covw{width:52px; aspect-ratio:2/3; border-radius:5px; flex:none; box-shadow:0 2px 6px rgba(0,0,0,.2)}
+:is(.rowb, .nowrow) .covw img{border-radius:5px}
+:is(.rowb, .nowrow) .covw .covt{padding:10% 6%; gap:2px; overflow:hidden}
+:is(.rowb, .nowrow) .covw .covt b{--fs:8.5px; --aw:86cqw; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
+:is(.rowb, .nowrow) .covw .covt i{font-size:7px}
 .rowb.rank .covw .covt{padding:8% 1%}   /* 38px wide: long words need the whole spine */
 .rowb.rank .covw .covt b{--fs:7px; --aw:96cqw}
 .rowb.rank .covw .covt i{font-size:6px}
@@ -870,3 +870,43 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .pilelist small{font-size:13px; color:var(--ink2); flex:none}
 .pilelist button:disabled b{color:var(--ink2); font-weight:400}
 .pilelist .newpile{border-bottom:0; color:var(--brass); font-weight:600; font-size:15px}
+/* the strip stays in reach while a long pile scrolls under it */
+.savedscroll{position:relative}
+.pilebar{position:sticky; top:0; z-index:4; background:var(--paper)}
+/* our sorting wears the dot from the wordmark */
+.bydot{display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--brass); flex:none}
+.piles .bydot{margin-left:4px; vertical-align:.5em}
+.byus{display:inline-flex; align-items:baseline; gap:6px}
+.byus .bydot{transform:translateY(-2px)}
+.pilehow{margin-top:8px; font-size:14.5px}
+.nsrows .sub i{font-family:var(--disp)}
+/* "I'm reading this" says so in as many words as the row has room for */
+.nsrows .actions2 .chip{white-space:nowrap}
+.mid, .slim, .openbook{display:none}
+.openbook{fill:none; stroke:currentColor; stroke-width:1.8}
+@media (max-width:423px){ .nsrows .wide{display:none} .nsrows .mid{display:inline} }
+@media (max-width:373px){ .nsrows .mid{display:none} .nsrows .slim{display:inline} }
+/* narrowest: two icons, each a full 44px to the thumb, edge to edge with their neighbours */
+@media (max-width:356px){ .nsrows .slim{display:none} .nsrows .openbook{display:block}
+  .nsrows .actions2{gap:0; margin-right:-8px; flex-wrap:nowrap} .nsrows .actions2 .chip{margin-right:0} .nsrows .actions2 .chip::after{inset:-9px 0}
+  .nsrows .actions2 [data-a="now"], .nsrows .actions2 .buychip{min-width:44px; justify-content:center} .nsrows .actions2 [data-a="move"]::after{right:-8px} }
+/* ---------- reading now ---------- */
+.nowread{padding:6px 20px 12px}
+.nowrow{display:flex; gap:14px; padding:12px 0; border-bottom:1px solid var(--line)}
+.nowcov{flex:none; padding:0; line-height:0}
+.nowrow .nowcov .covw{width:54px; height:81px; line-height:1.4}
+.nowrow .ri{flex:1; min-width:0}
+.nowt{display:block; width:100%; padding:0; text-align:left}
+.nowt .t{display:block; font-family:var(--disp); font-weight:600; font-size:17px; line-height:1.2}
+.nowt .sub{display:block; font-size:13.5px; color:var(--ink2); margin-top:1px}
+.nownote{display:flex; align-items:flex-start; gap:6px; padding:5px 0 4px; text-align:left; color:var(--brass); font-size:14px; font-weight:600; line-height:1.35; position:relative}
+.nownote svg{flex:none; margin-top:1px}
+.nownote .rownote{margin:0; font-weight:400}
+.nowacts{display:flex; gap:22px; margin-top:1px}
+.nowacts button{position:relative; padding:3px 0; font-size:13.5px; font-weight:600; color:var(--link)}
+.nowacts button + button{color:var(--ink2); font-weight:500}
+.nowacts button::after{content:""; position:absolute; inset:-5px -10px -11px}
+.nowtag{margin-top:8px; font-style:italic; color:var(--brass)}
+.morelink.underacts{display:block; margin:12px auto 0; font-size:14px; font-weight:600; color:var(--link)}
+.nowread + .savedhead{padding-top:4px}
+@media (max-width:356px){ #downb, #doneb{white-space:nowrap; padding-left:10px; padding-right:10px} }

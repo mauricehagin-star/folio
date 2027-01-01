@@ -107,7 +107,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   await reset(RICH); await page.click('#settingsb'); await page.click('[data-door="data"]');
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('[data-backup]')]);
   const file = path.join(__dirname, 'shots', 'rt.handed'); await dl.saveAs(file); const blob = fs.readFileSync(file, 'utf8');
-  check('backup: a dated .handed file with a versioned header', /^handed-backup-\d{4}-\d\d-\d\d\.handed$/.test(dl.suggestedFilename()) && blob.startsWith('HANDED-BACKUP/2\n'), dl.suggestedFilename());
+  check('backup: a dated .handed file with a versioned header', /^handed-backup-\d{4}-\d\d-\d\d\.handed$/.test(dl.suggestedFilename()) && blob.startsWith('HANDED-BACKUP/3\n'), dl.suggestedFilename());
   check('backup: nothing readable inside', !/circe|triathlon|tiers|[{}"]/i.test(blob));
   check('backup: says so', /Backed up\. Keep that file somewhere safe\./.test(await text('[data-bkmsg]')));
   const before = await page.evaluate(() => JSON.stringify([S.tiers, S.saved, S.dnf, S.notes, S.lifeNotes, S.lifeAns, S.mutedAuthors, S.compLog, S.salt]));
@@ -115,7 +115,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   const body = blob.split('\n')[2], flip = i => blob.replace(body, body.slice(0, i) + (body[i] === 'A' ? 'B' : 'A') + body.slice(i + 1));
   const bads = { alien: [await give(page, 'Title,Author\nDune,Herbert'), await give(page, '{"tiers":{}}'), await give(page, ''), await give(page, 'HANDED-BACKUP/x\nabc\ndef')],
     broken: [await give(page, flip(40)), await give(page, blob.slice(0, -60)), await give(page, 'HANDED-BACKUP/1'), await give(page, Buffer.from([0x48,0x41,0x4e,0x44,0x45,0x44,0x2d,0x42,0x41,0x43,0x4b,0x55,0x50,0x2f,0x31,10,255,254,0]))],
-    newer: [await give(page, blob.replace('BACKUP/2', 'BACKUP/9'))] };
+    newer: [await give(page, blob.replace('BACKUP/3', 'BACKUP/9'))] };
   check('restore: a file that isn\'t ours is named as such', bads.alien.every(m => m === "That isn't a Handed backup."), bads.alien.join(' | '));
   check('restore: a damaged one too', bads.broken.every(m => m === 'That backup is damaged, so we left your shelf alone.'), bads.broken.join(' | '));
   check('restore: and one from a later version', /newer Handed/.test(bads.newer[0]), bads.newer[0]);

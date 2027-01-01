@@ -170,8 +170,8 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   r = await rows(); await keep();
   check('Goodreads: read is Read it, reading and to-read are Want to, owned off', r.map(x => x.t + ':' + x.d + ':' + x.own).join() === '1984:read:false,Dune:read:false,Circe:want:false,Emma:want:false', JSON.stringify(r));
   await page.click('#applyb'); await sleep(150); await keep();
-  st = await page.evaluate(() => ({ l: S.tiers.loved.map(i => BY[i].title).join(), n: S.tiers.nope.map(i => BY[i].title).join(), s: S.saved.map(i => BY[i].title).join(), q: queueCount(), g: S.grImported }));
-  check('Goodreads: stars still set the shelf, and reading queues ahead', st.l === '1984' && st.n === 'Dune' && st.s === 'Circe,Emma' && st.q === 0 && st.g, JSON.stringify(st));
+  st = await page.evaluate(() => ({ l: S.tiers.loved.map(i => BY[i].title).join(), n: S.tiers.nope.map(i => BY[i].title).join(), s: S.saved.map(i => BY[i].title).join(), now: Object.keys(S.reading).map(i => BY[i].title).join(), q: queueCount(), g: S.grImported }));
+  check('Goodreads: stars still set the shelf, and reading goes to Reading now', st.l === '1984' && st.n === 'Dune' && st.s === 'Emma' && st.now === 'Circe' && st.q === 0 && st.g, JSON.stringify(st));
   await page.setInputFiles('#grfile2', { name: 'g.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV) }); await sleep(200);
   check('Goodreads: the same file twice says there is nothing new', /Nothing new/.test(await page.textContent('.toast')) && !await page.$('.sheet')); await keep();
 
