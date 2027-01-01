@@ -12,7 +12,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/s/781349683690/scratchpad/shots'
   for(const [w, h] of [[390, 660], [375, 667], [320, 568]]){
     await page.setViewportSize({ width: w, height: h });
     await put({ ...base, pins: { 'the-night-circus': 1 } }); await shot('piles-pinned', ['dark', 'light']);
-    await page.click('[data-a="move"]'); await shot('move', w === 390 ? ['dark', 'light'] : ['dark']);
+    await page.locator('.nsrows .rowb .t').first().click(); await page.click('#pileb'); await shot('move', w === 390 ? ['dark', 'light'] : ['dark']);
     await put(base); await page.click('#newpile'); await shot('new-pile', w === 390 ? ['dark', 'light'] : ['dark']);
     await put({ ...base, tiers: { ...base.tiers, fine: [] }, pileOf: {}, owned: {} }); await page.evaluate(() => { const [, id] = S.saved; S.owned[id] = 1; render(); }); await shot('why-owned', w === 390 ? ['dark', 'light'] : ['dark']);
     await put({ ...base, owned: {} }); await shot('why-taste');

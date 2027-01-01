@@ -19,7 +19,7 @@ const OUT = process.env.SHOTS || '/tmp/claude-0/s/781349683690/scratchpad/shots'
     await page.evaluate(() => { document.querySelector('.savedscroll').scrollTop = 9999; }); await shot('scrolled');
     await put({ ...base, reading: {}, pileAt: first }); await shot('autopile-alone', th);
     await page.click('#editpile'); await shot('claim', th); await page.click('.sheetx');
-    await page.locator('[data-a="move"]').first().click(); await shot('move', th); await page.click('.sheetx');
+    await page.locator('.nsrows .rowb .t').first().click(); await page.click('#pileb'); await shot('move', th); await page.click('.sheetx');
     await put(base); await page.click('[data-now="never-let-me-go"] [data-n="open"]'); await shot('sheet', th);
     await put(base); await page.click('[data-now="never-let-me-go"] [data-n="note"]'); await shot('notesheet', th); await page.fill('[data-notetext]', 'The sentences are so quiet and I keep dreading what they leave out.'); await page.click('[data-keepnote]'); await page.evaluate(() => document.querySelector('.toast')?.remove()); await shot('noted', th);
     await put({ ...base, reading: {} }); await page.evaluate(() => openSheet(BY['circe'])); await shot('sheet-saved', th);

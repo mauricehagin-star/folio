@@ -249,7 +249,7 @@ const lum = c => { const [r,g,b] = c.match(/\d+/g).map(Number).map(v => { v/=255
   // ---------- 6. sheet affordances ----------
   await page.evaluate(() => openSheet(BY[rankAll()[0]]));
   await page.waitForTimeout(400);
-  check('a shelved book\'s sheet surfaces ✎ Add a note up top, once', await page.evaluate(() => { const n = [...document.querySelectorAll('.sheet button')].filter(b => /note/i.test(b.textContent)); return n.length === 1 && n[0].id === 'noteb' && !!n[0].previousElementSibling?.matches('.actions') && !!n[0].querySelector('svg') && /Say (why|what)/.test(n[0].textContent); }));
+  check('a shelved book\'s sheet surfaces ✎ Add a note up top, once', await page.evaluate(() => { const n = [...document.querySelectorAll('.sheet button')].filter(b => /note/i.test(b.textContent)); return n.length === 1 && n[0].id === 'noteb' && !!n[0].previousElementSibling?.matches('.standing') && !!n[0].querySelector('svg') && /Say (why|what)/.test(n[0].textContent); }));
   await page.evaluate(() => { document.querySelector('.sheetx').click(); });
   await page.evaluate(() => openSheet(BY[S.dnf[0]]));
   await page.waitForTimeout(400);

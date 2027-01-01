@@ -16,7 +16,7 @@ const { chromium, srv, wire, path } = require('./deck-lib.js');
     await page.waitForTimeout(500); await page.evaluate(() => [...document.querySelectorAll('.deck .card')].pop()._fly(-1));
     await page.waitForTimeout(3200); await snap('undo');
     await page.click('[data-tab="saved"]'); await page.waitForTimeout(500); await snap('saved');
-    await page.locator('.buychip').first().click(); await page.waitForTimeout(700); await snap('sheet');
+    await page.locator('.nsrows .rowb .t').first().click(); await page.click('#copyb'); await page.waitForTimeout(700); await snap('sheet');
     await page.close();
   }
   await browser.close(); srv.close(); process.exit(0);

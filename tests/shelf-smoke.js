@@ -210,8 +210,8 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   let f = await fm();
   check('a saved book: Paper, Ebook and Audio, each in its own aisle', good(f, 'paper,ebook,audio') && AISLES.paper.test(f[0][1]) && await page.isVisible('.sheet #buy') && !await page.$('#againb'), JSON.stringify(f));
   await page.evaluate(() => document.querySelectorAll('.sheet,.sheetveil').forEach(x => x.remove()));
-  await page.locator('.nsrows .rowb:not(:has(.owntag, .pilewhy svg)) .buychip').click(); await sleep(200);
-  check('the Saved row\'s bag opens the same three', good(await fm(), 'paper,ebook,audio'));
+  await page.locator('.nsrows .rowb:not(:has(.owntag, .pilewhy svg)) .t').click(); await page.click('#copyb'); await sleep(200);
+  check('the Saved row opens on the same three', good(await fm(), 'paper,ebook,audio'));
   await open('Circe'); f = await fm(); const lead = await page.evaluate(() => [document.querySelector('.sheet .prow.hero small').textContent, getComputedStyle(document.querySelector('[data-fmt="paper"]')).color !== getComputedStyle(document.querySelector('[data-fmt="audio"]')).color]); await keep();
   check('owned on paper: Audio leads, Paper steps back', good(f, 'audio,ebook,paper') && lead[0] === 'you have the paper copy' && lead[1], JSON.stringify([f, lead]));
   await open('The Hobbit'); check('an unshelved book keeps the full shop', good(await fm(), 'paper,ebook,audio') && await page.isVisible('.sheet .pledge') && !await page.$('#ownb'));

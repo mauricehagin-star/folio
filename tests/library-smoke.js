@@ -142,16 +142,16 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
     return { hit, miss, cand: !!cand, far: !!far };
   });
   check('queue-vein why cites the top nightstand book on a shared tag',
-    qwhy.cand && /top of your saved list|top of your list|on your saved list|you saved/i.test(qwhy.hit) && /The Shining/.test(qwhy.hit));
+    qwhy.cand && /top of your saved list|top of your list|on your saved list|you saved|caught your eye/i.test(qwhy.hit) && /The Shining/.test(qwhy.hit));
   check('no shared tag, no nightstand citation', qwhy.far && !/saved list|top of your list|you saved/i.test(qwhy.miss));
-  // buy shortcut deep-links to GET A COPY
+  // the saved book's sheet jumps to GET A COPY
   await page.click('[data-tab="saved"]'); await page.waitForTimeout(500);
-  await page.locator('.buychip').first().click(); await page.waitForTimeout(700);
+  await page.locator('.nsrows .rowb .t').first().click(); await page.waitForTimeout(400); await page.click('#copyb'); await page.waitForTimeout(700);
   const buyJump = await page.evaluate(() => {
     const inner = document.querySelector('.sheet .inner');
     return inner ? { scrolled: inner.scrollTop > 40, hasBuy: !!document.querySelector('#buy') } : null;
   });
-  check('row buy shortcut opens the sheet at GET A COPY', !!buyJump && buyJump.hasBuy && buyJump.scrolled);
+  check('a saved book\'s sheet jumps to GET A COPY', !!buyJump && buyJump.hasBuy && buyJump.scrolled);
   await page.click('.sheetx'); await page.waitForTimeout(300);
 
   // ---------- F. more like this ----------
@@ -210,7 +210,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
       const hero = d.querySelector('.prow.hero');
       hero.scrollIntoView({block:'center'});
       const hr = hero.getBoundingClientRect();
-      const act = d.querySelector('.actions .btn, .actions .addbtn').getBoundingClientRect();
+      const bar = d.querySelector('.slimbar button'), act = { height: bar.offsetHeight - parseFloat(getComputedStyle(bar, '::after').top) * 2 };
       return { w: d.getBoundingClientRect().width, vw, overflow,
         heroVisible: hr.height > 30 && hr.width > 200, actH: act.height,
         docOverflow: document.documentElement.scrollWidth <= vw + 1 };
@@ -218,7 +218,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
     check(`sheet fills ${w}px width exactly`, Math.abs(fit.w - fit.vw) < 2);
     check(`no horizontal overflow in sheet at ${w}x${h}`, !fit.overflow && fit.docOverflow);
     check(`buy hero usable at ${w}x${h}`, fit.heroVisible);
-    check(`sheet action buttons ≥44px at ${w}x${h}`, fit.actH >= 44);
+    check(`sheet status bar ≥44px to the thumb at ${w}x${h}`, fit.actH >= 44);
     if(w === 375) await shot('lib-sheet-375');
     await page.click('.sheetx'); await page.waitForTimeout(300);
   }

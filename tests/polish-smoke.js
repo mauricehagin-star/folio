@@ -115,8 +115,8 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     check(`D2 ${w}: the genre chips keep to one line and the cover keeps its shape`, h.n === 3 && h.rows === 1 && Math.abs(h.cov.height / h.cov.width - 1.5) < .02, JSON.stringify(h)); }
 
   /* ---------- R2 the sheet: actions straight after the head, from every way in ---------- */
-  const order = () => page.evaluate(() => { const I = document.querySelector('.sheet .inner'), k = [...I.children], at = q => k.findIndex(e => e.matches(q) || e.querySelector(q)), T = q => I.querySelector(q).getBoundingClientRect(), a = I.querySelector('.actions'), box = I.getBoundingClientRect(), r = a.getBoundingClientRect(), x = document.querySelector('.sheetx').getBoundingClientRect();
-    return { head: at('.head'), act: at('.actions'), rows: I.querySelectorAll('.actions').length, why: at('#why'), jac: at('[data-jacket]'), dist: at('[data-shdist]'), buy: at('#buy'), like: at('#likeb'), quiet: at('.quietacts'),
+  const order = () => page.evaluate(() => { const I = document.querySelector('.sheet .inner'), k = [...I.children], at = q => k.findIndex(e => e.matches(q) || e.querySelector(q)), T = q => I.querySelector(q).getBoundingClientRect(), a = I.querySelector('.standing'), box = I.getBoundingClientRect(), r = a.getBoundingClientRect(), x = document.querySelector('.sheetx').getBoundingClientRect();
+    return { head: at('.head'), act: at('.standing'), rows: I.querySelectorAll('.standing').length, why: at('#why'), jac: at('[data-jacket]'), dist: at('[data-shdist]'), buy: at('#buy'), like: at('#likeb'), quiet: at('.quietacts'),
       btns: [...a.querySelectorAll('button')].map(b => b.id).join(), below: r.top >= T('.head').bottom && r.bottom <= T(I.querySelector('#why') ? '#why' : '.aboutsheet').top, seen: r.bottom <= box.bottom && [...a.querySelectorAll('button')].every(b => { const q = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); }), clear: x.bottom <= r.top, pad: getComputedStyle(I.querySelector('.head .t')).paddingRight }; });
   const WAYS = {
     deck: async () => { await reset(); await page.evaluate(() => document.querySelector('.deck .card:last-child [data-more]').click()); },
@@ -126,7 +126,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     mood: async () => { await reset(); await page.click('[data-m="mood"]'); await W(400); await page.fill('.moodsheet input,.moodsheet textarea', 'a haunted house in winter'); await page.click('#mgo'); await page.waitForSelector('.moodsheet .rowb'); await W(200); await page.locator('.moodsheet .rowb').first().click(); } };
   for(const [w, h] of [[390, 660], [375, 550]]){ await size(w, h); const bad = [];
     for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet .aboutsheet'); await W(400); const o = await order();
-      const want = k === 'library' ? 'v-loved,v-fine,v-nope,rerank' : 'readb,nowb,saveb', lib = k === 'library';
+      const want = k === 'library' ? 'readb,nowb,saveb,v-loved,v-fine,v-nope,rerank,pileb' : k === 'saved' ? 'readb,nowb,saveb,pileb,copyb' : 'readb,nowb,saveb', lib = k === 'library';
       if(!(o.head === 0 && o.act === 1 && o.rows === 1 && (lib ? o.why < 0 && o.jac > o.act : o.why > o.act && o.jac > o.why) && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
     check(`R2 ${w}x${h}: actions sit between the head and Why it's for you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
 
@@ -178,10 +178,10 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
         if(f.scrollHeight > f.clientHeight || !!R !== wager || R && (R.textContent.trim() !== 'a hunch' || !R.offsetHeight) || c.querySelector('.htyou') || /handed to you/i.test(c.textContent) || kids || sell.scrollHeight > sell.clientHeight + 1) bad.push([b.id, f.scrollHeight - f.clientHeight]);
         if(mode === 'foryou' ? !sell.matches('.whyfirst') || f.querySelector('.jtxt') || f.textContent.includes(b.sell.replace(/\*\*/g, '').slice(0, 40)) : !f.textContent.includes(b.sell.replace(/\*\*/g, ''))) bad.push([b.id, 'wrong lead']);
         const m = document.querySelector('.handmark'), q = m?.getBoundingClientRect(), tabs = document.querySelector('#modes').getBoundingClientRect(); if(m && !m.closest('.deck') && m.textContent === 'Hand 1 of 5 · today' && q.height > 0 && q.left >= 0 && q.right <= innerWidth && q.top >= tabs.bottom - 1 && q.bottom <= c.getBoundingClientRect().top && document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2) === m) mark++;
-        card ??= [c.offsetWidth, c.offsetHeight, getComputedStyle(sell).fontSize, getComputedStyle(c.querySelector('.tease') || c).borderTopWidth];
+        if(!f.dataset.up) card ??= [c.offsetWidth, c.offsetHeight, getComputedStyle(sell).fontSize, getComputedStyle(c.querySelector('.tease') || c).borderTopWidth];
       }
       S.tiers.loved = shelf;
-      return { n, mark, bad, card };
+      return { n, mark, bad, card: card || [] };
     }, mode);
     const r = await sweep('surprise'), y = await sweep('foryou');
     check(`M1 ${w}x${h}: every For you card leads with its reason, whole, and the pitch waits behind Details`, y.n >= 80 && !y.bad.length, `${y.n} dealt, ${JSON.stringify(y.bad.slice(0, 4))} card ${y.card}`);
@@ -258,8 +258,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     await go({ tab: 'saved', saved: ['piranesi', 'never-let-me-go', 'the-road'].filter(Boolean) }); const V = await ledger('.nsrows');
     check(`R3 ${theme}: Saved rows the same`, V.n >= 2 && !V.bad && V.flush && V.seen, JSON.stringify(V)); }
   await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
-  const tap44 = await page.evaluate(() => [...document.querySelectorAll('.nsrows .actions2 .chip')].map(c => { const a = getComputedStyle(c, '::after'); return [c.offsetWidth - parseFloat(a.left) - parseFloat(a.right), c.offsetHeight - parseFloat(a.top) - parseFloat(a.bottom)].map(Math.round); }));
-  check('R3 the unboxed buttons in a saved row keep a 44px target', tap44.length >= 4 && tap44.every(([w, h]) => w >= 44 && h >= 44), JSON.stringify(tap44));
+  check('R3 a saved row carries nothing to tap but the book and its handle', await page.evaluate(() => { const r = [...document.querySelectorAll('.nsrows .rowslide')]; return r.length >= 2 && r.every(x => !x.querySelector('button, .chip') && x.querySelectorAll('svg').length === x.querySelectorAll('.nshandle svg, .pilewhy svg, .owntag svg').length); }));
   { const n0 = await page.evaluate(() => [...S.saved]), g = await page.locator('.nshandle').first().boundingBox(), r1 = await page.locator('.nsrows .rowb').nth(1).boundingBox();
     await page.mouse.move(g.x + 8, g.y + g.height / 2); await page.mouse.down(); await page.mouse.move(g.x + 8, r1.y + r1.height * .75, { steps: 8 }); await W(250);
     const mid = await page.evaluate(() => { const r = [...document.querySelectorAll('.nsrows .rowb')]; return new DOMMatrix(getComputedStyle(r[1]).transform).m42 + r[0].offsetHeight; });
@@ -298,7 +297,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
 
   /* ---------- D5 saved, C27 pill + theme ---------- */
   await reset({ saved: ['piranesi', 'never-let-me-go'], savedMeta: { piranesi: { d: 1, m: 'For you' } }, pins: { piranesi: 0 }, tab: 'saved' });
-  const sv = await page.evaluate(() => ({ subs: [...document.querySelectorAll('.nsrows .ri')].map(r => [...r.querySelectorAll('.t,.sub:not(.actions2)')].map(x => x.textContent.trim()).join('/')), txt: document.querySelector('.pad').innerText.trim() + ' / ' + document.querySelector('.pileline').innerText.replace(/\s+/g, ' ').trim() }));
+  const sv = await page.evaluate(() => ({ subs: [...document.querySelectorAll('.nsrows .ri')].map(r => [...r.querySelectorAll('.t,.sub')].map(x => x.textContent.trim()).join('/')), txt: document.querySelector('.pad').innerText.trim() + ' / ' + document.querySelector('.pileline').innerText.replace(/\s+/g, ' ').trim() }));
   await reset({ saved: ['piranesi', 'never-let-me-go'], tab: 'saved' }); sv.txt2 = await page.evaluate(() => document.querySelector('.pileline').innerText.trim());
   check('D5 a saved row is title and author, nothing else', sv.subs.join() === 'Piranesi/Susanna Clarke,Never Let Me Go/Kazuo Ishiguro', sv.subs.join());
   check('E3 Saved says it once', sv.txt === '2 books saved / Pinned books stay put. Let Handed order it' && sv.txt2 === 'In our order. Drag to change it.', sv.txt + ' | ' + sv.txt2);

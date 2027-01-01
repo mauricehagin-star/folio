@@ -80,15 +80,15 @@ const cors = {'access-control-allow-origin':'*'};
     await page.evaluate(() => { AFF.amazon = 'handed0a-20'; S = Object.assign(freshState(), {view:'main', tab:'saved', askSeen: ASKS.map(a => a.id)});
       S.saved = ['never-let-me-go','the-night-circus','piranesi']; S.saved.forEach(i => S.savedMeta[i] = {d:Date.now(), m:'For you'}); rebuildProfile(); render(); });
     await page.waitForTimeout(300);
-    const one = await page.$$eval('.nsrows .rowb, .rowb.ns', r => r.every(x => x.querySelectorAll('.buychip').length === 1));
-    await page.locator('.buychip').first().click(); await page.waitForTimeout(600);
+    const one = await page.$$eval('.nsrows .rowb', r => r.length === 3 && r.every(x => !x.querySelector('.rowslide button')));
+    await page.locator('.nsrows .rowb .t').first().click(); await page.waitForTimeout(400); await page.click('#copyb'); await page.waitForTimeout(700);
     const g = await page.evaluate(() => { const box = document.querySelector('.sheet .inner').getBoundingClientRect(), R = q => document.querySelector(q).getBoundingClientRect();
       const inside = r => r.width > 0 && r.top >= box.top && r.bottom <= box.bottom && r.left >= 0 && r.right <= innerWidth;
       const hit = q => { const r = R(q); return document.elementFromPoint(r.left + r.width/2, r.top + r.height/2)?.closest(q) !== null; };
       const as = [...document.querySelectorAll('.sheet .fmts a')];
       return { head: inside(R('#buy')), p: inside(R('[data-fmt="paper"]')) && hit('[data-fmt="paper"]'), a: inside(R('[data-fmt="audio"]')) && hit('[data-fmt="audio"]'),
         apart: R('[data-fmt="paper"]').right <= R('[data-fmt="audio"]').left, blank: as.every(a => a.target === '_blank' && /noopener/.test(a.rel)) }; });
-    check(`${w}: a Saved row's one Buy opens on Get a copy, Paper and Audio in view and tappable`, one && Object.values(g).every(Boolean), JSON.stringify(g));
+    check(`${w}: a Saved row is bare; its sheet's Get a copy jumps to the shop, Paper and Audio in view and tappable`, one && Object.values(g).every(Boolean), JSON.stringify(g));
     await page.click('.sheet .grab');
   }
 

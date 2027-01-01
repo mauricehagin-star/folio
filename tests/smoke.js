@@ -240,8 +240,8 @@ const FIX = {
 
   // --- saved -> read ---
   await page.click('[data-tab="saved"]'); await page.waitForTimeout(500); await shot('g11-saved');
-  if(await page.$('[data-a="read"]')){
-    await page.locator('[data-a="read"]').first().click(); await page.waitForTimeout(400);
+  {
+    await page.locator('.nsrows .rowb .t').first().click(); await page.waitForTimeout(400); await page.click('#readb'); await page.waitForTimeout(400);
     await page.click('[data-t="loved"]'); await page.waitForTimeout(500);
     check('saved->read queued, no duel', !(await page.$('.view.place')));
   }

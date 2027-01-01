@@ -26,7 +26,7 @@ const CHECKS = [];
   const raw = async s => { await page.evaluate(s => { SAVE_HALT = true; localStorage.setItem('folio-v1', JSON.stringify(s)); }, s); await page.reload(); await ready(); await sleep(60); return st(); };
   const drag = async (id, onto) => { const g = await page.locator(`.rowb[data-id="${id}"] .nshandle`).boundingBox(), t = await page.locator(`.rowb[data-id="${onto}"]`).boundingBox(), up = t.y < g.y;
     await page.mouse.move(g.x + 8, g.y + g.height / 2); await page.mouse.down(); await page.mouse.move(g.x + 8, up ? t.y + 6 : t.y + t.height - 6, { steps: 8 }); await page.mouse.up(); await sleep(60); };
-  const act = (id, a) => page.click(`.rowb[data-id="${id}"] [data-a="${a}"]`);
+  const act = async (id, a) => { await page.click(`.nsrows .rowb[data-id="${id}"] .t`); await page.click({ move: '#pileb', now: '#nowb', read: '#readb', buy: '#copyb' }[a]); };   // the row opens the book; the sheet has the verbs
   const nojump = (a, b, skip) => a.filter(x => !skip.includes(x)).join() === b.filter(x => !skip.includes(x)).join();
 
   /* ---------- 1. what an older install brings ---------- */
@@ -95,7 +95,7 @@ const CHECKS = [];
   await swipe(100); check('swipe shows Remove', await page.$('.rowb.open[data-id="circe"]')); await page.click('.rowb.open .rowrm'); await sleep(60); v = await see();
   check('Remove works, with undo', v.rows.join() === 'the-shining' && /Off your saved list/.test(v.toast)); await page.click('.toast .undob'); await sleep(60);
   check('undo returns it to its own pile', (await see()).rows.length === 2 && (await st()).pileOf.circe === beach);
-  await act('circe', 'buy'); check('the bag opens the shop', !!await page.$('.sheet #buy')); await page.click('.sheetx');
+  await act('circe', 'buy'); check('Get a copy is on its sheet', !!await page.$('.sheet #buy')); await page.click('.sheetx');
   await act('circe', 'read'); await page.click('[data-t="loved"]'); await sleep(60); s = await st();
   check('"I read it" shelves it and forgets its pile', await page.evaluate(() => S.tiers.loved.includes('circe')) && !s.saved.includes('circe') && !('circe' in s.pileOf) && (await see()).on === 'Beach', s);
   await page.click('#editpile'); await page.click('[data-delpile]'); v = await see();
@@ -168,12 +168,12 @@ const CHECKS = [];
     await put(base({ piles: five, pileOf: { circe: 'e', stoner: 'e' }, pins: { circe: 0 }, pileAt: 'e' })); await sleep(50);
     const fit = () => page.evaluate(() => { const box = document.querySelector('#app').getBoundingClientRect(), strip = document.querySelector('.piles'), on = strip.querySelector('[aria-pressed="true"]').getBoundingClientRect();
       const out = [...document.querySelectorAll('.pileline *, .rowb .ri *, .sheet *')].filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > box.right + 1 || r.left < box.left - 1); }).length;
-      const lone = [...document.querySelectorAll('.piles button, .pilelist button')].every(b => b.offsetHeight >= 44), one = [...document.querySelectorAll('.rowb')].every(r => { const t = [...r.querySelectorAll('.actions2 .chip')].map(c => c.getBoundingClientRect().top); return Math.max(...t) - Math.min(...t) < 12; });
+      const lone = [...document.querySelectorAll('.piles button, .pilelist button')].every(b => b.offsetHeight >= 44), one = [...document.querySelectorAll('.nsrows .rowb')].every(r => !r.querySelector('.rowslide button, .chip') && r.querySelector('.nshandle'));
       return { out, seen: on.left >= box.left && on.right <= box.right, lone, one, doc: document.documentElement.scrollWidth <= innerWidth }; });
     const a = await fit(); await act('circe', 'move'); const b = await fit(); await see(); await page.click('.sheetx'); await page.click('#editpile'); const c = await fit(); await see(); await page.click('.sheetx');
-    await put(base({ piles: [...Array(14)].map((_, i) => ({ id: 'q' + i, name: 'Pile ' + i })) })); await page.locator('[data-a="move"]').first().click(); await sleep(350); await page.locator('[data-to=""]').scrollIntoViewIfNeeded();
+    await put(base({ piles: [...Array(14)].map((_, i) => ({ id: 'q' + i, name: 'Pile ' + i })) })); await page.locator('.nsrows .rowb .t').first().click(); await page.click('#pileb'); await sleep(350); await page.locator('[data-to=""]').scrollIntoViewIfNeeded();
     const many = await page.evaluate(() => { const s = document.querySelector('.sheet').getBoundingClientRect(), n = document.querySelector('[data-to=""]').getBoundingClientRect(); return s.top > 20 && n.bottom <= innerHeight; }); check(`${w} ${th}: fourteen piles still fit the move sheet`, many);
-    check(`${w} ${th}: nothing spills, the open pile is in view, 44px to tap, actions on one line`, [a, b, c].every(x => !x.out && x.seen && x.lone && x.one && x.doc), [a, b, c]); }
+    check(`${w} ${th}: nothing spills, the open pile is in view, 44px to tap, rows bare`, [a, b, c].every(x => !x.out && x.seen && x.lone && x.one && x.doc), [a, b, c]); }
   const sw = fs.readFileSync(path.join(REPO, 'sw.js'), 'utf8').match(/handed-shell-v(\d+)/)[1]; check('the version on the page moves with the shell cache', await page.evaluate(() => VERSION) === +sw && +sw >= 18, sw);
   const src = fs.readFileSync(path.join(REPO, 'app.js'), 'utf8'), from = src.indexOf('/* ---------- piles:'), part = src.slice(from, src.indexOf('function goodreadsFlow'));
   const bad = [...copy, ...part.split('\n').filter(l => /[`"]/.test(l)).map(l => l.replace(/undefined/g, ''))].flatMap(t => t.split('\n')).filter(l => BAD.test(l));

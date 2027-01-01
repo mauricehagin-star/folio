@@ -354,7 +354,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb .sub{font-size:13.5px; color:var(--ink2); margin-top:2px}
 .rowb .sub.nw{overflow:hidden; text-overflow:ellipsis}
 .rowb.off{opacity:.42}
-.rowb .actions2{display:flex; gap:7px; margin-top:6px}
 .statcard{margin:4px 20px 14px; background:var(--shelf); border:1px solid var(--line); border-radius:var(--r); padding:16px 18px}
 .axis{margin-top:12px}
 .axis .lbl{display:flex; justify-content:space-between; font-size:11.5px; letter-spacing:.07em; text-transform:uppercase; font-weight:600; color:var(--ink2)}
@@ -377,9 +376,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .rowb.ns.dragging{z-index:5; position:relative; box-shadow:var(--shadow); background:var(--wash)}
 .rowb.ns.dragging .rowrm{visibility:hidden}
 .rowb.ns.dragging .rowslide{background:var(--wash)}
-.nsrows .actions2 .chip{border-color:transparent; padding:4px 0; margin-right:7px}
-.nsrows .actions2 .chip::after{inset:-9px -7px}   /* each reaches halfway to the next */
-.nsrows .actions2 .buychip{min-width:30px; justify-content:center}
 
 /* a ranked (or couldn't-finish) row swipes left to remove, like the nightstand */
 .rowb.rank.ns{padding:0}
@@ -444,15 +440,28 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .quote{font-family:var(--disp); font-style:italic; font-size:16.5px; line-height:1.5}
 .quote footer{font-style:normal; font-family:var(--body); font-size:13.5px; color:var(--ink2); margin-top:4px}
 .sheet .actions{display:flex; gap:10px; margin-top:24px}
-.sheet .head + .actions{margin-top:18px}   /* the detail sheet: what you can do comes right after what it is */
 .sheet .actions .btn{flex:1}
-/* a read book: what you made of it, always there to change */
-.sheet .actions.judged{flex-direction:column}
-.sheet .actions.judged > .btn{flex:none}
-.actions.judged > [hidden]{display:none}
-.verdict{display:flex; border:1px solid var(--line); border-radius:999px; padding:3px}
-.verdict button{flex:1 1 auto; min-height:44px; padding:0 6px; border-radius:999px; font-size:14.5px; font-weight:600; color:var(--ink2); white-space:nowrap}
-.verdict button[aria-pressed="true"]{color:var(--brass); background:color-mix(in srgb,var(--brass) 13%,transparent); box-shadow:inset 0 0 0 1.5px var(--brass)}
+/* ---------- where a book stands: one slim bar, the true part in brass ----------
+   The verdict on a read book is the same bar with different words. 34px to the eye, 44 to the thumb. */
+.slimbar{display:flex; width:100%; height:34px; border:1px solid var(--line); border-radius:999px}
+.slimbar button{flex:1 1 auto; display:flex; align-items:center; justify-content:center; gap:5px; padding:0 6px; border-radius:999px; position:relative;
+  font-size:13px; font-weight:500; line-height:1; color:var(--ink2); white-space:nowrap; transition:color .15s, background .15s}
+.slimbar button::after{content:""; position:absolute; inset:-6px 0}
+.slimbar button + button::before{content:""; position:absolute; left:0; top:9px; bottom:9px; width:1px; background:var(--line)}
+.slimbar button[aria-pressed="true"]{color:var(--brass); font-weight:600; background:color-mix(in srgb,var(--brass) 12%,transparent)}
+.slimbar button[aria-pressed="true"]::before, .slimbar button[aria-pressed="true"] + button::before{display:none}
+:is(.slimbar,.fan) svg{flex:none; width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.slimbar .sm{display:none}
+@media (max-width:350px){ .slimbar .lg{display:none} .slimbar .sm{display:inline} }
+.standing{display:flex; flex-direction:column; gap:12px; margin-top:18px}
+.standing [hidden]{display:none}
+.standacts{display:flex; justify-content:center; flex-wrap:wrap; gap:4px 20px; margin-top:4px}
+.standacts:empty{display:none}
+#buy{scroll-margin-top:10px}
+.standacts .morelink{font-size:13px; font-weight:500; color:var(--link); padding:3px 0; white-space:nowrap}
+.standacts .morelink::after{inset:-10px -10px}
+.scanacts .slimbar{flex:1 1 100%; height:44px}   /* here it's the question being asked */
+.scanacts .slimbar button{font-size:14px; color:var(--ink)}
 .leaving p{text-align:center; font-family:var(--disp); font-size:17px; margin-top:4px}
 .leaving .actions{margin-top:10px}
 .leaving .actions .btn{padding-left:8px; padding-right:8px; white-space:nowrap}
@@ -659,13 +668,16 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 :is(.hollow,.inked){flex:none;fill:none;stroke:currentColor;stroke-width:1.4}
 :is(.hollow,.inked) .ink{fill:currentColor;fill-rule:evenodd;stroke:none}
 .inked{color:var(--brass)}
-/* it follows the title, held to its last word. Outlined it's a button, and its 44px reach past the
-   glyph: mostly to the right, in room the title leaves free, so a tap on the words still opens the book */
+/* it follows the title, held to its last word. Outlined it's a button whose reach past the glyph goes
+   up, down and out into the room the title leaves free. The middle of the row is the book's, however
+   short the title: a shield there lies over that reach, and only the glyph, with a finger's edge around it, lies over the shield */
 .glued{white-space:nowrap}
 .mark{display:inline-block;position:relative;top:-1px;width:16px;height:16px;margin-left:6px;padding:0;vertical-align:middle;line-height:0}
 .mark svg{display:block}
 .quill{color:color-mix(in srgb,var(--ink2) 80%,transparent);transition:color .12s}
-.quill::after{content:"";position:absolute;top:-14px;left:-7px;width:46px;height:44px}
+.quill::after{content:"";position:absolute;top:-16px;left:-6px;width:56px;height:46px}
+.quill::before{content:"";position:absolute;z-index:2;inset:-8px -6px -2px}   /* close by it, the quill still wins */
+.rowb.rank .rowslide::before{content:"";position:absolute;z-index:1;left:50%;top:50%;width:44px;height:20px;margin:-10px 0 0 -22px}
 :is(#rank,#noperows,#dnfrows) .t{padding-right:23px}
 .quill:active,.quill:focus-visible{color:var(--brass)}
 @media (hover:hover){ .quill:hover{color:var(--brass)} }
@@ -896,16 +908,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .byus .bydot{transform:translateY(-2px)}
 .pilehow{margin-top:8px; font-size:14.5px}
 .nsrows .sub i{font-family:var(--disp)}
-/* "I'm reading this" says so in as many words as the row has room for */
-.nsrows .actions2 .chip{white-space:nowrap}
-.mid, .slim, .openbook{display:none}
 .openbook{fill:none; stroke:currentColor; stroke-width:1.8}
-@media (max-width:423px){ .nsrows .wide{display:none} .nsrows .mid{display:inline} }
-@media (max-width:373px){ .nsrows .mid{display:none} .nsrows .slim{display:inline} }
-/* narrowest: two icons, each a full 44px to the thumb, edge to edge with their neighbours */
-@media (max-width:356px){ .nsrows .slim{display:none} .nsrows .openbook{display:block}
-  .nsrows .actions2{gap:0; margin-right:-8px; flex-wrap:nowrap} .nsrows .actions2 .chip{margin-right:0} .nsrows .actions2 .chip::after{inset:-9px 0}
-  .nsrows .actions2 [data-a="now"], .nsrows .actions2 .buychip{min-width:44px; justify-content:center} .nsrows .actions2 [data-a="move"]::after{right:-8px} }
 /* ---------- reading now ---------- */
 /* the Reading tab: each open book with room around it, and every way out of it in sight */
 .nowread{padding:2px 20px 24px}
@@ -926,8 +929,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .nowacts button + button{color:var(--ink2); font-weight:500}
 .nowacts button::after{content:""; position:absolute; inset:-5px -10px -11px}
 .nowtag{margin-top:8px; font-style:italic; color:var(--brass)}
-.morelink.underacts{display:block; margin:12px auto 0; font-size:14px; font-weight:600; color:var(--link)}
-@media (max-width:356px){ #downb, #doneb{white-space:nowrap; padding-left:10px; padding-right:10px} }
 .readempty{min-height:100%; padding:24px 34px 60px; gap:10px}
 .readempty .openbook{display:block; width:42px; height:42px; stroke:var(--brass); fill:none; stroke-width:1.1; margin-bottom:6px}
 .readempty h1{font-size:25px; font-style:normal; color:var(--ink)}
@@ -939,39 +940,49 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .tabbar button{min-width:0; letter-spacing:.07em}
 @media (max-width:350px){ .tabbar button{font-size:10px; letter-spacing:.05em} }
 
-/* ---------- the three things a book can be to you: one size, side by side ---------- */
-.three{display:flex; gap:8px; width:100%}
-.addbtn{flex:1 1 0; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; min-height:62px; padding:9px 3px 8px;
-  border-radius:var(--r); border:1.5px solid color-mix(in srgb, var(--link) 55%, transparent); color:var(--link); font-size:13px; font-weight:600; line-height:1.2; text-align:center; white-space:nowrap}
-.addbtn svg{flex:none; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
-.addbtn:active{transform:scale(.97)}
-.addbtn[aria-pressed="true"]{background:var(--bottle); color:var(--on-accent); border-color:var(--btn-border)}
-.addbtn .sm{display:none}
-@media (max-width:374px){ .addbtn .lg{display:none} .addbtn .sm{display:inline} }
-.scanacts .three{flex:1 1 100%}
-/* a search result: one quiet Add, which springs open into the same three */
+/* ---------- a search result: one quiet Add, which fans open into the three ---------- */
 #res .rowb{align-items:center; scroll-margin:10px}
 #res .ri .nw{white-space:normal}
-#res .addrow{flex:none; scroll-margin:14px}
-#res .rowb.adding{flex-wrap:wrap}
-#res .rowb.adding .ri{flex:1 1 60%}
-#res .rowb.adding .addrow{flex:1 1 100%}
+#res .addrow{flex:none; position:relative}
 #res .addrow .addone{white-space:nowrap}
-#res .addrow .addbtn{min-height:56px}
 #res .shelved{font-size:13.5px; font-weight:600; color:var(--brass); white-space:nowrap}
-.bloom{transform-origin:calc(100% - 28px) -30px; animation:bloom .22s cubic-bezier(.3,1.5,.5,1) both}
-.bloom .addbtn{animation:pop .2s cubic-bezier(.3,1.9,.5,1) both}
-.bloom .addbtn:nth-child(2){animation-delay:.025s}
-.bloom .addbtn:nth-child(1){animation-delay:.05s}
-@keyframes bloom{from{opacity:0; transform:scale(.25,.35)} 60%{opacity:1} to{opacity:1; transform:none}}
-@keyframes pop{from{transform:scale(.6)} to{transform:none}}
-@media (prefers-reduced-motion:reduce){ .bloom, .bloom .addbtn{animation:none} }
+#res .rowb:has(.fan){overflow:visible; z-index:3}
+#res .rowb:has(.fan):not(.adding){z-index:2}   /* one folding away stays under the one opening */
+#res .rowb > :is(.covw,.ri){transition:opacity .2s}
+#res .adding > :is(.covw,.ri){opacity:.3}
+.adding .addone{background:color-mix(in srgb,var(--brass) 14%,transparent); color:var(--brass); border-color:var(--brass)}
+/* every pill hangs from the button's far edge and is swung out from there: --a up or down, --r to the left */
+.fan{position:absolute; top:50%; right:0; width:0; height:0; transform:translate(var(--dx,0),var(--dy,0))}
+.fan button{position:absolute; right:0; top:-20px; height:40px; display:flex; align-items:center; gap:7px; padding:0 16px 0 13px; border-radius:999px; white-space:nowrap;
+  font-size:14px; font-weight:600; color:var(--link); background:var(--shelf); border:1px solid color-mix(in srgb,var(--link) 50%,var(--shelf)); box-shadow:0 6px 18px rgba(0,0,0,.3);
+  transform-origin:100% 50%; transform:rotate(0rad) translateX(0) rotate(0rad) scale(.35); opacity:0;
+  transition:transform .17s cubic-bezier(.4,0,.8,.4), opacity .12s ease-in .05s}
+.fan button::after{content:""; position:absolute; inset:-4px}
+.fan button[aria-pressed="true"]{color:var(--brass); border-color:var(--brass); background:color-mix(in srgb,var(--brass) 14%,var(--shelf))}
+.fan button:nth-child(1){--t:var(--a)} .fan button:nth-child(2){--t:0rad} .fan button:nth-child(3){--t:calc(var(--a) * -1)}
+.fan button:nth-child(1){transition-delay:.08s} .fan button:nth-child(2){transition-delay:.04s}
+.fan.open button{opacity:1; transform:rotate(var(--t)) translateX(calc(var(--r) * -1)) rotate(calc(var(--t) * -1)) scale(1);
+  transition:transform .19s cubic-bezier(.3,1.45,.5,1), opacity .1s ease-out}
+.fan.open button:nth-child(1){transition-delay:0s} .fan.open button:nth-child(2){transition-delay:.04s} .fan.open button:nth-child(3){transition-delay:.08s}
+@media (prefers-reduced-motion:reduce){ #res .fan, #res .fan button{transition:none!important} }
 /* sorting a list: four choices, sized to their words so that none is cut at 320 */
 .trow .seg{max-width:300px}
 .trow .seg button{flex:1 1 auto; padding-left:6px; padding-right:6px}
 @media (max-width:350px){ .trow .seg button{font-size:12px; padding-left:3px; padding-right:3px} }
 
 /* ---------- the reason ---------- */
+.card .whykick{margin-top:20px}
+.card .whykick + .sell.whyfirst{margin-top:7px}
+@container (max-height:565px){ .card .whykick{margin-top:14px; font-size:11px} .card .whykick + .sell.whyfirst{margin-top:5px} }
+@container (max-height:420px){ .card .whykick{margin-top:10px; font-size:10px} .card .whykick + .sell.whyfirst{margin-top:3px} }
+@container (max-height:368px){ .card .whykick{margin-top:8px} }
+/* few words, set larger (fitCard): they open up as they grow */
+.cfront[data-up] .tcol{gap:6px}
+.cfront[data-up="2"] :is(.whykick,.sell:first-child){margin-top:26px}
+.cfront[data-up="3"] :is(.whykick,.sell:first-child){margin-top:30px}
+.cfront[data-up="2"] .sell.whyfirst{line-height:1.43}
+.cfront[data-up="3"] .sell.whyfirst{line-height:1.47}
+.cfront[data-up] .tease.whymore{margin-top:18px; padding-top:16px}
 @container (min-height:540px){ .card:has(.whyfirst) .cov{width:112px} }
 .card .sell.whyfirst{font-size:21px; line-height:1.4; margin-top:22px; text-wrap:pretty}
 .card .tease.whymore{margin-top:16px; padding-top:14px; border-top:1px solid var(--line); font-size:14px; line-height:1.48}

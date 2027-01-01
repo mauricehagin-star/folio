@@ -2909,12 +2909,41 @@ function triageSheet(opts){
     },
   };
 }
-/* The three things a book can be to someone, side by side and the same size wherever a book is
-   added. The middle label has a short form for the narrowest phones. */
+/* The three things a book can be to someone, always in this order. On a sheet they're one slim bar
+   that states where the book stands; beside a search result they fan out of Add. The middle label
+   has a short form for the narrowest phones. */
 const DID_SVG = { read: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="m5 12.8 4.6 4.7L19.3 7"/></svg>`,
   now: OPEN_SVG.replace(' class="openbook"', "").replace('width="17" height="17"', 'width="18" height="18"'),
   want: `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M7 4.5h10a.8.8 0 0 1 .8.8v14.4l-5.8-4-5.8 4V5.3a.8.8 0 0 1 .8-.8Z"/></svg>` };
-const addBtn = (k, label, attr, on = false, slim = "") => `<button class="addbtn" ${attr} aria-pressed="${on}">${DID_SVG[k]}${slim ? `<span class="lg">${label}</span><span class="sm">${slim}</span>` : `<span>${label}</span>`}</button>`;
+const addBtn = (k, label, attr, on = false, slim = "") => `<button ${attr} aria-pressed="${on}">${DID_SVG[k]}${slim ? `<span class="lg">${label}</span><span class="sm">${slim}</span>` : `<span>${label}</span>`}</button>`;
+/* Add, opened: the three swing out of the button's far edge along an arc, one just behind another,
+   and settle as a half moon to its left. Closing plays it backwards. */
+const FAN_PITCH = 48, FAN_OUT = 300;
+function openFan(row, acts, buttons, title){
+  const but = acts.querySelector(".addone"), list = row.closest(".scroll");
+  const f = document.createElement("div");
+  f.className = "fan"; f.setAttribute("role", "group"); f.setAttribute("aria-label", title); f.innerHTML = buttons;
+  const r = but.offsetWidth + 10, a = Math.asin(Math.min(.85, FAN_PITCH / r));
+  f.style.setProperty("--r", r + "px"); f.style.setProperty("--a", a + "rad");
+  row.classList.add("adding"); but.setAttribute("aria-expanded", "true"); acts.append(f);
+  // it opens level with the button, and slides up or down when the list's edge would cut it
+  const box = list.getBoundingClientRect(), half = Math.min(FAN_PITCH + 24, box.height / 2), at = but.getBoundingClientRect(), mid = at.top + at.height / 2;
+  if(mid > box.bottom - 24) list.scrollTop += mid - box.bottom + 24; else if(mid < box.top + 24) list.scrollTop -= box.top + 24 - mid;
+  const now = but.getBoundingClientRect(), y = now.top + now.height / 2;
+  const dy = Math.round(Math.max(box.top + half, Math.min(box.bottom - half, y)) - y);
+  f.style.setProperty("--dy", dy + "px");
+  f.style.setProperty("--dx", -Math.round(Math.min(1, Math.abs(dy) / 8) * r * (1 - Math.cos(a))) + "px");   // no longer level with it, the outer two stand clear of the button
+  f.offsetWidth;   // laid out folded, so that there's something to open from
+  f.classList.add("open");
+  return f;
+}
+function closeFan(row, acts){
+  const f = acts.querySelector(".fan"); row.classList.remove("adding");
+  acts.querySelector(".addone")?.setAttribute("aria-expanded", "false");
+  if(!f) return;
+  f.classList.remove("open"); f.inert = true;
+  if(matchMedia("(prefers-reduced-motion:reduce)").matches) f.remove(); else setTimeout(() => f.remove(), FAN_OUT);
+}
 /* Saving from a sheet or a search result; tapped again it changes nothing. */
 function saveBook(b, from){
   if(S.saved.includes(b.id)) return false;
@@ -3389,6 +3418,15 @@ function shelveAgain(b){
   const sn = snapshotShelf();
   backToPile(b.id); repaintHere();
   toastUndo(`Back in ${pileName(homeOf(b.id))}.`, () => { restoreShelf(sn); repaintHere(); });
+}
+/* A read book that's being read again, or wanted again. Its verdict, place and duels go with it;
+   the note stays, and Undo puts everything back. */
+function takeBack(b, to){
+  const own = S.owned[b.id], sn = removeBook(b.id);
+  if(own) S.owned[b.id] = own;   // still on the shelf at home
+  if(to === "now") startReading(b.id); else saveBook(b, "your shelf");
+  repaintHere(); bumpBadge();
+  toastUndo(to === "now" ? "Enjoy it again. It's in your Reading tab." : "Back on your saved list.", () => { restoreShelf(sn); repaintHere(); bumpBadge(); });
 }
 const FRESH_NOTE = "A note while it's fresh";
 function nowHtml(ids){
@@ -4264,7 +4302,7 @@ async function scanFlow(){
         ${read || saved || S.reading[id] ? `<div class="sub offnote">${read ? "You've read this one." : saved ? "On your saved list" : "You're reading this one"}</div>` : ""}
         <button class="owntog" aria-pressed="true">${HOME_SVG}<span>On your shelf at home</span></button></div></div>
       <div class="scanacts">${read ? `<button class="btn" data-k="own">Got it</button>`
-        : `<div class="three">${addBtn("read", "Read it", `data-k="read"`)}${addBtn("now", "Reading it", `data-k="now"`, !!S.reading[id])}${addBtn("want", "Want to", `data-k="want"`, saved)}</div>`}
+        : `<div class="slimbar" role="group" aria-label="What is it to you?">${addBtn("read", "Read it", `data-k="read"`)}${addBtn("now", "Reading it", `data-k="now"`, !!S.reading[id])}${addBtn("want", "Want to", `data-k="want"`, saved)}</div>`}
         <button class="btn quiet" data-k="skip">Not this one</button></div>`;
     const done = msg => {
       setOwned(id, own); persist(); added++;
@@ -4503,10 +4541,10 @@ const VIEWS = {
         : m ? `${m} added. ${m >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start.";
       if(!addMode) el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
     };
-    // one row open at a time, and a tap anywhere else folds it back to Add
-    const fold = but => res.querySelectorAll(".rowb.adding").forEach(r => { if(r !== but) r._sync(); });
-    el.addEventListener("click", e => { if(!e.target.closest(".addrow")) fold(); }, true);   // on the way down: the tapped Add is gone from the page by the way up
-    el.addEventListener("keydown", e => { const r = e.key === "Escape" && e.target.closest?.(".rowb.adding"); if(r){ r._sync(); r.querySelector(".addone")?.focus(); } });
+    // one fan open at a time; a tap anywhere else, or Escape, folds it away and does nothing more
+    const fold = but => { let n = 0; res.querySelectorAll(".rowb.adding").forEach(r => { if(r !== but){ r._fold(); n++; } }); return n; };
+    el.addEventListener("click", e => { if(!e.target.closest(".addrow") && fold() && e.target.closest("#res")){ e.stopPropagation(); e.preventDefault(); } }, true);
+    el.addEventListener("keydown", e => { const r = e.key === "Escape" && e.target.closest?.(".rowb.adding"); if(r){ r._fold(); r.querySelector(".addone").focus(); } });
     BUILD = () => { res.querySelectorAll(".rowb").forEach(r => r._sync?.()); bump(); };
     let t = null;
     q.oninput = () => {
@@ -4531,15 +4569,16 @@ const VIEWS = {
             const state = now ? "Reading ✓" : sv ? "Saved ✓" : dn ? "Set down ✓" : "Add";
             acts.innerHTML = `<button class="chip achip addone" aria-expanded="false" aria-label="${state === "Add" ? "Add" : state.slice(0, -2) + ". Change"}, ${esc(bb.title)}">${state}</button>`;
             acts.querySelector(".addone").onclick = () => {
-              fold(row); row.classList.add("adding");
-              acts.innerHTML = `<div class="three bloom" role="group" aria-label="${esc(bb.title)}">${addBtn("read", "I read it", `data-add="read"`)}${addBtn("now", "Reading", `data-add="now"`, now)}${addBtn("want", sv ? "Saved ✓" : "Save it", `data-add="want"`, sv)}</div>`;
+              if(row.classList.contains("adding")){ row._fold(); return; }
+              fold(row); acts.querySelector(".fan")?.remove();
+              const f = openFan(row, acts, `${addBtn("read", "I read it", `data-add="read"`)}${addBtn("now", "Reading", `data-add="now"`, now)}${addBtn("want", sv ? "Saved" : "Save it", `data-add="want"`, sv)}`, bb.title);
               const go = { read: () => tierSheet(bb, tier => { markRead(bb, tier); BUILD(); shelvedToast(bb, tier); }),
                 now: () => { if(!now) readNow(bb); BUILD(); }, want: () => { const fresh = saveBook(bb, "a search"); BUILD(); if(fresh) toast("Saved"); } };
-              acts.querySelectorAll("[data-add]").forEach(x => x.onclick = () => go[x.dataset.add]());
-              acts.querySelector("[data-add]").focus({ preventScroll: true });
-              requestAnimationFrame(() => acts.scrollIntoView({ block: "nearest" }));   // on a small phone the row is taller than the list
+              f.querySelectorAll("[data-add]").forEach(x => x.onclick = () => go[x.dataset.add]());
+              f.querySelector("[data-add]").focus({ preventScroll: true });
             };
           };
+          row._fold = () => closeFan(row, acts);
           row._sync();
           row.querySelector(".ri").onclick = () => openSheet(bb);
           return row;
@@ -4859,7 +4898,7 @@ const TABS = {
   },
 
   /* Saved, one pile at a time. iOS-grammar rows: swipe left to remove, drag the handle to
-     pin a place, one tap to buy or to move to another pile. */
+     pin a place, tap for the book. Everything else you can do with it is on its sheet. */
   saved(w){
     orderPiles();
     const all = S.saved, at = shownPile(), ids = pileIds(at.id).filter(id => BY[id]), many = sorted();
@@ -4898,7 +4937,7 @@ const TABS = {
       return;
     }
     if(!ids.length){
-      rows.innerHTML = `<div class="empty pileempty">${at.id === NEXT ? "All clear. The next book you save lands here." : "Room here for something good. Tap Move on any saved book to bring it over."}</div>`;
+      rows.innerHTML = `<div class="empty pileempty">${at.id === NEXT ? "All clear. The next book you save lands here." : "Room here for something good. Open any saved book and tap Move to a pile."}</div>`;
       return;
     }
     const why = pileWhy(ids, at.id);
@@ -4916,28 +4955,17 @@ const TABS = {
         <div class="rowslide">
           ${cover(b)}
           <div class="ri">
-            <div class="t">${esc(b.title)}${pinned(id, at.id) ? PIN_SVG : ""}</div>
+            <div class="t" role="button" tabindex="0">${esc(b.title)}${pinned(id, at.id) ? PIN_SVG : ""}</div>
             <div class="sub nw">${esc(b.author)}${top && homeOf(id) !== REST ? ` · <i>${esc(pileName(homeOf(id)))}</i>` : ""}</div>
             ${lead ? `<div class="pilewhy">${lead.own ? HOME_SVG : ""}<span>${lead.say}</span></div>` : ""}
             ${S.owned[id] && !lead?.own ? `<div class="owntag">${HOME_SVG}On your shelf</div>` : ""}
-            <div class="sub actions2">
-              <button class="chip achip" data-a="read">I read it</button>
-              <button class="chip achip" data-a="now" aria-label="I'm reading ${esc(b.title)}"><span class="wide">I'm reading this</span><span class="mid">Reading it</span><span class="slim">Reading</span>${OPEN_SVG}</button>
-              <button class="chip achip buychip" data-a="buy" aria-label="Get a copy of ${esc(b.title)}">
-                <svg viewBox="0 0 24 24" width="15" height="15" style="stroke:currentColor;fill:none;stroke-width:1.9"><path d="M6 8.5h12l-1 10.2a1.6 1.6 0 0 1-1.6 1.3H8.6A1.6 1.6 0 0 1 7 18.7Z"/><path d="M9 8.5V7a3 3 0 0 1 6 0v1.5"/></svg>
-              </button>
-              <button class="chip achip" data-a="move" aria-label="Move ${esc(b.title)} to another pile">Move</button>
-            </div>
           </div>
           <span class="nshandle" data-a="drag" aria-label="Reorder ${esc(b.title)}">
             <svg viewBox="0 0 24 24" width="17" height="17" style="stroke:currentColor;fill:none;stroke-width:1.8"><path d="M5 9h14M5 15h14"/></svg>
           </span>
         </div>`;
-      row.querySelector('[data-a="read"]').onclick = e => { e.stopPropagation();
-        tierSheet(b, tier => { markRead(b, tier); repaint(); shelvedToast(b, tier); }); };
-      row.querySelector('[data-a="buy"]').onclick = e => { e.stopPropagation(); openSheet(b, { scrollBuy: true }); };
-      row.querySelector('[data-a="now"]').onclick = e => { e.stopPropagation(); readNow(b); };
-      row.querySelector('[data-a="move"]').onclick = e => { e.stopPropagation(); moveSheet(b); };
+      const title = row.querySelector(".t");   // a thumb taps anywhere on the row; a keyboard opens the book from its title
+      title.onkeydown = e => { if(e.key === "Enter" || e.key === " "){ e.preventDefault(); openSheet(b); } };
       row.querySelector('[data-a="rm"]').onclick = e => { e.stopPropagation(); doRemove(b); };
       wireNsRow(row, b, doRemove, rows, repaint);
       rows.appendChild(row);
@@ -6012,7 +6040,7 @@ function jacketInner(b){
 }
 function frontHtml(b, hunch){
   const ev = evidenceFor(b, { hunch }), line = showsTie(b, ev) ? ev.line : "", mine = line && isWhy(ev);
-  if(mine && S.mode === "foryou") return `<div class="sell t2lead whyfirst">${line}</div>${(ensurePlan().more.get(b.id) || []).map(o => `<div class="tease whymore">${o.line}</div>`).join("")}`;
+  if(mine && S.mode === "foryou") return `<div class="kicker whykick">Why it's for you</div><div class="sell t2lead whyfirst">${line}</div>${(ensurePlan().more.get(b.id) || []).map(o => `<div class="tease whymore">${o.line}</div>`).join("")}`;
   if(mine) return `<div class="sell t2lead">${line}</div><div class="jsub" data-jacket>${jacketInner(b)}</div>`;
   return (b.sell ? `<div class="sell">${sellHtml(b.sell)}</div>` : `<div class="sell t2" data-jacket>${jacketInner(b)}</div>`) + (line || seriesLine(b) ? `<div class="tease">${line || seriesLine(b)}</div>` : "");
 }
@@ -6080,8 +6108,11 @@ function readyFacing(){
    lines. The reason takes the size the room allows, and a jacket excerpt whatever is left, less
    a little air above the buttons. When things are tight they give way in this order: the hint,
    what backs the reason up, a long quote for a shorter whole one (then for other evidence), a
-   little of the type size, long titles, and the jacket. */
+   little of the type size, long titles, and the jacket. When the words are few they go the other
+   way, up to three sizes larger, so that a short reason fills its card. The words never change. */
 const AIR = 12;
+const FULL = .72;   // how much of the room between title and buttons the words should hold before they stop growing
+const UP = [{ why: 1.13, rest: 1.05, head: 1.06 }, { why: 1.27, rest: 1.1, head: 1.14 }, { why: 1.42, rest: 1.16, head: 1.22 }];
 function fitCard(c, b, hunch){
   const f = c.querySelector(".cfront"), acts = f && f.querySelector(".acts");
   if(!f || !f.clientHeight) return;   // not on the page yet: refitDeck() comes back for it
@@ -6106,13 +6137,25 @@ function fitCard(c, b, hunch){
   const squeeze = steps => steps.some(k => {
     f.querySelectorAll(".sell,.jsub,.tease,.tcol .t").forEach(e => { e.style.fontSize = ""; e.style.fontSize = parseFloat(getComputedStyle(e).fontSize) * k + "px"; });
     return fill() && !over(); });
+  const fullness = () => { const t = [...f.querySelectorAll(".whykick,.sell,.jsub,.tease")], top = f.querySelector(".top"), from = top.offsetTop + top.offsetHeight;
+    const end = f.querySelector(".fliphint") || acts, last = t[t.length - 1];
+    return (last.offsetTop + last.offsetHeight - t[0].offsetTop) / (end.offsetTop - from); };
+  const grow = () => {
+    const set = [[".sell", "why"], [".jsub,.jsub .jtxt,.sell .jtxt,.tease", "rest"], [".tcol .t", "head"]].flatMap(([q, k]) => [...f.querySelectorAll(q)].map(e => {
+      const own = e.matches(".sell .jtxt"); return { e, k: own ? "why" : k, was: e.style.fontSize, px: parseFloat(getComputedStyle(e).fontSize) }; }));
+    const cov = f.querySelector(".cov"), w = cov.offsetWidth;
+    const at = (s, calm) => { const k = s && { ...UP[s - 1], ...(calm ? { head: 1 } : {}) };
+      set.forEach(x => { x.e.style.fontSize = s ? (x.px * k[x.k]).toFixed(1) + "px" : x.was; }); cov.style.width = s ? Math.round(w * k.head) + "px" : ""; if(s) f.dataset.up = s; else delete f.dataset.up; };
+    const sits = () => roomy(18) && f.scrollWidth <= f.clientWidth;
+    let s = 0, calm = false;   // calm: a long title keeps its size, and the words still get theirs
+    while(s < UP.length && fullness() < FULL){ const was = calm; at(s + 1, calm); if(!sits() && !calm) at(s + 1, calm = true); if(!sits()){ at(s, was); break; } s++; }
+  };
   f.querySelectorAll("[style*=font-size]").forEach(e => { e.style.fontSize = ""; });
+  f.querySelector(".cov").style.width = ""; delete f.dataset.up;
   reset();
   for(let n = 0; n < 12; n++){
     if(fill() && !over()){
-      // a reason with room around it is set larger, while there's still air under it
-      const w = slot.querySelector(".whyfirst"), px = w && parseFloat(getComputedStyle(w).fontSize);
-      for(let k = 1; w && k <= 6; k++){ w.style.fontSize = px + k + "px"; if(!roomy(40)){ w.style.fontSize = k > 1 ? px + k - 1 + "px" : ""; break; } }
+      grow();
       return;
     }
     const hint = f.querySelector(".fliphint"), ev = evidenceFor(b, { hunch }), more = [...slot.querySelectorAll(".whymore")].pop();
@@ -6252,7 +6295,7 @@ function drawDeck(area){
             ${hint ? `<div class="fliphint">Tap for more</div>` : ""}
             <div class="acts">
               <button class="actpass" data-flyleft>← Pass</button>
-              <button class="chip readchip" data-read>I've read this</button>
+              <button class="chip readchip" data-read>Read it</button>
               <button class="actsave" data-flyright>Save →</button>
             </div>
           </div>
@@ -6481,7 +6524,7 @@ function noteSheet(b, back){
 
 function openSheet(b, { scrollBuy = false } = {}){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
-  const read = readSet().has(b.id), note = (S.notes || {})[b.id], now = !!S.reading[b.id];
+  const read = readSet().has(b.id), note = (S.notes || {})[b.id], now = !!S.reading[b.id], saved = S.saved.includes(b.id);
   const done = read || now || (S.dnf || []).includes(b.id);   // finished with, one way or the other: no shop on the page, just a quiet way back to it
   const buyBlock = `<h3 id="buy">Get a copy</h3>
     <p class="pledge">Buy it anywhere. Some links may earn us a small commission. The pick never depends on it.</p>
@@ -6505,14 +6548,12 @@ function openSheet(b, { scrollBuy = false } = {}){
       </div>
     </div>
 
-    <div class="actions${read ? " judged" : ""}">
-      ${now ? `<button class="btn ghost" id="downb">Set it down</button><button class="btn" id="doneb">Finished it</button>`
-      : read ? `<div class="verdict" role="group" aria-label="How was it?">${VERDICTS.map(([t, say]) => `<button id="v-${t}" data-v="${t}" aria-pressed="${t === tierNow(b.id)}">${say}</button>`).join("")}</div>
-        <div class="leaving" role="alert" hidden></div>
-        <button class="btn ghost" id="rerank">Re-rank it</button>`
-      : `<div class="three">${addBtn("read", "I read it", `id="readb"`)}${addBtn("now", "I'm reading this", `id="nowb"`, false, "Reading it")}${addBtn("want", S.saved.includes(b.id) ? "Saved ✓" : "Save it", `id="saveb"`, S.saved.includes(b.id))}</div>`}
+    <div class="standing">
+      <div class="slimbar" role="group" aria-label="Where it stands with you">${addBtn("read", "I read it", `id="readb"`, read)}${addBtn("now", "I'm reading this", `id="nowb"`, now, "Reading it")}${addBtn("want", saved ? "Saved" : "Save it", `id="saveb"`, saved)}</div>
+      ${read ? `<div class="slimbar verdict" role="group" aria-label="How was it?">${VERDICTS.map(([t, say]) => `<button id="v-${t}" data-v="${t}" aria-pressed="${t === tierNow(b.id)}">${say}</button>`).join("")}</div>
+      <div class="leaving" role="alert" hidden></div>` : ""}
+      <div class="standacts" id="standacts"></div>
     </div>
-    ${now ? `<button class="morelink underacts" id="backb">Back to the pile</button>` : ""}
 
     ${now && !note ? noteCta("noteb", "Halfway thoughts are the honest ones. They stay with the book when you finish.", FRESH_NOTE) : ""}
     ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off. We'll steer around it.") : ""}
@@ -6537,7 +6578,6 @@ function openSheet(b, { scrollBuy = false } = {}){
     </div>
     <div class="quietacts">
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
-      ${overallRank(b.id) ? `<button class="morelink" id="pileb">Move to a pile</button>` : ""}
       ${onShelf(b.id) ? `<button class="morelink" id="ownb">${S.owned[b.id] ? "I don't own this one" : "I own this one"}</button>` : ""}
       ${(S.dnf || []).includes(b.id) ? `<button class="morelink" id="undnfb">Forget that I set it down</button>` : ""}
       ${done ? `<button class="morelink" id="againb" aria-expanded="false">${now ? "Get a copy" : "Buy it again, or as a gift"}</button>` : ""}
@@ -6575,9 +6615,29 @@ function openSheet(b, { scrollBuy = false } = {}){
     const inner = d.querySelector(".inner"), h = d.querySelector("#buy");
     if(inner && h) inner.scrollTop += h.getBoundingClientRect().top - inner.getBoundingClientRect().top - 10;
   });
-  d.querySelector("#readb")?.addEventListener("click", () => { close();
-    tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
-  for(const [q, go] of [["#nowb", readNow], ["#backb", shelveAgain], ["#doneb", finishReading], ["#downb", setDown]]) d.querySelector(q)?.addEventListener("click", () => { close(); go(b); });
+  const on = (q, go) => d.querySelector(q)?.addEventListener("click", go), leave = go => () => { close(); go(b); };
+  // the bar says where the book stands. Tapping the part that's already true changes nothing
+  if(now){ on("#readb", leave(finishReading)); on("#saveb", leave(shelveAgain)); }
+  else if(read){
+    const back = to => () => askFirst(overallRank(b.id) ? to === "now" ? "Reading it again takes it out of your ranking until you finish." : "Saving it again takes it out of your ranking." : "",
+      to === "now" ? "Read it again" : "Save it again", () => { close(); takeBack(b, to); });
+    on("#nowb", back("now")); on("#saveb", back("want"));
+  } else {
+    on("#readb", () => { close(); tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
+    on("#nowb", leave(readNow));
+    on("#saveb", e => {
+      if(!saveBook(b, "the shop")) return;
+      const x = e.currentTarget; x.setAttribute("aria-pressed", "true"); x.querySelector("span").textContent = "Saved"; drawActs(); toast("Saved");
+    });
+  }
+  // what else can be done with it from there, in words
+  const drawActs = () => {
+    const acts = now ? [["doneb", "Finished it", leave(finishReading)], ["downb", "Set it down", leave(setDown)], ["backb", "Back to the pile", leave(shelveAgain)]]
+      : read ? [["rerank", "Re-rank it", reRank], overallRank(b.id) && ["pileb", "Move to a pile", leave(libMoveSheet)]]
+      : S.saved.includes(b.id) ? [["pileb", "Move to a pile", leave(moveSheet)], ["copyb", "Get a copy", () => d.querySelector("#buy").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" })]] : [];
+    d.querySelector("#standacts").innerHTML = acts.filter(Boolean).map(([id, say]) => `<button class="morelink" id="${id}">${say}</button>`).join("");
+    acts.filter(Boolean).forEach(([id, , go]) => on("#" + id, go));
+  };
   d.querySelector("#noteb")?.addEventListener("click", () => { close(); noteSheet(b, () => openSheet(b)); });
   d.querySelector("#ownb")?.addEventListener("click", () => {
     const on = !S.owned[b.id];
@@ -6589,28 +6649,28 @@ function openSheet(b, { scrollBuy = false } = {}){
     repaintHere();
     toast("Forgotten. It can be dealt again.");
   });
-  // a new verdict places the book again; one that takes it out of the ranking asks first
-  const judge = (tier, go) => {
-    if(tier !== "nope"){ go(); return; }
-    const ask = d.querySelector(".leaving"), re = d.querySelector("#rerank");
-    ask.innerHTML = `<p>Move it out of your ranked shelf?</p><div class="actions"><button class="btn ghost" data-stay>Keep it ranked</button><button class="btn" data-go>Move it out</button></div>`;
-    ask.hidden = false; re.hidden = true;
-    ask.querySelector("[data-stay]").onclick = () => { ask.hidden = true; re.hidden = false; };
+  // anything that takes it out of the ranking asks first
+  const askFirst = (say, yes, go) => {
+    if(!say){ go(); return; }
+    const ask = d.querySelector(".leaving"), acts = d.querySelector("#standacts");
+    ask.innerHTML = `<p>${say}</p><div class="actions"><button class="btn ghost" data-stay>Keep it ranked</button><button class="btn" data-go>${yes}</button></div>`;
+    ask.hidden = false; acts.hidden = true;
+    ask.querySelector("[data-stay]").onclick = () => { ask.hidden = true; acts.hidden = false; };
     ask.querySelector("[data-go]").onclick = go;
     ask.scrollIntoView({ block: "nearest" });
   };
+  const reRank = () => { close();
+    tierSheet(b, tier => {
+      if(tier === "nope" && tierNow(b.id) !== "nope"){ openSheet(b); document.querySelector('.sheet [data-v="nope"]').click(); return; }   // it leaves the ranking: the same question, wherever it's said
+      beginPlace(b.id, tier, "main");
+    }); };
+  drawActs();
+  // a new verdict places the book again
   d.querySelectorAll("[data-v]").forEach(x => x.onclick = () => {
     const t = x.dataset.v, ask = d.querySelector(".leaving");
     if(t === tierNow(b.id)){ if(!ask.hidden) ask.querySelector("[data-stay]").click(); return; }
-    judge(t, () => { close(); reverdict(b, t); });
+    askFirst(t === "nope" ? "Move it out of your ranked shelf?" : "", "Move it out", () => { close(); reverdict(b, t); });
   });
-  d.querySelector("#pileb")?.addEventListener("click", () => { close(); libMoveSheet(b); });
-  d.querySelector("#rerank")?.addEventListener("click", () => { close();
-    tierSheet(b, tier => {
-      if(tier === "dnf" || tier === tierNow(b.id)){ beginPlace(b.id, tier, "main"); return; }
-      if(tier === "nope"){ openSheet(b); document.querySelector('.sheet [data-v="nope"]').click(); return; }   // it leaves the ranking: the same question, wherever it's said
-      beginPlace(b.id, tier, "main");
-    }); });
   d.querySelector("#rmbook")?.addEventListener("click", () => {
     const wasRead = read;
     const sn = removeBook(b.id);
@@ -6630,10 +6690,6 @@ function openSheet(b, { scrollBuy = false } = {}){
     if(isMuted(b)){ unmuteAuthor(b.author); toast(`${b.author} is back in the running.`); }
     else muteAuthor(b);
     const v = document.querySelector(".view.main"); if(v) paintTab(v);
-  });
-  d.querySelector("#saveb")?.addEventListener("click", e => {
-    if(!saveBook(b, "the shop")) return;
-    const x = e.currentTarget; x.setAttribute("aria-pressed", "true"); x.querySelector("span").textContent = "Saved ✓"; toast("Saved");
   });
 }
 
@@ -6673,7 +6729,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 23;   // moves with the shell cache in sw.js
+const VERSION = 24;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";

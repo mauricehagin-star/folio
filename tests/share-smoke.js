@@ -51,7 +51,7 @@ const ART = '<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><r
 
   /* ---------- the sheet row and the composer ---------- */
   await page.evaluate(() => openSheet(BY.circe));
-  const row = await page.evaluate(() => { const at = q => { const e = document.querySelector('.sheet ' + q); return e.getBoundingClientRect().top; }; return { n: document.querySelectorAll('#sendb').length, low: at('#sendb') > at('.actions') && at('#sendb') > at('.prices') && at('#sendb') < at('.quietacts'), t: document.querySelector('#sendb').textContent, old: /Share it/.test(document.querySelector('.sheet').textContent) }; });
+  const row = await page.evaluate(() => { const at = q => { const e = document.querySelector('.sheet ' + q); return e.getBoundingClientRect().top; }; return { n: document.querySelectorAll('#sendb').length, low: at('#sendb') > at('.standing') && at('#sendb') > at('.prices') && at('#sendb') < at('.quietacts'), t: document.querySelector('#sendb').textContent, old: /Share it/.test(document.querySelector('.sheet').textContent) }; });
   check('sheet: one share row, down with the quiet actions', row.n === 1 && row.low && row.t === 'Send it to someone' && !row.old, JSON.stringify(row));
   await page.click('#sendb'); await drawn(); await read();
   const LINES = ['I thought of you when I read this.', 'This has you all over it.', 'Read this so we can talk about it.'];
