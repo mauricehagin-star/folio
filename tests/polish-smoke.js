@@ -126,7 +126,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     mood: async () => { await reset(); await page.click('[data-m="mood"]'); await W(400); await page.fill('.moodsheet input,.moodsheet textarea', 'a haunted house in winter'); await page.click('#mgo'); await page.waitForSelector('.moodsheet .rowb'); await W(200); await page.locator('.moodsheet .rowb').first().click(); } };
   for(const [w, h] of [[390, 660], [375, 550]]){ await size(w, h); const bad = [];
     for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet .aboutsheet'); await W(400); const o = await order();
-      const want = k === 'library' ? 'rerank' : 'readb,nowb,saveb', lib = k === 'library';
+      const want = k === 'library' ? 'v-loved,v-fine,v-nope,rerank' : 'readb,nowb,saveb', lib = k === 'library';
       if(!(o.head === 0 && o.act === 1 && o.rows === 1 && (lib ? o.why < 0 && o.jac > o.act : o.why > o.act && o.jac > o.why) && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
     check(`R2 ${w}x${h}: actions sit between the head and Why it's for you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
 
@@ -235,10 +235,10 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   const kept = {};
   await lib(); await page.evaluate(() => document.querySelectorAll('.rowb.rank .rowrm')[7].click()); await W(150); kept.remove = await at();
   await page.click('.toast .undob'); await W(150); kept.undo = await at();
-  await lib(); await page.evaluate(() => { document.querySelector('#sharpen').click(); document.querySelector('[data-p]').click(); }); await W(150); kept.sharpen = await at();
+  await lib(); await page.evaluate(() => { document.querySelector('#settle').click(); document.querySelector('[data-p]').click(); }); await W(150); kept.settle = await at();
   await lib(); await page.evaluate(() => document.querySelector('[data-note="circe"]').click()); await W(150); await page.fill('[data-notetext]', 'Loved it more the second time.'); await page.click('[data-keepnote]'); await W(150); kept.note = await at();
   await lib(); await page.evaluate(() => openSheet(BY.stoner)); await page.evaluate(() => document.querySelector('#rmbook').click()); await W(150); kept.sheet = await at();
-  check('C26 remove, undo, Sharpen, note edits and the sheet keep the scroll', Object.values(kept).every(v => Math.abs(v - 330) < 3), JSON.stringify(kept));
+  check('C26 remove, undo, Settle it, note edits and the sheet keep the scroll', Object.values(kept).every(v => Math.abs(v - 330) < 3), JSON.stringify(kept));
   await page.click('[data-tab="saved"]'); await page.click('[data-tab="you"]'); await W(150);
   check('C26 …but arriving from another tab starts at the top', await at() === 0);
 

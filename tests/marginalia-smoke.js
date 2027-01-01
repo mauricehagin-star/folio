@@ -101,7 +101,7 @@ const check = (name, ok) => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     view: S.view, note: S.notes[id]?.text || '',
     toast: document.querySelector('.toast')?.textContent || '' }), ids.a);
   check('Keep stores the spoken note, tidied, and returns to main', kept.view === 'main' && kept.note === "Couldn't put it down, the prose was gorgeous.", kept.note);
-  check('toast names the payoff', kept.toast === 'Kept. That sharpens your next hands.');
+  check('toast names the payoff', kept.toast === 'Kept. It shapes your next hands.');
 
   // ---------- 3. skip is remembered: never asked twice; nope never asks ----------
   await page.evaluate(id => beginPlace(id, 'fine', null), ids.rest[0]);

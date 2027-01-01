@@ -221,14 +221,14 @@ async function ol(page){   // answers every title/author search with that very b
     check(`A10 ${w}x${h}: in a duel the strip covers nothing`, (await covers()) === 'clear', await covers());
     if(h === 660 || h === 568) await page.screenshot({ path: path.join(SHOTS, `p-strip-duel-${w}.png`) });
     await page.evaluate(() => { S.pending = null; S.view = 'main'; S.tab = 'you'; render(); }); await W(200);
-    await page.click('#sharpen'); await W(300); await page.click('.sheet .card2'); await W(950);
-    check(`A10 ${w}x${h}: Sharpen asks too, and covers nothing`, (await covers()) === 'clear', await covers());
-    if(w === 390 && h === 660) await page.screenshot({ path: path.join(SHOTS, 'p-strip-sharpen-390.png') });
+    await page.click('#settle'); await W(300); await page.click('.sheet .card2'); await W(950);
+    check(`A10 ${w}x${h}: Settle it asks too, and covers nothing`, (await covers()) === 'clear', await covers());
+    if(w === 390 && h === 660) await page.screenshot({ path: path.join(SHOTS, 'p-strip-settle-390.png') });
   }
   await page.click('.reasonstrip [data-r="story"]');
-  check('A10 one tap lands on the Sharpen comparison', await page.evaluate(() => S.compLog.at(-1)[2] === 'story' && !document.querySelector('.reasonstrip')));
+  check('A10 one tap lands on the Settle it comparison', await page.evaluate(() => S.compLog.at(-1)[2] === 'story' && !document.querySelector('.reasonstrip')));
   await page.setViewportSize({ width: 390, height: 844 });
-  await reset(); await page.evaluate(() => { S.compLog = [['the-martian', 'the-night-circus']]; S.tab = 'you'; render(); }); await page.click('#sharpen'); await W(300); await page.click('.sheet .card2'); await W(950);
+  await reset(); await page.evaluate(() => { S.compLog = [['the-martian', 'the-night-circus']]; S.tab = 'you'; render(); }); await page.click('#settle'); await W(300); await page.click('.sheet .card2'); await W(950);
   check('A10 …but not inside the first two comparisons', !(await page.$('.reasonstrip')));
   await reset(); await page.evaluate(() => { S.compLog = [['a', 'b'], ['a', 'b'], ['a', 'b']]; S.tiers.loved = ['the-martian']; const b = CATALOG.find(x => x.sell && !known(x.id)); beginPlace(b.id, 'loved', 'main'); });
   await W(300); await page.click('.card2[data-pick="A"]'); await W(1200);

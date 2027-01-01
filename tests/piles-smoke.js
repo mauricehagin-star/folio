@@ -54,9 +54,9 @@ const CHECKS = [];
     const { piles, pileOf, pins, pileAt, ...v1 } = packState(), t = Date.UTC(2026, 11, 30, 12);
     const older = pick(readBackup(pack(1, v1)));
     v1.savedMeta = { circe: { d: t, m: 'For you' }, piranesi: { d: t + 9e6, m: 'For you' }, stoner: { d: t - 9e6, m: 'For you' } };
-    let newer = ''; try { readBackup(pack(4, v1)); } catch(e){ newer = e.message; }
+    let newer = ''; try { readBackup(pack(5, v1)); } catch(e){ newer = e.message; }
     return { head, now, older, dragged: pick(readBackup(pack(1, v1))), bad: pick(readBackup(pack(2, { ...v1, piles: 'x', pileOf: [], pins: { circe: 'a' } }))), newer, file: pack(1, v1) }; }, { LOVED });
-  check('backup: version 3, piles and pins inside', B.head === 'HANDED-BACKUP/3' && B.now.piles[0].name === 'Beach' && B.now.pileOf.circe === 'b' && B.now.pins.stoner === 1, B.now);
+  check('backup: version 4, piles and pins inside', B.head === 'HANDED-BACKUP/4' && B.now.piles[0].name === 'Beach' && B.now.pileOf.circe === 'b' && B.now.pins.stoner === 1, B.now);
   check('backup: a version 1 file reads, all of it in Up next', B.older.saved.length === 3 && !B.older.piles.length && !Object.keys(B.older.pileOf).length && !Object.keys(B.older.pins).length, B.older);
   check('backup: and its dragged order comes back as pins', B.dragged.pins.circe === 0 && B.dragged.pins.stoner === 2, B.dragged);
   check('backup: wrong shapes are dropped, a later version is refused', !B.bad.piles.length && !Object.keys(B.bad.pins).length && B.newer === 'newer', B.bad);

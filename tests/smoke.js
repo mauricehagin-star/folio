@@ -303,9 +303,9 @@ const FIX = {
   check('drop-list offers apply actions', await page.isVisible('#readall'));
   if(await page.isVisible('#readall')){ await page.click('#readall'); await page.click('#applyb'); await page.waitForTimeout(600); }
   else if(await page.$('.sheetx')){ await page.click('.sheetx'); await page.waitForTimeout(300); }
-  // sharpen
-  if(await page.$('#sharpen')){
-    await page.click('#sharpen'); await page.waitForTimeout(500); await shot('g14-sharpen');
+  // settle it
+  if(await page.$('#settle')){
+    await page.click('#settle'); await page.waitForTimeout(500); await shot('g14-settle');
     if(await page.$('.sheet .card2')){ await page.locator('.sheet .card2').first().click(); await page.waitForTimeout(500); }
   }
   // --- remove from shelf via the detail sheet; whys must forget the book ---

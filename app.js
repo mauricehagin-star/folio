@@ -31,7 +31,7 @@ function freshState(){
   return { view:"intro", tab:"discover", retView:null,
     extra:{},                                   // user-added books (from search / import)
     tiers:{ loved:[], fine:[], nope:[] },       // the stack rank: ordered ids, best first
-    seeded:{},                                  // id -> true when placed without duels (yet)
+    seeded:{},                                  // id -> true when placed without duels (yet), 2 when a change of verdict left it only roughly placed
     placeQueue:[],                              // [{id, tier}] waiting for their duels
     pending:null,                               // {id, tier, lo, hi, asked} mid-placement
     compLog:[],                                 // [[winnerId, loserId, reason?]] every comparison ever made
@@ -41,6 +41,7 @@ function freshState(){
     themes:[],                                   // which of our piles are standing, so one more save doesn't redraw them all
     reading:{},                                  // id -> {d: started (0: before we knew), p: the pile it came off, m: its savedMeta}
     pileAt:"next",                               // the pile on screen
+    lib:{ piles:[], of:{}, themes:[], at:"all" },   // the Library's piles, kept apart from Saved's: theirs, book -> where they put it, which of ours stand, the one on screen
     dnf:[],                                     // couldn't finish: never ranked, never dealt, a strong signal
     lifeAns:[], lifeNote:"", lifeNotes:[], askSeen:[],
     tagW:{}, lifeW:{}, ax:[0.5,0.5,0.5,0.5],
@@ -373,13 +374,13 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, pileOf:{...S.pileOf}, pins:{...S.pins}, up:{...S.up}, reading:{...S.reading}, seeded:{...S.seeded},
-    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned},
+    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned}, libOf:{...S.lib.of},
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
   S.savedMeta = sn.savedMeta; S.pileOf = sn.pileOf; S.pins = sn.pins; S.up = sn.up; S.reading = sn.reading; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
-  S.compLog = sn.compLog; S.placeQueue = sn.placeQueue;
+  S.compLog = sn.compLog; S.placeQueue = sn.placeQueue; S.lib.of = sn.libOf;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
 function removeBook(id){
@@ -631,10 +632,13 @@ function modeLabel(){
 }
 
 /* ---------- the stack rank ---------- */
-const TIER_LABEL = { loved:"Loved", fine:"Fine", nope:"Not for me", dnf:"Couldn't finish" };
+const VERDICTS = [["loved", "Loved it"], ["fine", "It was fine"], ["nope", "Not for me"]];
 function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope]; }
 function readSet(){ return new Set(rankAll()); }
-function overallRank(id){ return rankAll().indexOf(id) + 1; }
+/* The all-time ranking: one list, loved into fine with no seam showing. Not for me is read, and not ranked. */
+function ranked(){ return [...S.tiers.loved, ...S.tiers.fine]; }
+function overallRank(id){ return ranked().indexOf(id) + 1; }   // 0: not in the ranking
+const tierNow = id => Object.keys(S.tiers).find(t => S.tiers[t].includes(id));
 /* "Already told us about it": such a book is never dealt. Not the same as read: a saved,
    passed or set-down book can still be marked read, so those surfaces ask readSet(). */
 function known(id){ return readSet().has(id) || S.saved.includes(id) || S.passes.includes(id) || (S.dnf || []).includes(id) || !!S.reading[id]; }
@@ -775,7 +779,9 @@ function parkPlacing(id){
   S.tiers[p.tier].splice((p.lo + p.hi) >> 1, 0, p.id);
   S.seeded[p.id] = true; S.placeQueue = [...(S.placeQueue || []).filter(e => e.id !== p.id), { id: p.id, tier: p.tier }];
 }
-function beginPlace(id, tier, retView){
+/* re: a book that changed verdict. It gets RE_ASKS duels at most in its new band, not the whole search. */
+const RE_ASKS = 2;
+function beginPlace(id, tier, retView, re){
   parkPlacing(id); markHanded(id);
   if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); toast("Noted. We won't deal it again."); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
@@ -783,9 +789,27 @@ function beginPlace(id, tier, retView){
   delete S.seeded[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   const arr = S.tiers[tier];
-  if(!arr.length){ arr.push(id); afterPlace(id, retView); return; }
-  S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView };
+  if(!arr.length){ arr.push(id); afterPlace(id, retView, re && "alone"); return; }
+  S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView, ...(re ? { re: 1 } : {}) };
   setView("place");
+}
+/* A new verdict on a book already read. Into Loved or Fine it's placed by duels like any other;
+   into Not for me it leaves the ranking, so there's nothing to duel. Its words stay with it. */
+function reverdict(b, tier){
+  const id = b.id;
+  if(tierNow(id) === tier) return;
+  if(tier !== "nope"){ beginPlace(id, tier, S.view === "build" ? "build" : "main", true); return; }
+  const midDuel = S.view === "place";
+  parkPlacing(id);
+  const sn = snapshotShelf();
+  for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
+  S.tiers.nope.unshift(id);   // it was ranked until now: the mildest of these
+  delete S.seeded[id];
+  S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
+  S.faves = (S.faves || []).filter(x => x !== id);
+  rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
+  if(midDuel){ S.view = "main"; render(); } else repaintHere();
+  toastUndo("Moved to Not for me. It's out of your ranking.", () => { restoreShelf(sn); repaintHere(); });
 }
 /* ---------- the note moment: thirty seconds in your own words, always skippable ----------
    Offered once per book, only after Loved/Fine placements. A long ranking session
@@ -803,12 +827,22 @@ function openNoteCard(id, ret, msg){
   setView("note");
   if(msg) toast(msg);
 }
-function afterPlace(id, retView){
+/* re, after a change of verdict: "alone" in its new band, "rough" when the duels ran out first, or "set". */
+function afterPlace(id, retView, re){
   S.pending = null;
   delete S.seeded[id];
+  if(re === "rough") S.seeded[id] = 2;   // Settle it reaches for these first
   rebuildProfile(); refreshTasteTitle(); persist();
-  const r = overallRank(id), n = rankAll().length;
-  const msg = `${shortT(BY[id]?.title) || "It"} lands at #${r} of ${n}.`;
+  const r = overallRank(id), n = ranked().length, t = shortT(BY[id]?.title) || "It";
+  const msg = !r ? `${t} goes under Not for me.`
+    : re === "alone" ? `${t} goes straight in at #${r} of ${n}. It's the only one you've ${S.tiers.loved.includes(id) ? "loved" : "called fine"}, so no duel.`
+    : `${t} lands at #${r} of ${n}.${re === "rough" ? " Settle it to fine-tune." : ""}`;
+  if(re){   // the deck follows the new verdict, and nobody is asked for a note twice
+    resortDeck();
+    if(retView === "build") setView("build"); else { S.view = "main"; render(); }
+    toast(msg);
+    return;
+  }
   // render first, then toast — a render wipes the stage, toasts included
   if(retView === "queue"){
     queueRun++;
@@ -846,7 +880,7 @@ function saveNote(id, text, raw){
   return true;
 }
 function deleteNote(id){ QUOTE_STEP.clear(); delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
-const NOTE_KEPT = "Kept. That sharpens your next hands.";
+const NOTE_KEPT = "Kept. It shapes your next hands.";
 const REVIEW_LINE = "The microphone mishears now and then. Give it a quick read before you keep it.";
 const TIDY_LINE = "Tidied for reading. Your meaning untouched.";
 /* ---------- tidying a voice note ----------
@@ -2370,7 +2404,8 @@ function migrateDupes(){
   S.compLog = S.compLog.map(([w, l]) => [remap[w] || w, remap[l] || l]).filter(([w, l]) => w !== l);
   for(const [from, to] of Object.entries(remap)){
     for(const k of ["pileOf", "pins", "up", "reading"]) if(from in S[k]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
-    if(S.seeded[from]){ S.seeded[to] = true; delete S.seeded[from]; }
+    if(S.seeded[from]){ S.seeded[to] = S.seeded[from]; delete S.seeded[from]; }
+    if(from in S.lib.of){ S.lib.of[to] ??= S.lib.of[from]; delete S.lib.of[from]; }
     if(S.savedMeta[from]){ S.savedMeta[to] ??= S.savedMeta[from]; delete S.savedMeta[from]; }
     for(const k of ["notes", "noteAsked", "shelvedAt", "owned"]) if(S[k]?.[from]){ S[k][to] ??= S[k][from]; delete S[k][from]; }
     if(S.wordUse.notes[from]){ S.wordUse.notes[to] ??= S.wordUse.notes[from]; delete S.wordUse.notes[from]; }
@@ -2940,12 +2975,12 @@ function fitsOf(b){
    best for the most unsorted books first; past six books a pile stops earning, so a big one
    makes room for two narrower ones. Then each book goes where it fits best. One standing already
    has the edge over a newcomer, and one the reader has put a book in stays. */
-function sortShelf(){
-  const was = new Set(S.themes), stuck = new Set(S.saved.map(id => S.pileOf[id]).filter(p => THEME_AT.has(p)).map(p => THEME_AT.get(p)));
-  const of = {}, taken = new Set(["up next", ...S.piles.map(p => p.name.trim().toLowerCase())]);
+function clusterShelf({ ids, put, own, was: before, first, many }){
+  const was = new Set(before), stuck = new Set(ids.map(id => put[id]).filter(p => THEME_AT.has(p)).map(p => THEME_AT.get(p)));
+  const of = {}, taken = new Set([first, ...own.map(p => p.name.trim().toLowerCase())]);
   let on = [...stuck];
-  if(sorted()){
-    const loose = S.saved.filter(id => !S.pileOf[id] && BY[id]).map(id => ({ id, f: fitsOf(BY[id]) }));
+  if(many){
+    const loose = ids.filter(id => !put[id] && BY[id]).map(id => ({ id, f: fitsOf(BY[id]) }));
     const best = x => on.reduce((a, i) => x.f[i] >= FIT_MIN && (a < 0 || x.f[i] > x.f[a]) ? i : a, -1);
     const shut = new Set(THEMES.map((_, i) => i).filter(i => taken.has(THEMES[i][1].toLowerCase()) && !stuck.has(i)));
     for(let again = true; again;){
@@ -2970,22 +3005,35 @@ function sortShelf(){
       if(thin !== undefined){ on = on.filter(i => i !== thin); shut.add(thin); again = true; }
     }
     loose.forEach(x => { const i = best(x); if(i >= 0) of[x.id] = OURS + THEMES[i][0]; });
-    if(S.saved.every(id => BY[id])) S.themes = on.map(i => THEMES[i][0]);   // half a catalog is no time to decide
   }
-  SORT.of = of;
-  const size = i => S.saved.filter(id => homeOf(id) === OURS + THEMES[i][0]).length;
-  SORT.piles = on.map(i => ({ id: OURS + THEMES[i][0], name: THEMES[i][1], ours: true, n: size(i) })).sort((a, z) => z.n - a.n || THEME_AT.get(a.id) - THEME_AT.get(z.id));
-  if(sorted() && S.saved.some(id => homeOf(id) === REST)) SORT.piles.push({ id: REST, name: ["Odds and ends", "Everything else", "And the rest"].find(x => !taken.has(x.toLowerCase())) || "Not sorted yet", ours: true });
+  const home = id => put[id] || of[id] || REST, size = i => ids.filter(id => home(id) === OURS + THEMES[i][0]).length;
+  const piles = on.map(i => ({ id: OURS + THEMES[i][0], name: THEMES[i][1], ours: true, n: size(i) })).sort((a, z) => z.n - a.n || THEME_AT.get(a.id) - THEME_AT.get(z.id));
+  if(many && ids.some(id => home(id) === REST)) piles.push({ id: REST, name: ["Odds and ends", "Everything else", "And the rest"].find(x => !taken.has(x.toLowerCase())) || "Not sorted yet", ours: true });
+  return { of, piles, themes: many && ids.every(id => BY[id]) ? on.map(i => THEMES[i][0]) : before };   // half a catalog is no time to decide
+}
+function sortShelf(){
+  const c = clusterShelf({ ids: S.saved, put: S.pileOf, own: S.piles, was: S.themes, first: "up next", many: sorted() });
+  SORT.of = c.of; SORT.piles = c.piles; S.themes = c.themes;
+}
+/* A pile of ours never stands beside one of theirs by the same name: the book goes to theirs. */
+function joinTwins(put, own){
+  const twin = new Map(own.map(p => [p.name.trim().toLowerCase(), p.id]));
+  for(const [id, p] of Object.entries(put)) if(THEME_AT.has(p)) put[id] = twin.get(THEMES[THEME_AT.get(p)][1].toLowerCase()) || p;
 }
 /* Only well-formed piles come in from storage or a backup. */
 const plainObj = o => o && typeof o === "object" && !Array.isArray(o) ? o : {};
 function tidyPiles(st){
+  const ownOf = (l, seen) => (Array.isArray(l) ? l : []).filter(p => p && typeof p.id === "string" && typeof p.name === "string" && p.name.trim() && !isOurs(p.id) && !seen.has(p.id) && seen.add(p.id));
+  const putOf = (o, seen, first) => Object.fromEntries(Object.entries(plainObj(o)).filter(([, p]) => p !== first && (seen.has(p) || isOurs(p))));
+  const themesOf = l => (Array.isArray(l) ? l : []).filter(k => THEME_AT.has(OURS + k));
   const seen = new Set([NEXT]), places = o => Object.fromEntries(Object.entries(plainObj(o)).filter(([, n]) => Number.isInteger(n) && n >= 0));
-  st.piles = (Array.isArray(st.piles) ? st.piles : []).filter(p => p && typeof p.id === "string" && typeof p.name === "string" && p.name.trim() && !isOurs(p.id) && !seen.has(p.id) && seen.add(p.id));
-  st.pileOf = Object.fromEntries(Object.entries(plainObj(st.pileOf)).filter(([, p]) => p !== NEXT && (seen.has(p) || isOurs(p))));
+  st.piles = ownOf(st.piles, seen);
+  st.pileOf = putOf(st.pileOf, seen, NEXT);
   st.pins = places(st.pins); st.up = places(st.up);
-  st.themes = (Array.isArray(st.themes) ? st.themes : []).filter(k => THEME_AT.has(OURS + k));
+  st.themes = themesOf(st.themes);
   if(!seen.has(st.pileAt) && !isOurs(st.pileAt)) st.pileAt = NEXT;
+  const L = plainObj(st.lib), had = new Set([ALL]), own = ownOf(L.piles, had);
+  st.lib = { piles: own, of: putOf(L.of, had, ALL), themes: themesOf(L.themes), at: had.has(L.at) || isOurs(L.at) ? L.at : ALL };
 }
 /* Before piles, a drag left no record, but it shows: a swipe or the shop put a book on top and
    an import put it at the bottom, so a book out of its place by date was moved by hand. Then
@@ -3003,9 +3051,7 @@ function handOrder(ids, meta){
 function orderPiles(){
   const on = new Set(S.saved), have = new Set(S.piles.map(p => p.id));
   for(const id of Object.keys(S.pileOf)){ const p = S.pileOf[id]; if(!on.has(id) || p === REST && !sorted() || !have.has(p) && !isOurs(p)) setFree(id); }
-  // a pile of ours never stands beside one of theirs by the same name: the book goes to theirs
-  const twin = new Map(S.piles.map(p => [p.name.trim().toLowerCase(), p.id]));
-  for(const [id, p] of Object.entries(S.pileOf)) if(THEME_AT.has(p)) S.pileOf[id] = twin.get(THEMES[THEME_AT.get(p)][1].toLowerCase()) || p;
+  joinTwins(S.pileOf, S.piles);
   for(const k of ["pins", "up"]) for(const id of Object.keys(S[k])) if(!on.has(id)) delete S[k][id];
   sortShelf();
   // a book whose shelf hasn't loaded yet can't be weighed: it waits at the end
@@ -3113,6 +3159,64 @@ function tasteWhy(b, next, ids){
   }
   return whys.find(o => o.cites[0] === kin[0].x.id && o.kind === "neighbor")?.short || "";
 }
+/* ---------- the Library's piles ----------
+   The same piles over what's been read, by the same sorting. All time is the whole ranking; a
+   pile is a slice of it, in rank order and never ours, so there is nothing to drag or explain.
+   Not for me and Couldn't finish aren't ranked, and go in no pile. */
+const ALL = "all";
+let LSORT = { piles: [], of: {}, ids: {} };   // what sortLib last worked out; never stored
+const libMany = () => ranked().length >= SORT_AT;
+const libPiles = () => [{ id: ALL, name: "All time" }, ...S.lib.piles, ...LSORT.piles];
+const libHome = id => S.lib.of[id] || (libMany() ? LSORT.of[id] || REST : ALL);
+const libIds = p => LSORT.ids[p] || [];
+const libShown = () => { const l = libPiles(); return l.find(p => p.id === S.lib.at) || l[0]; };
+function sortLib(){
+  const L = S.lib, ids = ranked(), on = new Set(ids), have = new Set(L.piles.map(p => p.id)), many = libMany();
+  if(S.pending) on.add(S.pending.id);   // off the shelf for the length of a duel, not out of its pile
+  for(const [id, p] of Object.entries(L.of)) if(!on.has(id) || p === REST && !many || !have.has(p) && !isOurs(p)) delete L.of[id];
+  joinTwins(L.of, L.piles);
+  const c = clusterShelf({ ids, put: L.of, own: L.piles, was: L.themes, first: "all time", many });
+  L.themes = c.themes; LSORT = { of: c.of, piles: c.piles, ids: {} };
+  for(const p of libPiles()) LSORT.ids[p.id] = p.id === ALL ? ids : ids.filter(id => libHome(id) === p.id);
+}
+/* What the naming sheet needs to know about the shelf it was opened from. */
+const ON_SAVED = { list: piles, ids: pileIds, own: () => S.piles, many: sorted, claim: claimPile,
+  drop(p){ pileIds(p).forEach(setFree); S.piles = S.piles.filter(x => x.id !== p); S.pileAt = NEXT; },
+  stays: "saved", home: (n, late) => late ? `${n === 1 ? "Its book is" : "Its books are"} in Up next.` : `Its ${n === 1 ? "book goes" : n + " books go"} back to Up next.` };
+const ON_LIB = { list: libPiles, ids: libIds, own: () => S.lib.piles, many: libMany,
+  claim(p, name){ const id = newPileId(); libIds(p).forEach(x => { S.lib.of[x] = id; }); S.lib.piles.push({ id, name }); S.lib.at = id; persist(); },
+  drop(p){ libIds(p).forEach(x => { delete S.lib.of[x]; }); S.lib.piles = S.lib.piles.filter(x => x.id !== p); S.lib.at = ALL; },
+  stays: "ranked", home: (n, late) => late ? `${n === 1 ? "Its book is" : "Its books are"} still in All time.` : `Its ${n === 1 ? "book stays" : n + " books stay"} in All time.` };
+function libMoveSheet(b){
+  sortLib();
+  const at = libHome(b.id), many = libMany();
+  const { d, close } = smallSheet("movesheet", `<h2 class="h-display">Move ${esc(fullT(b.title))}</h2>
+    <p class="muted pilehow">Its rank stays as it is.</p>
+    <div class="pilelist">${libPiles().filter(p => p.id === ALL ? !many && at !== ALL : p.id !== REST || at === REST).map(p => `<button data-to="${esc(p.id)}" ${p.id === at ? "disabled" : ""}><b>${p.id === ALL ? "No pile" : esc(p.name)}</b><small>${p.id === at ? "It's here now" : p.id === ALL ? "Only in All time" : p.ours ? "Sorted by Handed" : ""}</small></button>`).join("")}
+      <button class="newpile" data-to="">+ New pile</button>
+      ${many && S.lib.of[b.id] ? `<button class="newpile" data-ussort>Let Handed sort it</button>` : ""}</div>`);
+  const go = (p, say) => {
+    const sn = snapshotShelf();
+    if(!p || p === ALL) delete S.lib.of[b.id]; else S.lib.of[b.id] = p;
+    sortLib(); persist(); paintSaved();
+    const to = libHome(b.id), name = libPiles().find(x => x.id === to).name;
+    toastUndo(p === ALL ? "Out of its pile. Still in All time." : p ? `Moved to ${name}.` : `Sorted into ${name}.`, () => { restoreShelf(sn); paintSaved(); });
+  };
+  d.querySelectorAll("[data-to]").forEach(x => x.onclick = () => { close(); x.dataset.to ? go(x.dataset.to) : pileSheet(null, go, ON_LIB); });
+  d.querySelector("[data-ussort]")?.addEventListener("click", () => { close(); go(null); });
+}
+/* The strip over either shelf. */
+const stripHtml = (list, at, ids) => `<div class="pilebar"><div class="piles" role="group" aria-label="Your piles">${list.map(p => { const n = ids(p.id).length;
+  return `<button data-pile="${esc(p.id)}" aria-pressed="${p.id === at}" aria-label="${esc(p.name)}, ${n || "no"} book${n === 1 ? "" : "s"}${p.ours ? ", sorted by Handed" : ""}">${esc(p.name)}${p.ours ? `<i class="bydot" aria-hidden="true"></i>` : ""}${n ? `<small>${n}</small>` : ""}</button>`; }).join("")}
+  <button class="newpile" id="newpile">+ New pile</button></div></div>`;
+const BY_US = `<span class="byus"><i class="bydot"></i>Sorted by Handed.</span>`;
+function wireStrip(w, show, sh){
+  const strip = w.querySelector(".piles"); if(!strip) return;
+  strip.querySelectorAll("[data-pile]").forEach(x => x.onclick = () => { dropToast(); show(x.dataset.pile); });
+  w.querySelector("#newpile").onclick = () => pileSheet(null, show, sh);
+  const seat = () => { const on = strip.querySelector('[aria-pressed="true"]'); if(strip.isConnected) strip.scrollLeft = on.offsetLeft + on.offsetWidth / 2 - strip.clientWidth / 2; };
+  seat(); requestAnimationFrame(seat);
+}
 function paintSaved(fromTop){
   const v = document.querySelector(".view.main"); if(!v) return;
   if(fromTop) v.querySelector("#tabwrap").dataset.showing = "";
@@ -3129,7 +3233,7 @@ function smallSheet(cls, html){
   return { d, close };
 }
 /* Name a new pile, or rename or clear away an old one. done(id) once a new one exists. */
-function pileSheet(p, done){
+function pileSheet(p, done, sh = ON_SAVED){
   const ours = p?.ours;
   const { d, close } = smallSheet("pilesheet", `<h2 class="h-display">${ours ? "Make it yours" : p ? "Edit this pile" : "New pile"}</h2>
     ${ours ? `<p class="muted pilehow">Handed sorted this one. Name it, and the books in it stay as they are. We stop adding and taking away.</p>` : ""}
@@ -3140,7 +3244,7 @@ function pileSheet(p, done){
   const field = d.querySelector("[data-pilename]"), keep = d.querySelector("[data-keeppile]"), say = d.querySelector(".pilesay");
   const name = () => field.value.replace(/\s+/g, " ").trim();
   const sync = () => {
-    const twin = piles().find(x => x.id !== p?.id && x.name.toLowerCase() === name().toLowerCase());
+    const twin = sh.list().find(x => x.id !== p?.id && x.name.toLowerCase() === name().toLowerCase());
     say.textContent = twin ? `There's already a pile called ${twin.name}.` : "";
     keep.disabled = !name() || !!twin;
   };
@@ -3148,22 +3252,21 @@ function pileSheet(p, done){
   field.onkeydown = e => { if(e.key === "Enter" && !e.isComposing && !keep.disabled) keep.click(); };
   keep.onclick = () => {
     close();
-    if(ours){ claimPile(p.id, name()); paintSaved(); toast(`${name()} is yours now.`); return; }
-    if(p){ S.piles.find(x => x.id === p.id).name = name(); rebuildProfile(); persist(); paintSaved(); return; }
+    if(ours){ sh.claim(p.id, name()); paintSaved(); toast(`${name()} is yours now.`); return; }
+    if(p){ sh.own().find(x => x.id === p.id).name = name(); rebuildProfile(); persist(); paintSaved(); return; }
     const id = newPileId();
-    S.piles.push({ id, name: name() }); rebuildProfile(); persist(); done(id);
+    sh.own().push({ id, name: name() }); rebuildProfile(); persist(); done(id);
   };
   d.querySelector("[data-delpile]")?.addEventListener("click", () => {
-    const n = pileIds(p.id).length, us = sorted();
+    const n = sh.ids(p.id).length, us = sh.many();
     d.querySelector(".inner").innerHTML = `<h2 class="h-display">Delete ${esc(p.name)}?</h2>
-      <p class="muted">${!n ? "It's empty, so nothing else changes." : us ? `Its ${n === 1 ? "book stays" : n + " books stay"} saved, and Handed sorts ${n === 1 ? "it" : "them"}.` : `Its ${n === 1 ? "book goes" : n + " books go"} back to Up next.`}</p>
+      <p class="muted">${!n ? "It's empty, so nothing else changes." : us ? `Its ${n === 1 ? "book stays" : n + " books stay"} ${sh.stays}, and Handed sorts ${n === 1 ? "it" : "them"}.` : sh.home(n)}</p>
       <div class="actions"><button class="btn ghost" data-no>Keep it</button><button class="btn" data-yes>Delete it</button></div>`;
     d.querySelector("[data-no]").onclick = close;
     d.querySelector("[data-yes]").onclick = () => {
-      close(); pileIds(p.id).forEach(setFree);
-      S.piles = S.piles.filter(x => x.id !== p.id); S.pileAt = NEXT;
+      close(); sh.drop(p.id);
       rebuildProfile(); persist(); paintSaved(true);
-      toast(!n ? `${p.name} is gone.` : us ? `${p.name} is gone. Handed sorted its ${n === 1 ? "book" : "books"}.` : `${p.name} is gone. Its ${n === 1 ? "book is" : "books are"} in Up next.`);
+      toast(!n ? `${p.name} is gone.` : us ? `${p.name} is gone. Handed sorted its ${n === 1 ? "book" : "books"}.` : `${p.name} is gone. ${sh.home(n, true)}`);
     };
   });
   field.focus({ preventScroll: true });
@@ -4456,12 +4559,12 @@ const VIEWS = {
   rankintro(el){
     el.classList.add("splash");
     const n = queueCount();
-    const seededElsewhere = rankAll().filter(id => S.seeded[id] && !S.placeQueue.some(e => e.id === id)).length;
+    const seededElsewhere = rankAll().filter(id => S.seeded[id] === true && !S.placeQueue.some(e => e.id === id)).length;
     el.innerHTML = `
       <span class="kicker">Set up your shelf</span>
       <h1 class="h-display" style="font-size:30px;max-width:16ch">Now the fun part.</h1>
       <p class="tagline" style="font-size:17px;font-style:normal;max-width:30ch">${n} book${n>1?"s":""} to place, two at a time. Pick the one you liked better.</p>
-      ${seededElsewhere ? `<p class="muted" style="font-size:13.5px;max-width:32ch">Your stars already ordered ${seededElsewhere} more. Duels sharpen those whenever you like.</p>` : ""}
+      ${seededElsewhere ? `<p class="muted" style="font-size:13.5px;max-width:32ch">Your stars already ordered ${seededElsewhere} more. Duels settle those whenever you like.</p>` : ""}
       <button class="btn" id="go">Rank my books</button>
       <button class="btn quiet alt" id="later">Finish later</button>`;
     el.querySelector("#go").onclick = runQueue;
@@ -4472,16 +4575,21 @@ const VIEWS = {
   place(el){
     const p = S.pending;
     if(!p){ setView("main"); return; }
-    const arr = S.tiers[p.tier];
+    const arr = S.tiers[p.tier], done = p.re ? "set" : undefined;
     if(p.lo >= p.hi){
       arr.splice(p.lo, 0, p.id);
-      afterPlace(p.id, p.retView);
+      afterPlace(p.id, p.retView, done);
+      return;
+    }
+    if(p.re && p.asked >= RE_ASKS){   // the middle of what its duels left open
+      arr.splice((p.lo + p.hi) >> 1, 0, p.id);
+      afterPlace(p.id, p.retView, "rough");
       return;
     }
     const mid = (p.lo + p.hi) >> 1;
     const A = BY[p.id], B = BY[arr[mid]];
-    if(!A || !B){ arr.splice(Math.min(p.lo, arr.length), 0, p.id); afterPlace(p.id, p.retView); return; }
-    const total = Math.ceil(Math.log2(arr.length + 1));
+    if(!A || !B){ arr.splice(Math.min(p.lo, arr.length), 0, p.id); afterPlace(p.id, p.retView, p.re && "rough"); return; }
+    const total = Math.min(p.re ? RE_ASKS : Infinity, Math.ceil(Math.log2(arr.length + 1)));
     const more = p.retView === "queue" ? queueCount() : 0;
     el.classList.add("duel");
     el.innerHTML = `
@@ -4511,7 +4619,7 @@ const VIEWS = {
       offerReason(entry);
     });
     el.querySelector("#skip").onclick = () => { if(picked) return; picked = true;
-      arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView); };
+      arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView, done); };
     el.querySelector("#bail")?.addEventListener("click", () => {
       if(picked) return; picked = true;
       arr.splice(mid + 1, 0, p.id);
@@ -4715,15 +4823,13 @@ const TABS = {
     orderPiles();
     const all = S.saved, at = shownPile(), ids = pileIds(at.id).filter(id => BY[id]), many = sorted();
     const bare = !all.length && !S.piles.length, held = ids.some(id => pinned(id, at.id)), top = at.id === NEXT && many;
-    const say = [at.ours && `<span class="byus"><i class="bydot"></i>Sorted by Handed.</span>`,
+    const say = [at.ours && BY_US,
       held ? !at.ours && `<span>Pinned books stay put.</span>` : top ? `<span>Where we'd start, out of all ${all.length}.</span>` : ids.length > 1 && !at.ours && `<span>In our order. Drag to change it.</span>`].filter(Boolean).join("");
     w.innerHTML = `<div class="scroll savedscroll">
       <div class="pad savedhead">
         <h1 class="h-display" style="font-size:26px">${all.length ? `${all.length} book${all.length>1?"s":""} saved` : "Nothing saved yet"}</h1>
       </div>
-      ${bare ? "" : `<div class="pilebar"><div class="piles" role="group" aria-label="Your piles">${piles().map(p => { const n = pileIds(p.id).length;
-        return `<button data-pile="${esc(p.id)}" aria-pressed="${p.id === at.id}" aria-label="${esc(p.name)}, ${n || "no"} book${n === 1 ? "" : "s"}${p.ours ? ", sorted by Handed" : ""}">${esc(p.name)}${p.ours ? `<i class="bydot" aria-hidden="true"></i>` : ""}${n ? `<small>${n}</small>` : ""}</button>`; }).join("")}
-        <button class="newpile" id="newpile">+ New pile</button></div></div>`}
+      ${bare ? "" : stripHtml(piles(), at.id, pileIds)}
         ${say || held || at.id !== NEXT ? `<div class="pileline">
           ${say}
           ${held ? `<button class="morelink" id="unpinall">Let Handed order it</button>` : ""}
@@ -4732,16 +4838,11 @@ const TABS = {
     const rows = w.querySelector("#rows");
     const repaint = () => { const v = w.closest(".view"); if(v){ paintTab(v); bumpBadge(); } };
     // another pile starts from its top, with the strip where the thumb left it
-    const strip = w.querySelector(".piles"), show = id => { S.pileAt = id;
+    const show = id => { S.pileAt = id;
       const sc = document.querySelector(".savedscroll"), head = sc?.querySelector(".savedhead");
       const y = head ? Math.min(sc.scrollTop, head.offsetTop + head.offsetHeight) : 0;   // where the strip sits before it sticks: stuck, its own offset is the scroll
       paintSaved(true); const to = document.querySelector(".savedscroll"); if(to) to.scrollTop = y; };
-    if(strip){
-      strip.querySelectorAll("[data-pile]").forEach(x => x.onclick = () => { dropToast(); show(x.dataset.pile); });
-      w.querySelector("#newpile").onclick = () => pileSheet(null, show);
-      const seat = () => { const on = strip.querySelector('[aria-pressed="true"]'); if(strip.isConnected) strip.scrollLeft = on.offsetLeft + on.offsetWidth / 2 - strip.clientWidth / 2; };
-      seat(); requestAnimationFrame(seat);
-    }
+    wireStrip(w, show, ON_SAVED);
     w.querySelector("#editpile")?.addEventListener("click", () => pileSheet(at));
     w.querySelector("#unpinall")?.addEventListener("click", () => {
       const sn = snapshotShelf();
@@ -4824,15 +4925,16 @@ const TABS = {
     rebuildProfile();
     const [d,s,l,p] = S.ax;
     const axes = [["Light","Dark",d],["Grounded","Strange",s],["Plot-first","Prose-first",l],["Quick","Slow burn",p]];
-    const all = rankAll();
+    sortLib();
+    const all = rankAll(), at = libShown(), ids = libIds(at.id).filter(id => BY[id]), no = at.id === ALL ? S.tiers.nope.filter(id => BY[id]) : [];   // the unranked wait under the whole ranking, not under a slice of it
     const four = plateFour();
     const qn = queueCount();
     const notedList = Object.entries(S.notes || {}).filter(([id]) => BY[id]).sort((a, z) => (z[1].d || 0) - (a[1].d || 0));
     const margRow = ([id, n]) => `<button class="margrow" data-note="${esc(id)}">
             <b>${esc(fullT(BY[id].title))}</b><span>${esc(notePreview(n.text))}</span></button>`;
-    const dn = (S.dnf || []).filter(id => BY[id]);
+    const dn = at.id === ALL ? (S.dnf || []).filter(id => BY[id]) : [];
     w.innerHTML = `
-      <div class="scroll">
+      <div class="scroll libscroll">
         <div class="pad" style="padding-bottom:6px"><span class="kicker">Reader file</span>
           <h1 class="h-display" style="font-size:25px;font-style:italic;font-weight:480" data-tastetitle>${esc(S.tasteTitle || "still reading you…")}</h1>
           <button class="morelink filelink" id="fileb">How we know →</button></div>
@@ -4841,10 +4943,16 @@ const TABS = {
         ${all.length ? `
         <div class="pad" style="padding-top:0;padding-bottom:4px;flex-direction:row;justify-content:space-between;align-items:center;gap:8px">
           <span class="kicker">Your shelf · ${all.length}</span>
-          ${all.length > 2 ? `<button class="chip achip" id="sharpen" style="font-size:13px;flex:none">Sharpen</button>` : ""}
+          ${ranked().length > 2 ? `<button class="chip achip" id="settle" style="font-size:13px;flex:none">Settle it</button>` : ""}
         </div>
-        ${[...S.tiers.loved, ...S.tiers.fine].some(id => BY[id] && !S.notes[id]) ? `<p class="saywhy">Say why, in a line or two. It becomes your next picks.</p>` : ""}
-        <div class="rows" id="rank" style="padding-top:2px"></div>` : `
+        ${ranked().some(id => BY[id] && !S.notes[id]) ? `<p class="saywhy">Say why, in a line or two. It becomes your next picks.</p>` : ""}
+        <section class="shelfsec" aria-label="Your ranking">${stripHtml(libPiles(), at.id, libIds)}
+          ${at.id === ALL ? "" : `<div class="pileline">${at.ours ? BY_US : ids.length > 1 ? "<span>In your all-time order.</span>" : ""}
+            <button class="morelink" id="editpile">${at.ours ? "Make it yours" : "Edit pile"}</button></div>`}
+          <div class="rows" id="rank" style="padding-top:2px"></div></section>
+        ${no.length ? `
+        <div class="pad" style="padding-top:8px;padding-bottom:4px"><span class="kicker" style="color:var(--ink2)">Not for me · ${no.length}</span></div>
+        <div class="rows" id="noperows" style="padding-top:2px"></div>` : ""}` : `
         <div class="pad" style="padding-top:0"><div class="statcard" style="margin:0">
           <b class="cardtitle">Your shelf is empty.</b>
           <p class="muted" style="font-size:14px;margin-top:4px">Add books you've read and rank them two at a time. That's how we learn your taste.</p>
@@ -4890,7 +4998,7 @@ const TABS = {
           <div class="intros" style="margin-top:14px">
             <div class="introw">
               <div class="ipn"><b>Goodreads</b><small>Your stars set the first order.</small>
-                ${S.grImported ? `<small class="insight">Imported. Duels sharpen the order.</small>` : ""}</div>
+                ${S.grImported ? `<small class="insight">Imported. Duels settle the order.</small>` : ""}</div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">${S.grImported ? "Import again" : "Import CSV"}<input id="grfile2" type="file" accept=".csv,text/csv" hidden></label>
             </div>
             <div class="introw">
@@ -4904,35 +5012,36 @@ const TABS = {
         </div>
         <div style="height:24px"></div>
       </div>`;
-    const rank = w.querySelector("#rank");
+    const show = id => { S.lib.at = id;
+      const sc = document.querySelector(".libscroll"), y = sc ? Math.min(sc.scrollTop, sc.querySelector(".shelfsec").offsetTop) : 0;
+      paintSaved(true); const to = document.querySelector(".libscroll"); if(to) to.scrollTop = y; };
+    wireStrip(w, show, ON_LIB);
+    w.querySelector("#editpile")?.addEventListener("click", () => pileSheet(at, null, ON_LIB));
+    const rank = w.querySelector("#rank"), readRow = (id, box) => {
+      const b = BY[id], at = overallRank(id);
+      const row = document.createElement("div"); row.className = "rowb rank ns"; row.dataset.id = id;
+      row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
+        <div class="rowslide">${at ? `<span class="rn">${at}</span>` : ""}${cover(b)}<div class="ri">
+          <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
+          <div class="sub nw">${esc(b.author)}${at && S.seeded[id] ? ` · <i>${S.seeded[id] === 2 ? "still settling" : "not dueled yet"}</i>` : ""}</div>
+          ${rowNote(id)}
+        </div>${at && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}</button>` : ""}
+        </div>`;
+      row.querySelector("[data-quill]")?.addEventListener("click", () => noteSheet(b));
+      const doRemove = b2 => {
+        const sn = removeBook(b2.id);
+        paintTab(w.closest(".view"));
+        toastUndo("Off your shelf", () => { restoreShelf(sn);
+          const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2); });
+      };
+      row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doRemove(b); };
+      wireNsRow(row, b, doRemove, box, () => paintTab(w.closest(".view")));
+      box.appendChild(row);
+    };
     if(rank){
-      for(const t of ["loved","fine","nope"]){
-        if(!S.tiers[t].length) continue;
-        const hd = document.createElement("div");
-        hd.className = "tierhead"; hd.textContent = TIER_LABEL[t];
-        rank.appendChild(hd);
-        S.tiers[t].forEach(id => {
-          const b = BY[id]; if(!b) return;
-          const row = document.createElement("div"); row.className = "rowb rank ns";
-          row.innerHTML = `<button class="rowrm" aria-label="Remove ${esc(b.title)} from your shelf">Remove</button>
-            <div class="rowslide"><span class="rn">${overallRank(id)}</span>${cover(b)}<div class="ri">
-              <div class="t">${esc(b.title)}${S.notes[id] ? QUILL_FULL : ""}</div>
-              <div class="sub nw">${esc(b.author)}${S.seeded[id] ? ` · <i>not dueled yet</i>` : ""}</div>
-              ${rowNote(id)}
-            </div>${t !== "nope" && !S.notes[id] ? `<button class="quill" data-quill aria-label="Add a note on ${esc(b.title)}">${QUILL_SVG}<span>Say why</span></button>` : ""}
-            </div>`;
-          row.querySelector("[data-quill]")?.addEventListener("click", () => noteSheet(b));
-          const doRemove = b2 => {
-            const sn = removeBook(b2.id);
-            paintTab(w.closest(".view"));
-            toastUndo("Off your shelf", () => { restoreShelf(sn);
-              const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2); });
-          };
-          row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doRemove(b); };
-          wireNsRow(row, b, doRemove, rank, () => paintTab(w.closest(".view")));
-          rank.appendChild(row);
-        });
-      }
+      ids.forEach(id => readRow(id, rank));
+      if(!ids.length) rank.innerHTML = `<div class="empty pileempty">${at.id === ALL ? "Nothing ranked yet. The books you like line up here, best first." : "Room here for something good. Open any book in your ranking and tap Move to a pile."}</div>`;
+      const nos = w.querySelector("#noperows"); no.forEach(id => readRow(id, nos));
     }
     const dnrows = w.querySelector("#dnfrows");
     if(dnrows){
@@ -4968,7 +5077,7 @@ const TABS = {
     });
     w.querySelector("#fileb").onclick = () => readerFile();
     w.querySelector("#runq")?.addEventListener("click", runQueue);
-    w.querySelector("#sharpen")?.addEventListener("click", () => sharpen(w));
+    w.querySelector("#settle")?.addEventListener("click", () => settleIt(w));
     w.querySelector("#addb")?.addEventListener("click", () => setView("build"));
     w.querySelector("#plateb")?.addEventListener("click", () => bookplate(plateFour()));
     const lf = w.querySelector("#lnote");
@@ -5117,8 +5226,8 @@ function wireNsRow(row, b, doRemove, rows, repaint){
   });
 }
 
-/* sharpen: duel two neighbors; if the lower one wins, they swap */
-function sharpen(w){
+/* Settle it: duel two neighbors; if the lower one wins, they swap */
+function settleIt(w){
   const pairs = [];
   for(const t of ["loved","fine"]){
     const arr = S.tiers[t];
@@ -6343,15 +6452,17 @@ function openSheet(b, { scrollBuy = false } = {}){
         <div class="muted" style="font-size:15px;margin-top:3px">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
         <span data-shrate>${sheetRateHtml(b)}</span>
         <div class="tagrow" style="margin-top:9px">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
-        ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">#${overallRank(b.id)} on your shelf</div>` : ""}
+        ${read ? `<div class="sub" style="margin-top:8px;font-style:italic;color:var(--brass)">${overallRank(b.id) ? `#${overallRank(b.id)} on your shelf` : "Read, and not in your ranking"}</div>` : ""}
         ${(S.dnf || []).includes(b.id) ? `<div class="sub" style="margin-top:8px;font-style:italic">Set down unfinished. It won't be dealt again.</div>` : ""}
         ${now ? `<div class="sub nowtag">Reading now · ${sinceLine(b.id).replace(/^./, c => c.toLowerCase())}</div>` : ""}
       </div>
     </div>
 
-    <div class="actions">
+    <div class="actions${read ? " judged" : ""}">
       ${now ? `<button class="btn ghost" id="downb">Set it down</button><button class="btn" id="doneb">Finished it</button>`
-      : read ? `<button class="btn ghost" id="rerank">Re-rank it</button>`
+      : read ? `<div class="verdict" role="group" aria-label="How was it?">${VERDICTS.map(([t, say]) => `<button id="v-${t}" data-v="${t}" aria-pressed="${t === tierNow(b.id)}">${say}</button>`).join("")}</div>
+        <div class="leaving" role="alert" hidden></div>
+        <button class="btn ghost" id="rerank">Re-rank it</button>`
       : `<div class="three">${addBtn("read", "I read it", `id="readb"`)}${addBtn("now", "I'm reading this", `id="nowb"`, false, "Reading it")}${addBtn("want", S.saved.includes(b.id) ? "Saved ✓" : "Save it", `id="saveb"`, S.saved.includes(b.id))}</div>`}
     </div>
     ${now ? `<button class="morelink underacts" id="backb">Back to the pile</button>` : ""}
@@ -6379,6 +6490,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     </div>
     <div class="quietacts">
       ${read || S.saved.includes(b.id) ? `<button class="morelink" id="rmbook">${read ? "Remove from shelf" : "Remove from saved"}</button>` : ""}
+      ${overallRank(b.id) ? `<button class="morelink" id="pileb">Move to a pile</button>` : ""}
       ${onShelf(b.id) ? `<button class="morelink" id="ownb">${S.owned[b.id] ? "I don't own this one" : "I own this one"}</button>` : ""}
       ${(S.dnf || []).includes(b.id) ? `<button class="morelink" id="undnfb">Forget that I set it down</button>` : ""}
       ${done ? `<button class="morelink" id="againb" aria-expanded="false">${now ? "Get a copy" : "Buy it again, or as a gift"}</button>` : ""}
@@ -6430,8 +6542,28 @@ function openSheet(b, { scrollBuy = false } = {}){
     repaintHere();
     toast("Forgotten. It can be dealt again.");
   });
+  // a new verdict places the book again; one that takes it out of the ranking asks first
+  const judge = (tier, go) => {
+    if(tier !== "nope"){ go(); return; }
+    const ask = d.querySelector(".leaving"), re = d.querySelector("#rerank");
+    ask.innerHTML = `<p>Move it out of your ranked shelf?</p><div class="actions"><button class="btn ghost" data-stay>Keep it ranked</button><button class="btn" data-go>Move it out</button></div>`;
+    ask.hidden = false; re.hidden = true;
+    ask.querySelector("[data-stay]").onclick = () => { ask.hidden = true; re.hidden = false; };
+    ask.querySelector("[data-go]").onclick = go;
+    ask.scrollIntoView({ block: "nearest" });
+  };
+  d.querySelectorAll("[data-v]").forEach(x => x.onclick = () => {
+    const t = x.dataset.v, ask = d.querySelector(".leaving");
+    if(t === tierNow(b.id)){ if(!ask.hidden) ask.querySelector("[data-stay]").click(); return; }
+    judge(t, () => { close(); reverdict(b, t); });
+  });
+  d.querySelector("#pileb")?.addEventListener("click", () => { close(); libMoveSheet(b); });
   d.querySelector("#rerank")?.addEventListener("click", () => { close();
-    tierSheet(b, tier => beginPlace(b.id, tier, "main")); });
+    tierSheet(b, tier => {
+      if(tier === "dnf" || tier === tierNow(b.id)){ beginPlace(b.id, tier, "main"); return; }
+      if(tier === "nope"){ openSheet(b); document.querySelector('.sheet [data-v="nope"]').click(); return; }   // it leaves the ranking: the same question, wherever it's said
+      beginPlace(b.id, tier, "main");
+    }); });
   d.querySelector("#rmbook")?.addEventListener("click", () => {
     const wasRead = read;
     const sn = removeBook(b.id);
@@ -6494,7 +6626,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 21;   // moves with the shell cache in sw.js
+const VERSION = 22;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -6602,8 +6734,8 @@ function readerFile(back){
    Not a data export: a header, a checksum and an encoded blob that only Restore reads.
    Line one names the format and its version, so a later app can still open an older file.
    2 added piles: a version 1 file restores with every saved book in Up next. 3 added Reading now
-   and places in Up next; an older file's half-read Goodreads books move there. */
-const BACKUP_V = 3, BACKUP_HEAD = "HANDED-BACKUP/";
+   and places in Up next; an older file's half-read Goodreads books move there. 4 added the Library's piles; before it, there are none. */
+const BACKUP_V = 4, BACKUP_HEAD = "HANDED-BACKUP/";
 const BACKUP_BAD = { alien:"That isn't a Handed backup.", broken:"That backup is damaged, so we left your shelf alone.",
   newer:"That backup is from a newer Handed. Reload the app, then try again." };
 function fnv(str){ let h = 0x811c9dc5; for(let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 0x01000193); return (h >>> 0).toString(16).padStart(8, "0"); }
@@ -6793,7 +6925,7 @@ function portrait(){
   seen.forEach((x, i) => out.push({ k: x.k, say: i || !out.length ? x.say : "You may not have noticed this. " + x.say }));
   const by = [...AUTHOR.lean.values()].filter(a => a.loved.length > 1 && !isMuted({ author: a.name })).sort((a, z) => z.w - a.w)[0];
   if(out.length < 3 && by) out.push({ k:"trust", say:`And you trust ${esc(by.name)}, with ${numW(by.loved.length)} books on your Loved shelf to show for it.` });
-  if(out.length < 2) out.push({ k:"more", say: loved.length ? "The rest is still coming into focus. Every book you place sharpens it." : "We know what didn't work. Tell us one you loved and the picture turns around." });
+  if(out.length < 2) out.push({ k:"more", say: loved.length ? "The rest is still coming into focus. Every book you place brings it closer." : "We know what didn't work. Tell us one you loved and the picture turns around." });
   return out.map(x => ({ k: x.k, say: oneStop(x.say) }));
 }
 
@@ -7032,6 +7164,10 @@ async function loadCatalog2(){
     rebuildProfile();
     const v = document.querySelector(".view.main");
     if(v && S.tab === "saved" && !v.querySelector(".rowb.dragging, .rowb.open")) paintTab(v);
+  }
+  if(added && rankAll().length){   // and the ranked ones that had no title to show yet
+    const v = document.querySelector(".view.main");
+    if(v && S.tab === "you" && !v.querySelector(".rowb.open, #lnote :focus")) paintTab(v);
   }
   const v0 = document.querySelector(".view.main");
   if(v0 && S.tab === "discover" && S.mode === "foryou" && !v0.querySelector(".card, .sheet, .handclose")) paintTab(v0);   // the deck was waiting to hear

@@ -384,8 +384,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 /* a ranked (or couldn't-finish) row swipes left to remove, like the nightstand */
 .rowb.rank.ns{padding:0}
 .rowb.rank.ns .rowslide{padding:6px 2px}
-.nsrows,#rank,#dnfrows{gap:0}
-#rank .tierhead{padding-top:16px}
+.nsrows,#rank,#noperows,#dnfrows{gap:0}
 /* the duel afterthought: one optional tap, never a gate. It sits in the flow, in room of its
    own (a reserved lane under the duel, a band above the tab bar), so it covers nothing. */
 .reasonstrip{position:relative; flex:none; text-align:left;
@@ -405,8 +404,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .reasonstrip .rs-x::after{content:""; position:absolute; inset:-6px -4px -2px -2px}
 
 /* ---------- the stack rank ---------- */
-.tierhead{font-size:11.5px; letter-spacing:.16em; text-transform:uppercase; color:var(--brass);
-  font-weight:600; padding:10px 2px 2px}
 .rowb.rank{padding:9px 11px}
 .rowb.rank .rn{font-family:var(--disp); font-weight:600; font-size:15px; color:var(--ink2);
   min-width:26px; text-align:center; font-variant-numeric:tabular-nums}
@@ -446,6 +443,16 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .sheet .actions{display:flex; gap:10px; margin-top:24px}
 .sheet .head + .actions{margin-top:18px}   /* the detail sheet: what you can do comes right after what it is */
 .sheet .actions .btn{flex:1}
+/* a read book: what you made of it, always there to change */
+.sheet .actions.judged{flex-direction:column}
+.sheet .actions.judged > .btn{flex:none}
+.actions.judged > [hidden]{display:none}
+.verdict{display:flex; border:1px solid var(--line); border-radius:999px; padding:3px}
+.verdict button{flex:1 1 auto; min-height:44px; padding:0 6px; border-radius:999px; font-size:14.5px; font-weight:600; color:var(--ink2); white-space:nowrap}
+.verdict button[aria-pressed="true"]{color:var(--brass); background:color-mix(in srgb,var(--brass) 13%,transparent); box-shadow:inset 0 0 0 1.5px var(--brass)}
+.leaving p{text-align:center; font-family:var(--disp); font-size:17px; margin-top:4px}
+.leaving .actions{margin-top:10px}
+.leaving .actions .btn{padding-left:8px; padding-right:8px; white-space:nowrap}
 .demonote{margin-top:14px; font-size:12.5px; color:var(--ink2); text-align:center}
 .quietacts{display:flex; justify-content:center; gap:26px; margin-top:12px; flex-wrap:wrap}
 .quietacts .morelink{display:inline-block; margin:0; padding:4px 0; font-size:12.5px; color:var(--ink2);
@@ -645,12 +652,11 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .asheard{margin-top:10px;font-size:13px;color:var(--ink2)}
 .asheard .morelink{color:var(--ink2);text-decoration:underline;text-underline-offset:3px;font-size:12.5px;padding:2px 0}
 .asheard p{margin-top:6px;line-height:1.5}
-/* a loved book with no note yet: the invitation, in brass */
-.quill{flex:none;position:relative;display:inline-flex;align-items:center;gap:5px;padding:6px 10px 6px 8px;border-radius:999px;color:var(--brass);
-  font-size:12.5px;font-weight:600;border:1px solid color-mix(in srgb,var(--brass) 45%,transparent)}
-.quill svg{display:block}
-.quill::after{content:"";position:absolute;inset:-8px -6px}
-@media (max-width:350px){ .quill{padding:7px} .quill span{display:none} }
+/* a ranked book with no note yet: a faint outline quill at the row's end, a full 44px to the thumb */
+.quill{flex:none;display:grid;align-items:center;justify-items:end;width:44px;height:44px;margin:0 -2px 0 -13px;padding-right:5px;color:color-mix(in srgb,var(--ink2) 72%,transparent);transition:color .12s}
+.quill svg{display:block;stroke-width:1.5!important}
+.quill:active,.quill:focus-visible{color:var(--brass)}
+@media (hover:hover){ .quill:hover{color:var(--brass)} }
 /* and one that has it: the quill inked in by the title, the telling line under the author */
 .inked{display:inline-block;fill:var(--brass);margin-left:6px;vertical-align:-1px}
 .rownote{font-family:var(--disp);font-style:italic;font-size:13.5px;line-height:1.35;color:var(--ink);margin-top:3px;text-wrap:pretty}
@@ -870,7 +876,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .pilelist button:disabled b{color:var(--ink2); font-weight:400}
 .pilelist .newpile{border-bottom:0; color:var(--brass); font-weight:600; font-size:15px}
 /* the strip stays in reach while a long pile scrolls under it */
-.savedscroll{position:relative}
+.savedscroll,.libscroll{position:relative}
 .pilebar{position:sticky; top:0; z-index:4; background:var(--paper)}
 /* our sorting wears the dot from the wordmark */
 .bydot{display:inline-block; width:5px; height:5px; border-radius:50%; background:var(--brass); flex:none}
