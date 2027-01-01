@@ -46,7 +46,7 @@ const DOCS = [{ key: '/works/OL9W', title: 'Quarterly Lanterns', author_name: ['
   const reset = (s = {}) => page.evaluate(s => { document.querySelectorAll('.sheet,.sheetveil,.toast').forEach(e => e.remove()); CODE = null; CAM_ERR = null; S = Object.assign(freshState(), { view: 'build', addFrom: 'you', lastVisit: todayKey(), askSeen: ASKS.map(a => a.id) }, s); rebuildProfile(); render(); }, s);
   const say = () => page.textContent('#scansay'), point = c => page.evaluate(c => { CODE = c; }, c), hit = () => page.waitForSelector('#scanhit .trow', { timeout: 8000 }), clear = () => page.waitForFunction(() => !document.querySelector('#scanhit .trow'));
   await reset();
-  check('the add page offers a barcode beside a shelf photo', await page.evaluate(() => { const a = document.querySelector('#scanb'), b = document.querySelector('#shelffile'); return a.offsetParent && a.parentElement === b.closest('label').parentElement; }));
+  check('the add page offers a barcode beside a shelf photo', await page.evaluate(() => { const a = document.querySelector('#scanb'), b = document.querySelector('#shelfb'); return a.offsetParent && b.offsetParent && a.parentElement === b.parentElement; }));
   asked.length = 0; await page.click('#scanb'); await page.waitForSelector('.scansheet video'); await keep();
   check('asks for the back camera', await page.evaluate(() => ASKED.video.facingMode === 'environment' && ASKED.audio === false));
   await point(isb[0]); await hit(); await keep();
@@ -67,7 +67,20 @@ const DOCS = [{ key: '/works/OL9W', title: 'Quarterly Lanterns', author_name: ['
   check('a stranger is looked up by ISBN and shown before anything is added', asked.join() === 'isbn:9780306406157' && /Quarterly Lanterns/.test(await page.textContent('#scanhit')) && await say() === 'Is this the one?');
   await page.click('[data-k="skip"]'); check('Not this one leaves no trace', await page.evaluate(() => Object.keys(S.extra).length === 0 && !!document.querySelector('.scansheet')));
   await point(isb[1]); await hit(); await keep(); check('a book already read only asks about owning it', await page.$$eval('.scanacts [data-k]', x => x.map(e => e.dataset.k).join()) === 'own,skip'); await page.click('[data-k="own"]'); await clear();
-  await point('9791090636071'); await page.waitForFunction(() => /nobody we know/.test(document.querySelector('#scansay').textContent)); await keep(); check('an ISBN nobody knows says so and keeps going', !!await page.$('.scansheet'));
+asked.length = 0; await point('9791090636071'); await page.waitForSelector('#scanq'); await keep();
+  check('an ISBN nobody knows asks for the title, right there', await say() === "Nobody we know has this barcode. What's on the cover?" && await page.evaluate(() => document.activeElement.id === 'scanq' && !!document.querySelector('.scansheet')));
+  await page.fill('#scanq', 'circe'); await page.waitForSelector('#scanres .rowb'); check('our own shelves answer the title first', /Circe/.test(await page.textContent('#scanres .rowb')));
+  await page.fill('#scanq', 'zzyzx nowhere'); await page.waitForFunction(() => /Nobody we know has that one either/.test(document.querySelector('#scanres').textContent)); await keep(); check('a true dead end is said plainly, with the way back', await page.isVisible('#scanon') && await page.evaluate(() => Object.keys(S.extra).length) === 0);
+  await page.fill('#scanq', 'quarterly lanterns'); await page.waitForFunction(() => /Quarterly Lanterns/.test(document.querySelector('#scanres .rowb')?.textContent || '')); await keep();
+  for(const th of ['dark', 'light']){ await page.evaluate(t => setTheme(t), th); await page.setViewportSize({ width: 320, height: 568 }); check(`the title search fits at 320, ${th}`, await page.evaluate(() => { const i = document.querySelector('.scansheet .inner'); return i.scrollWidth <= i.clientWidth && [...document.querySelectorAll('#scanq, #scanres .rowb')].every(e => e.getBoundingClientRect().right <= 320); })); } await page.setViewportSize({ width: 390, height: 660 }); await page.evaluate(() => setTheme('dark'));
+  check('looking adds nothing', await page.evaluate(() => Object.keys(S.extra).length) === 0);
+  const had = await page.evaluate(() => S.saved.length); await page.click('#scanres .rowb'); await hit(); await keep(); check('a tap leads to the same Read it, Want to', await say() === 'Is this the one?' && await page.$$eval('.scanacts [data-k]', x => x.map(e => e.dataset.k).join()) === 'read,want,skip');
+  await page.click('[data-k="want"]'); await clear(); check('saved and owned, and scanning goes on', await page.evaluate(n => S.saved.length === n + 1 && S.saved.some(i => BY[i].title === 'Quarterly Lanterns' && S.owned[i]) && !document.querySelector('#scanq') && !document.querySelector('.scansheet').classList.contains('hit'), had) && /Ready for the next one/.test(await say()));
+  await point(null); await sleep(1900); await point('9791090636071'); await page.waitForSelector('#scanq'); await page.click('#scanon'); check('Back to scanning goes back', !await page.$('#scanq') && !!await page.$('.scansheet video'));
+  const FIX = process.env.SHELF_FIXTURES || '/tmp/claude-0/s/781349683690/scratchpad/fixtures', real = path.join(FIX, 'scan-miss.json');   // a printing that really is missing, with what Open Library really said; private
+  if(!fs.existsSync(real)) console.log('SKIPPED: no recorded barcode miss in ' + FIX);
+  else { const r = JSON.parse(fs.readFileSync(real)); Object.assign(net, { docs: r.docs, asked: r.asked }); await point(null); await sleep(1900); await point(r.isbn); await page.waitForSelector('#scanq'); await page.fill('#scanq', r.type); await page.waitForFunction(t => document.querySelector('#scanres .rowb .t')?.textContent.toLowerCase() === t.toLowerCase(), r.title); await page.click('#scanres .rowb'); await hit();
+    check('the real miss: found by its title', (await page.textContent('#scanhit')).includes(r.author)); await page.click('[data-k="read"]'); await page.click('[data-t="loved"]'); await clear(); check('the real miss: on the shelf', await page.evaluate(t => S.tiers.loved.some(i => BY[i].title.toLowerCase() === t.toLowerCase()), r.title)); Object.assign(net, { docs: DOCS, asked: null }); }
   net.down = true; await point('9780140449136'); await page.waitForFunction(() => /isn't answering/.test(document.querySelector('#scansay').textContent), null, { timeout: 20000 }); await keep(); net.down = false; check('offline is said plainly', true);
   await page.click('.scansheet .sheetx'); await sleep(300);
   check('closing lets go of the camera', await page.evaluate(() => STREAMS.every(s => s.getTracks().every(t => t.readyState === 'ended'))));
@@ -77,7 +90,7 @@ const DOCS = [{ key: '/works/OL9W', title: 'Quarterly Lanterns', author_name: ['
   await reset(); await page.click('#scanb'); await page.waitForFunction(() => /Nothing yet/.test(document.querySelector('#scansay')?.textContent || ''), null, { timeout: 14000 }); await keep(); check('eight seconds of nothing earns a hint', true);
   for(const [err, re] of [['NotAllowedError', /switched off for Handed/], ['NotFoundError', /couldn't open a camera/]]){
     await reset(); await page.evaluate(e => { CAM_ERR = e; }, err); await page.click('#scanb'); await page.waitForSelector('.scansheet.nocam'); await keep();
-    check(`${err}: plain words and the photo instead`, re.test(await say()) && !await page.isVisible('.finder') && !!await page.$('#scanhit input[type="file"][accept="image/*"]'), await say()); }
+    check(`${err}: plain words and the photo instead`, re.test(await say()) && !await page.isVisible('.finder') && !!await page.$('#scanhit input[type="file"][accept="image/*"]') && /One shelf at a time/.test(await page.textContent('#scanhit')), await say()); }
 
   /* ---------- the plumbing ---------- */
   const sw = fs.readFileSync(path.join(REPO, 'sw.js'), 'utf8');

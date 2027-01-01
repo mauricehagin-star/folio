@@ -19,18 +19,24 @@ function ask(docs, q, limit){
   if((m = q.match(/^isbn:(\d+)$/))) return docs.filter(d => (d.isbn || []).includes(m[1]));
   if((m = q.match(/^author:"(.+)"$/))) return docs.filter(d => d.author_name.some(a => ` ${norm(a)} `.includes(` ${norm(m[1])} `))).slice(0, limit);
   const w = norm(q).split(' ');
-  return docs.filter(d => { const all = ` ${norm([d.title, d.subtitle, ...d.author_name].join(' '))} `; return w.every(x => all.includes(` ${x} `)); }).slice(0, limit);
+  return docs.filter(d => { const all = ` ${norm([d.title, d.subtitle, ...(d.editions?.docs || []).map(e => e.title), ...d.author_name].join(' '))} `; return w.every(x => all.includes(` ${x} `)); }).slice(0, limit);
 }
-/* Mocks every outside host on the page; state.docs is what it knows, state.down turns it
-   off. Returns the list of searches that were made. */
+/* A recording of the real thing beside a private photo: {docs, asked: {search: [places in docs]}}.
+   A search that was recorded gets its real answer back; any other is looked up in the docs. */
+function recording(file){
+  const r = JSON.parse(fs.readFileSync(file));
+  return Array.isArray(r) ? { docs: r, asked: {} } : r;
+}
+/* Mocks every outside host on the page; state.docs is what it knows, state.asked the answers it
+   has by heart, state.down turns it off. Returns the list of searches that were made. */
 async function mockOL(page, state){
   const asked = [];
   await page.route(/^https?:\/\/(?!localhost)/, r => {
     const u = new URL(r.request().url());
     if(u.hostname !== 'openlibrary.org' || u.pathname !== '/search.json' || state.down) return r.abort();
     const q = u.searchParams.get('q'); if(q === null) return r.abort(); asked.push(q);
-    r.fulfill({ contentType:'application/json', headers:{ 'access-control-allow-origin':'*' }, body: JSON.stringify({ docs: ask(state.docs, q, +u.searchParams.get('limit') || 20) }) });
+    r.fulfill({ contentType:'application/json', headers:{ 'access-control-allow-origin':'*' }, body: JSON.stringify({ docs: state.asked?.[q]?.map(i => state.docs[i]) || ask(state.docs, q, +u.searchParams.get('limit') || 20) }) });
   });
   return asked;
 }
-module.exports = { REPO, serve, mockOL };
+module.exports = { REPO, serve, mockOL, recording };

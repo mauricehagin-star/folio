@@ -128,7 +128,14 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet #why'); await W(400); const o = await order();
       const want = k === 'library' ? 'rerank' : 'readb,saveb';
       if(!(o.head === 0 && o.act === 1 && o.rows === 1 && o.why > o.act && o.jac > o.why && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
-    check(`R2 ${w}x${h}: actions sit between the head and Why you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
+    check(`R2 ${w}x${h}: actions sit between the head and Why it's for you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
+
+  /* ---------- the kicker over the reasons, card back and sheet ---------- */
+  for(const w of [390, 320]) for(const th of ['dark', 'light']){ await size(w, 568); await reset(); await page.evaluate(t => setTheme(t), th);
+    const k = await page.evaluate(() => { const one = e => { const r = document.createRange(); r.selectNodeContents(e); const q = r.getClientRects(), box = e.parentElement.getBoundingClientRect(); return [e.textContent, q.length, q[0].right <= box.right + .5 && e.scrollWidth <= e.clientWidth + 1]; };
+      const back = one(document.querySelector('.deck .card:last-child .whyk')); openSheet(BY.circe); return { back, sheet: one(document.querySelector('.sheet #why').previousElementSibling), old: /\bwhy you\b/i.test(document.body.textContent) }; });
+    check(`${w} ${th}: "Why it's for you" on one line, on the card back and the sheet`, k.back[0] === "Why it's for you" && k.sheet[0] === "Why it's for you" && k.back[1] === 1 && k.sheet[1] === 1 && k.sheet[2] && !k.old, JSON.stringify(k)); }
+  await page.evaluate(() => setTheme('dark'));
 
   /* ---------- C22 toasts keep off the buttons ---------- */
   const LONG = 'The Curious Incident… lands at #12 of 134. Your shelf is in order.', SHORT = "That's four. Tap one to take it off first.";

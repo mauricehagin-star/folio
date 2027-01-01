@@ -30,7 +30,8 @@ const CHECKS = [];
   const nojump = (a, b, skip) => a.filter(x => !skip.includes(x)).join() === b.filter(x => !skip.includes(x)).join();
 
   /* ---------- 1. what an older install brings ---------- */
-  const D = Date.UTC(2026, 11, 30, 12), old = (ids, meta, x = {}) => { const o = { view: 'main', tab: 'saved', nsOrdered: true, tiers: { loved: LOVED, fine: [], nope: [] }, saved: ids, savedMeta: meta, lastVisit: '2026-12-31', askSeen: ['offhours', 'tool', 'when'], ...x }; return o; };
+  const TODAY = await page.evaluate(() => todayKey());   // or the new day's welcome stands in front of the tab
+  const D = Date.UTC(2026, 11, 30, 12), old = (ids, meta, x = {}) => { const o = { view: 'main', tab: 'saved', nsOrdered: true, tiers: { loved: LOVED, fine: [], nope: [] }, saved: ids, savedMeta: meta, lastVisit: TODAY, askSeen: ['offhours', 'tool', 'when'], ...x }; return o; };
   const m = (h, how = 'For you') => ({ d: D + h * 36e5, m: how });
   // swipes and the shop go on top, newest first; an import goes underneath
   const plain = { circe: m(5), piranesi: m(4, 'the shop'), stoner: m(3, 'Mystery'), 'the-road': m(2, 'your list'), 'the-shining': m(6, 'your shelf photo') };

@@ -806,6 +806,11 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .photosheet .inner{text-align:center; padding-bottom:28px}
 .photosheet h2{font-size:21px; margin:8px 24px 6px}
 .photosheet p{font-size:14px}
+.photosheet p + p{margin-top:8px}
+.photopick{cursor:pointer; margin-top:18px}
+#morephoto{text-align:center; padding-bottom:18px}
+#morephoto .photopick{margin-top:6px; display:block}
+#morephoto p{font-size:13.5px}
 
 /* ---------- the barcode scanner ---------- */
 .scansheet .inner{text-align:center}
@@ -817,6 +822,11 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 #scansay{font-size:14px; margin:12px 0}
 #scancount{font-size:13px; margin-top:12px}
 .scansheet .rowb.trow{border-bottom:0}
+.scansheet #scanq{width:100%}
+.scansheet #scanres{padding:10px 0 4px; text-align:left}
+.scansheet #scanres .rowb{width:100%; text-align:left}
+.scansheet #scanres .t, .scansheet #scanres .sub{display:block}
+.scansheet #scanres p{font-size:13.5px; text-align:center; padding:6px 0}
 .scanacts{display:flex; flex-wrap:wrap; gap:9px; margin-top:6px}
 .scanacts .btn{flex:1 1 42%}
 .scanacts .btn[data-k="skip"], .scanacts .btn[data-k="own"]{flex-basis:100%}

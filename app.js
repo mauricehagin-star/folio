@@ -2111,7 +2111,7 @@ function rankResults(books, q){
   const ql = q.toLowerCase().trim();
   const sc = b => {
     const t = (b.title || "").toLowerCase();
-    const m = t === ql ? 4 : t.startsWith(ql) ? 3 : t.includes(ql) ? 1.5 : 0;
+    const m = t === ql ? 4 : t.startsWith(ql) ? 3 : t.includes(ql) ? 1.5 : t.length > 5 && ql.startsWith(t + " ") ? 2.5 : 0;   // the last: a title with its author typed after
     return m + Math.log10((b.ratings_count || 0) + 1) * 0.8;
   };
   return books.map(b => [sc(b), b]).sort((a, z) => z[0] - a[0]).slice(0, 8).map(x => x[1]);
@@ -2689,6 +2689,7 @@ function triageSheet(opts){
         <button class="chip" id="readall" aria-pressed="false">Read it</button><button class="chip" id="wantall" aria-pressed="false">Want to</button></div>
       <div class="rows" id="found"></div>
       <p class="muted" id="missline"></p>
+      <div id="morephoto"></div>
     </div>
     <div class="sheetfoot" hidden><p class="muted" id="applyhint"></p><button class="btn" id="applyb"></button></div>`;
   const items = [], $ = q => d.querySelector(q), found = $("#found");
@@ -2736,9 +2737,11 @@ function triageSheet(opts){
     d, get live(){ return d.isConnected; }, has: id => items.some(it => it.id === id), count: () => items.length, titles: () => items.map(it => BY[it.id].title),
     title: t => { $("h2").textContent = t; },
     miss: t => { $("#missline").textContent = t; },
+    more: got => { const at = $("#morephoto"); at.innerHTML = ""; if(got) photoPick(at, "Add another photo", "ghost", got); },
     add(it){
       const b = BY[it.id];
       if(!b || this.has(it.id)) return;
+      if(items.some(x => fpOf(BY[x.id]) === fpOf(b))){ drop([it]); return; }   // the same book under another record
       const read = readSet().has(it.id), dn = !read && (S.dnf || []).includes(it.id);
       it.already = read ? "You've read this one." : "";
       it.own = !!S.owned[it.id] || !!opts.own;
@@ -2956,10 +2959,10 @@ async function confirmList(lines, afterApply){
 }
 
 /* ---------- shelf photo / screenshot import: on-device OCR (vendored tesseract.js) ----------
-   Spines run sideways, so the photo is read upright and turned both ways; the way (or ways)
-   that yields real words is read again in other light, which picks up what the first
-   look dropped. What comes back is a cloud of words with places, not lines of text: books
-   are found by asking which titles have all their words sitting together. */
+   A picture is either flat (a screenshot, a cover, a pile) and read as it is, or a bookcase,
+   and then every spine is found, stood up straight and read by itself. What comes back is a
+   cloud of words with places, not lines of text: books are found by asking which titles have
+   all their words sitting together. */
 let tessP = null;
 function loadTesseract(){
   return tessP ??= new Promise((res, rej) => {
@@ -2971,29 +2974,201 @@ function loadTesseract(){
     document.head.appendChild(s);
   });
 }
-const PHOTO_W = 1600;   // long side, in pixels: enough for small spines, quick on a phone
+const PHOTO_W = 1600;   // long side for the first look at the whole picture
+const SHELF_W = 2600;   // and for reading spines: small type has to keep its pixels
 async function loadPhoto(file){
   const url = URL.createObjectURL(file);
   try { const im = new Image(); im.src = url; await im.decode(); return im; }
   finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
-function turned(im, deg){
-  const k = Math.min(1, PHOTO_W / Math.max(im.naturalWidth, im.naturalHeight));
-  const w = Math.round(im.naturalWidth * k), h = Math.round(im.naturalHeight * k), side = deg % 180 !== 0;
-  const c = document.createElement("canvas"); c.width = side ? h : w; c.height = side ? w : h;
-  const g = c.getContext("2d"); g.imageSmoothingQuality = "high";
-  g.translate(c.width / 2, c.height / 2); g.rotate(deg * Math.PI / 180); g.drawImage(im, -w / 2, -h / 2, w, h);
+const breath = () => new Promise(r => setTimeout(r));   // let the sheet paint between the heavy steps
+function blank(w, h, paint){
+  const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h));
+  const g = c.getContext("2d", { willReadFrequently: true }); g.imageSmoothingQuality = "high";
+  if(paint){ g.fillStyle = paint; g.fillRect(0, 0, c.width, c.height); }
+  return [c, g];
+}
+function fitted(im, side){
+  const w = im.naturalWidth || im.width, h = im.naturalHeight || im.height, k = Math.min(1, side / Math.max(w, h));
+  const [c, g] = blank(w * k, h * k); g.drawImage(im, 0, 0, c.width, c.height);
   return c;
 }
 /* The same picture in one color of light. Red on black and white on orange vanish in gray and stand out here. */
 function oneColor(c, ch){
-  const o = document.createElement("canvas"); o.width = c.width; o.height = c.height;
-  const g = o.getContext("2d"), px = c.getContext("2d").getImageData(0, 0, c.width, c.height), a = px.data;
+  const [o, g] = blank(c.width, c.height), px = c.getContext("2d").getImageData(0, 0, c.width, c.height), a = px.data;
   for(let i = 0; i < a.length; i += 4) a[i] = a[i + 1] = a[i + 2] = a[i + ch];
   g.putImageData(px, 0, 0);
   return o;
 }
-const MORE_LOOKS = [[1, "11", "2"], [-1, "11", "0"], [-1, "6", "0"]];   // [color or -1 for all, page model, threshold]
+
+/* ---- finding the spines ---- A shelf is photographed from where someone stands: two or three
+   rows in the frame, every spine at its own slant. So: find the rows, measure which way the
+   books lean along each one, stand them all up straight, and cut between them. Each spine is
+   then read on its own, at full size. */
+const LEAN = 30;   // degrees either way
+/* A small gray copy to measure on. */
+function survey(c){
+  const s = fitted(c, 1100), w = s.width, h = s.height, a = s.getContext("2d").getImageData(0, 0, w, h).data, G = new Float32Array(w * h);
+  for(let i = 0; i < G.length; i++) G[i] = .3 * a[4 * i] + .59 * a[4 * i + 1] + .11 * a[4 * i + 2];
+  return { G, w, h, k: w / c.width };
+}
+/* Rows of books are full of upright edges; the boards and gaps between them have next to none. */
+function shelfRows({ G, w, h }){
+  const row = new Float32Array(h);
+  for(let y = 1; y < h - 1; y++){
+    let n = 0;
+    for(let x = 1; x < w - 1; x++){ const i = y * w + x, d = Math.abs(G[i + 1] - G[i - 1]); if(d > 24 && d > .9 * Math.abs(G[i + w] - G[i - w])) n++; }
+    row[y] = n / w;
+  }
+  const R = Math.round(h / 60), busy = row.map((_, y) => { const l = row.subarray(Math.max(0, y - R), y + R + 1); return l.reduce((s, v) => s + v, 0) / l.length; });
+  const cut = [...busy].sort((a, b) => b - a)[Math.round(h * .1)] * .4, out = [];
+  if(cut < .012) return [];   // a wall, a table, a blurred shot
+  for(let y = 0, from = -1; y <= h; y++){
+    const on = y < h && busy[y] > cut;
+    if(on && from < 0) from = y;
+    if(!on && from >= 0){ if(y - from > h * .15){ const pad = (y - from) * .1; out.push([Math.max(0, from - pad), Math.min(h, y + pad)]); } from = -1; }
+  }
+  return out;
+}
+/* Degrees of lean at points along a row. Every edge votes for the line it would belong to; at
+   the true slant the votes pile up. Neighbors lean nearly alike, which settles the doubtful ones. */
+function leanAlong({ G, w, h }, y0, y1){
+  const yc = (y0 + y1) / 2, NB = 2 * LEAN + 1, tan = Array.from({ length: NB }, (_, t) => Math.tan((t - LEAN) * Math.PI / 180)), H = tan.map(() => new Float32Array(w));
+  for(let y = Math.max(1, Math.round(y0)); y < Math.min(h - 1, y1); y++) for(let x = 1; x < w - 1; x++){
+    const i = y * w + x, gx = G[i + 1] - G[i - 1], gy = G[i + w] - G[i - w], m = Math.hypot(gx, gy);
+    if(m < 20 || Math.abs(gy) > Math.abs(gx) * .7) continue;
+    const c = Math.round(-Math.atan(gy / gx) * 180 / Math.PI) + LEAN;
+    for(let t = Math.max(0, c - 4); t <= Math.min(NB - 1, c + 4); t++){ const u = Math.round(x - (y - yc) * tan[t]); if(u >= 0 && u < w) H[t][u] += Math.min(m, 80); }
+  }
+  const N = 28, win = w / 14, fit = Array.from({ length: N + 1 }, (_, j) => {
+    const r = H.map(l => l.subarray(Math.max(0, j * w / N - win), j * w / N + win).reduce((s, v) => s + v * v, 0)), top = Math.max(...r) || 1;
+    return r.map(v => v / top);
+  });
+  let cost = fit[0]; const from = [];
+  for(let j = 1; j <= N; j++){
+    const now = [], via = [];
+    for(let t = 0; t < NB; t++){
+      let b = t, v = -1e9;
+      for(let q = Math.max(0, t - 7); q <= Math.min(NB - 1, t + 7); q++){ const s = cost[q] - .045 * Math.abs(q - t); if(s > v){ v = s; b = q; } }
+      now.push(v + fit[j][t]); via.push(b);
+    }
+    cost = now; from.push(via);
+  }
+  const path = [cost.indexOf(Math.max(...cost))];
+  for(let j = N; j > 0; j--) path.unshift(from[j - 1][path[0]]);
+  return path.map(t => t - LEAN);
+}
+/* One row of the photo with every book stood upright. */
+function straighten(c, y0, y1, lean){
+  const w = c.width, [o, g] = blank(w, y1 - y0), H = o.height, px = new ImageData(w, H), d = px.data, N = lean.length - 1, yc = (y0 + y1) / 2;
+  const top = Math.max(0, Math.round(y0)), a = c.getContext("2d").getImageData(0, top, w, Math.min(H, c.height - top)).data, rows = a.length / 4 / w;
+  const tan = Float32Array.from({ length: w }, (_, x) => { const p = x / w * N, i = Math.min(N - 1, Math.floor(p)); return Math.tan((lean[i] + (lean[i + 1] - lean[i]) * (p - i)) * Math.PI / 180); });
+  for(let y = 0; y < H; y++) for(let x = 0; x < w; x++){
+    const q = (y * w + x) * 4, sx = x + (y + y0 - yc) * tan[x], ix = Math.floor(sx), f = sx - ix, p = (Math.min(y, rows - 1) * w + ix) * 4, out = ix < 0 || ix >= w - 1;
+    for(let k = 0; k < 3; k++) d[q + k] = out ? 255 : a[p + k] * (1 - f) + a[p + 4 + k] * f;
+    d[q + 3] = 255;
+  }
+  g.putImageData(px, 0, 0);
+  return o;
+}
+/* Where one book stops and the next starts: the light changes the same way for most of the
+   height. Letters change it back and forth, so they don't count. */
+function spineStrips(row){
+  const s = fitted(row, 1300), w = s.width, h = s.height, a = s.getContext("2d").getImageData(0, 0, w, h).data, B = new Float32Array(w), BLOCKS = 14;
+  for(let j = 0; j < BLOCKS; j++){
+    const y0 = Math.round(j * h / BLOCKS), n = Math.round((j + 1) * h / BLOCKS) - y0;
+    for(let ch = 0; ch < 3; ch++) for(let x = 2; x < w - 2; x++){
+      let t = 0, all = 0;
+      for(let y = y0; y < y0 + n; y++){ const i = (y * w + x) * 4 + ch, d = (a[i + 4] + a[i + 8] - a[i - 4] - a[i - 8]) / 2; t += Math.max(-40, Math.min(40, d)); all += Math.abs(d); }
+      t = Math.abs(t) / n; if(t > 7 && t > .6 * all / n) B[x] += Math.min(1, t / 14) / BLOCKS / 3;
+    }
+  }
+  const sum = B.map((v, x) => v + .6 * ((B[x - 1] || 0) + (B[x + 1] || 0))), R = Math.max(4, Math.round(w * .006)), slim = w * .013, edges = [];
+  for(let x = 2; x < w - 2; x++){
+    if(sum[x] <= .5 || sum.subarray(Math.max(0, x - R), x + R + 1).some((v, j) => v > sum[x])) continue;
+    const last = edges[edges.length - 1];
+    if(last !== undefined && x - last < slim){ if(sum[x] > sum[last]) edges[edges.length - 1] = x; } else edges.push(x);
+  }
+  const xs = [0, ...edges, w].map(x => x / (w / row.width));
+  return xs.slice(1).map((b, i) => [xs[i], b]).filter(([a, b]) => b - a >= slim / (w / row.width));
+}
+/* One spine laid on its side, top edge at the left, about STRIP_H tall. */
+const STRIP_H = 100;
+function layFlat(row, [a, b]){
+  const p = Math.min(8, (b - a) * .06); a = Math.max(0, a - p); b = Math.min(row.width, b + p);
+  const k = Math.min(2, STRIP_H / (b - a)), [c, g] = blank(row.height * k, (b - a) * k);
+  g.setTransform(0, -k, k, 0, 0, b * k); g.drawImage(row, 0, 0);
+  return { c, k, b };
+}
+/* Just the letters, dark on white, whatever colors they were printed in: how far each pixel is
+   from the color of the spine around it, minus every piece that can't be a letter (the edges of
+   the book, shadows, specks). n says how many pieces are left. */
+function inkOf(c){
+  const W = c.width, H = c.height, px = c.getContext("2d").getImageData(0, 0, W, H), d = px.data, D = new Float32Array(W * H), cell = Math.max(8, Math.round(H * .16)), rad = .55 * H;
+  const in0 = Math.round(H * .1), in1 = Math.round(H * .9);
+  for(let x0 = 0; x0 < W; x0 += cell){
+    const x1 = Math.min(W, x0 + cell), a = Math.max(0, Math.round((x0 + x1) / 2 - rad)), b = Math.min(W, (x0 + x1) / 2 + rad), hist = [0, 1, 2].map(() => new Uint32Array(64)), far = new Uint32Array(128);
+    let n = 0;
+    for(let y = in0; y < in1; y += 2) for(let x = a; x < b; x += 2){ const i = (y * W + x) * 4; for(let k = 0; k < 3; k++) hist[k][d[i + k] >> 2]++; n++; }
+    const [mr, mg, mb] = hist.map(l => { let s = 0, i = 0; while(i < 63 && (s += l[i]) * 2 < n) i++; return i * 4 + 2; });
+    const off = i => { const r = d[i] - mr, g = d[i + 1] - mg, b = d[i + 2] - mb; return Math.sqrt((r * r + g * g + b * b) / 3 + Math.max(r * r, g * g, b * b) / 2); };
+    for(let y = in0; y < in1; y += 2) for(let x = a; x < b; x += 2) far[Math.min(127, off((y * W + x) * 4) >> 1)]++;
+    let s = 0, i = 127; while(i > 0 && (s += far[i]) <= n * .05) i--;
+    const ref = Math.max(34, i * 2);
+    for(let y = 0; y < H; y++) for(let x = x0; x < x1; x++) D[y * W + x] = Math.min(1, off((y * W + x) * 4) / ref);
+  }
+  const on = Uint8Array.from(D, v => v > .42 ? 1 : 0), q = new Int32Array(W * H), near = new Uint8Array(W * H);   // on: 1 unseen, 2 a letter, 3 not one
+  let letters = 0;
+  for(let s = 0; s < on.length; s++){
+    if(on[s] !== 1) continue;
+    let n = 1, x0 = W, x1 = 0, y0 = H, y1 = 0; q[0] = s; on[s] = 2;
+    for(let i = 0; i < n; i++){
+      const x = q[i] % W, y = (q[i] - x) / W;
+      if(x < x0) x0 = x; if(x > x1) x1 = x; if(y < y0) y0 = y; if(y > y1) y1 = y;
+      for(let Y = Math.max(0, y - 1); Y <= Math.min(H - 1, y + 1); Y++) for(let X = Math.max(0, x - 1); X <= Math.min(W - 1, x + 1); X++) if(on[Y * W + X] === 1){ on[Y * W + X] = 2; q[n++] = Y * W + X; }
+    }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, edge = y0 <= 1 || y1 >= H - 2;
+    if(n < H * .06 || h > H * .93 || h < H * .03 || w > H * 2.6 || w > h * 14 || edge && (w > H * .5 || h < H * .25)) for(let i = 0; i < n; i++) on[q[i]] = 3;
+    else {
+      if(h > H * .07) letters++;
+      for(let i = 0; i < n; i++){ const x = q[i] % W, y = (q[i] - x) / W; for(let Y = Math.max(0, y - 2); Y <= Math.min(H - 1, y + 2); Y++) for(let X = Math.max(0, x - 2); X <= Math.min(W - 1, x + 2); X++) near[Y * W + X] = 1; }
+    }
+  }
+  for(let i = 0; i < on.length; i++) d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = near[i] && on[i] !== 3 ? 255 - 255 * Math.max(0, Math.min(1, (D[i] - .2) / .5)) : 255;
+  const [o, g] = blank(W, H); g.putImageData(px, 0, 0);
+  return { c: o, n: letters };
+}
+/* What's left of the slant: lines that still climb, and letters that lean. Both show as the
+   angle where the ink falls into the sharpest rows and columns. */
+function squareUp(ink){
+  const W = ink.width, H = ink.height, d = ink.getContext("2d").getImageData(0, 0, W, H).data, xs = [], ys = [];
+  for(let y = 0; y < H; y += 2) for(let x = 0; x < W; x++) if(d[(y * W + x) * 4] < 110){ xs.push(x); ys.push(y); }
+  const best = (list, span, at) => {
+    let top = -1, pick = 0;
+    for(const v of list){
+      const h = new Uint32Array(span); for(let i = 0; i < xs.length; i++) h[Math.max(0, Math.min(span - 1, Math.round(at(xs[i], ys[i], v))))]++;
+      const s = h.reduce((t, n) => t + n * n, 0) * (1 - Math.abs(v) * .2); if(s > top){ top = s; pick = v; }
+    }
+    return pick;
+  };
+  const steps = (n, by) => Array.from({ length: 2 * n + 1 }, (_, i) => (i - n) * by);
+  const rise = best(steps(10, .01), 2 * H, (x, y, v) => y - v * (x - W / 2) + H / 2);
+  const slant = best(steps(10, .05), W + 2 * H, (x, y, v) => x + v * (y - rise * (x - W / 2) - H / 2) + H);
+  return { rise, slant };
+}
+function squared(c, { rise, slant }){
+  const W = c.width, H = c.height, m = Math.round(H * .12), mx = m + Math.ceil(Math.abs(slant) * H / 2), [o, g] = blank(W + 2 * mx, H + 2 * m, "#fff");
+  g.setTransform(1 - slant * rise, -rise, slant, 1, mx + slant * (rise * W / 2 - H / 2), m + rise * W / 2); g.drawImage(c, 0, 0);
+  /* back from a point in the squared picture to one on the strip */
+  const back = (x, y) => { const Y = y - m, X = x - mx - slant * (Y - H / 2); return [X, Y + rise * (X - W / 2)]; };
+  return { c: o, back };
+}
+function quarterTurn(c, deg, k = 1){
+  const side = deg % 180, w = c.width * k, h = c.height * k, [o, g] = blank(side ? h : w, side ? w : h, "#fff");
+  g.translate(o.width / 2, o.height / 2); g.rotate(deg * Math.PI / 180); g.drawImage(c, -w / 2, -h / 2, w, h);
+  return o;
+}
+const halfTurn = c => quarterTurn(c, 180);
 /* Every word on our own shelves, titles and authors: what tells reading from noise. */
 let LEX_N = 0, LEX = new Set(), LEX_NAMES = new Set();
 function lexicon(){
@@ -3005,7 +3180,7 @@ function lexicon(){
   return LEX;
 }
 /* One pass's words: {n, raw, c, x0, x1, y, h, line}. Anything the reader was unsure of goes here. */
-let LINE_NO = 0;
+let LINE_NO = 0, STRIP_NO = 0;
 function passWords(data){
   const out = [];
   for(const b of data.blocks || []) for(const p of b.paragraphs) for(const l of p.lines){
@@ -3013,39 +3188,83 @@ function passWords(data){
     for(const w of l.words){
       const { x0, x1, y0, y1 } = w.bbox;
       if(w.confidence < 20 || x1 - x0 < 4) continue;
-      plain(w.text).split(" ").forEach(n => { if(n.length > 1 || /\d/.test(n)) out.push({ n, raw: w.text, c: w.confidence, x0, x1, y: (y0 + y1) / 2, h: y1 - y0, line: LINE_NO }); });
+      plain(w.text.replace(UNQUOTE, "")).split(" ").forEach(n => { if(n.length > 1 || /\d/.test(n)) out.push({ n, raw: w.text, c: w.confidence, x0, x1, y: (y0 + y1) / 2, h: y1 - y0, line: LINE_NO }); });
     }
   }
   return out;
 }
+const FLAT_WORTH = 30;   // letters of real words, surely read, before a picture counts as upright
+/* After the clean ink at its own size: bigger, then as photographed in red light and green. [color or -1 for the ink, page model, threshold, zoom] */
+const SPINE_LOOKS = [[-1, "11", "0", 1.5], [0, "6", "2"], [1, "11", "0"]];
 const wordWorth = ws => ws.reduce((s, w) => s + (w.c >= 75 && w.n.length > 2 && lexicon().has(w.n) ? w.n.length : 0), 0);
-/* The photo's words, as one list per way of holding it that turned out to say something. */
-async function ocrPhoto(im, onStep){
+const surely = ws => wordWorth(ws) + ws.reduce((s, w) => s + (w.c >= 75 && w.n.length > 3 ? w.n.length * w.c / 300 : 0), 0);   // names and odd titles count too, for which way is up
+const MORE_LOOKS = [[1, "11", "2"], [-1, "11", "0"], [-1, "6", "0"]];   // [color or -1 for all, page model, threshold]
+/* The photo's words, as one list per way of holding it that turned out to say something:
+   {deg, words}. Upright is the picture as it is, a screenshot or a cover; 270 is a row of spines
+   read top to bottom, 90 bottom to top, each in the row's own measure (x along the spine, y
+   across the shelf). One worker, one piece at a time, so a phone keeps breathing. */
+async function ocrPhoto(im, onStep, live = () => true){
   const T = await loadTesseract(), V = new URL("vendor", location.href).href;
-  let step = 0, STEPS = 3 + MORE_LOOKS.length;
-  const worker = await T.createWorker("eng", 1, {
-    workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang",
-    logger: m => { if(m.status === "recognizing text") onStep(Math.min(1, (step + m.progress) / STEPS)); },
-  });
+  let done = 0, todo = 1, shown = 0;
+  const worker = await T.createWorker("eng", 1, { workerPath: V + "/worker.min.js", corePath: V, langPath: V + "/lang" });
+  const tick = () => { done++; shown = Math.max(shown, Math.min(1, done / todo)); onStep(shown); };
   const read = async (c, psm, how) => {
     await worker.setParameters({ tessedit_pageseg_mode: psm, thresholding_method: how, debug_file: "/dev/null" });
     const { data } = await worker.recognize(c, {}, { text: false, blocks: true });
-    step++;
     return passWords(data);
   };
+  const looks = async (way, c) => { for(const [ch, psm, how] of MORE_LOOKS){ way.words.push(...await read(ch < 0 ? c : oneColor(c, ch), psm, how)); tick(); } return way; };
   try {
-    const ways = [];
-    for(const deg of [0, 270, 90]){
-      const c = turned(im, deg), words = await read(c, "11", "2");   // sparse text, local threshold: spines of every color
-      ways.push({ deg, c, words, worth: wordWorth(words) });
+    todo = 40;   // a guess, until the spines are counted
+    const whole = fitted(im, PHOTO_W), view = deg => deg ? quarterTurn(whole, deg) : whole, flat = async deg => ({ deg, flat: true, words: await read(view(deg), "11", "2") });   // sparse text, local threshold: print of every color
+    const ways = [], up = await flat(0), straight = wordWorth(up.words); tick();
+    let sides = 0;
+    if(straight >= 12) for(const deg of [270, 90]){ sides += wordWorth((await flat(deg)).words); tick(); }
+    if(straight >= FLAT_WORTH && sides < straight * .4){ todo = done + MORE_LOOKS.length; return [await looks(up, whole)]; }   // a list, a cover or a pile: nothing here stands on a shelf
+    if(straight >= 12 && straight >= sides * .4) ways.push(await looks(up, whole));
+    const photo = fitted(im, SHELF_W), map = survey(photo), rows = [];
+    for(const [y0, y1] of shelfRows(map)){
+      await breath();
+      const row = straighten(photo, y0 / map.k, y1 / map.k, leanAlong(map, y0, y1));
+      rows.push({ row, strips: spineStrips(row) });
     }
-    const top = Math.max(...ways.map(w => w.worth)), keep = ways.filter(w => w.worth >= 6 && w.worth >= top * .4);
-    STEPS = 3 + keep.length * MORE_LOOKS.length;
-    for(const w of keep){
-      for(const [ch, psm, how] of MORE_LOOKS) w.words.push(...await read(ch < 0 ? w.c : oneColor(w.c, ch), psm, how));
-      w.worth = wordWorth(w.words); w.c = null;
+    todo = done + rows.reduce((s, r) => s + r.strips.length, 0);
+    for(const { row, strips } of rows){
+      const down = { deg: 270, words: [] }, rise = { deg: 90, words: [] };
+      for(const strip of strips){
+        if(!live()) return [];
+        await breath();
+        const { c, k, b } = layFlat(row, strip), ink = inkOf(c);
+        if(ink.n >= 4){
+          STRIP_NO++;
+          const sq = squareUp(ink.c), clean = squared(ink.c, sq), W = clean.c.width, H = clean.c.height, id = STRIP_NO;
+          // words come back in the strip's measure; put them where they are in the row
+          const place = (ws, turned) => ws.map(w => {
+            const mid = (w.x0 + w.x1) / 2, [x, y] = clean.back(turned ? W - mid : mid, turned ? H - w.y : w.y), half = (w.x1 - w.x0) / 2, X = (turned ? -x : x) / k, U = b - y / k;
+            return { ...w, x0: X - half / k, x1: X + half / k, y: turned ? U : -U, h: w.h / k, strip: id };
+          });
+          const a = await read(clean.c, "11", "0"), z = await read(halfTurn(clean.c), "11", "0"), turned = surely(z) > surely(a), way = turned ? rise : down;
+          way.words.push(...place(turned ? z : a, turned));
+          const real = squared(c, sq).c, seen = turned ? halfTurn(real) : real;
+          const sharp = turned ? halfTurn(clean.c) : clean.c;
+          const mute = ![...a, ...z].some(w => w.c >= 60 && w.n.length > 2);   // not a word either way up: one more try, in color, and on
+          for(const [ch, psm, how, zoom = 1] of mute ? SPINE_LOOKS.slice(1, 2) : SPINE_LOOKS){
+            const src = ch < 0 ? sharp : oneColor(seen, ch), ws = await read(zoom === 1 ? src : quarterTurn(src, 0, zoom), psm, how);
+            way.words.push(...place(ws.map(w => ({ ...w, x0: w.x0 / zoom, x1: w.x1 / zoom, y: w.y / zoom, h: w.h / zoom })), turned));
+          }
+          // a thick book may carry a name straight across its spine
+          if(b - strip[0] > row.width * .03){
+            const over = await read(quarterTurn(c, 90, 1.5), "6", "2");
+            way.words.push(...over.filter(w => w.c >= 60).map(w => { const x = w.y / 1.5 / k, h = w.h / 1.5 / k, X = turned ? -x : x, U = strip[0] + (w.x0 + w.x1) / 3 / k; return { ...w, x0: X - h / 2, x1: X + h / 2, y: turned ? U : -U, h, strip: id, across: true }; }));
+          }
+        }
+        tick();
+      }
+      for(const w of [down, rise]) if(wordWorth(w.words) >= 6) ways.push(w);
     }
-    return keep.sort((a, z) => z.worth - a.worth).map(({ deg, words }) => ({ deg, words }));
+    if(!ways.length) for(const deg of [270, 90, 180]){ const w = await flat(deg); tick(); if(wordWorth(w.words) >= 6) ways.push(await looks(w, view(deg))); }   // no shelf we could find: the whole picture, every way up
+    if(!ways.length && straight >= 6) ways.push(await looks(up, whole));
+    return ways.sort((a, z) => wordWorth(z.words) - wordWorth(a.words));
   } finally { worker.terminate(); }
 }
 
@@ -3059,44 +3278,82 @@ function alike(t, n){
   const slack = t.length >= 8 ? 2 : t.length >= 5 ? 1 : 0;
   return slack > 0 && Math.abs(t.length - n.length) <= slack && editDist(t, n) <= slack;
 }
-const spineTitle = t => plain(String(t).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")).split(" ").filter(Boolean);
-const beside = (a, b, k) => Math.abs(a.y - b.y) <= k * Math.max(a.h, b.h);
-const overlaps = (a, b) => Math.abs(a.y - b.y) < (a.h + b.h) / 3 && a.x0 < b.x1 && b.x0 < a.x1;
+const UNQUOTE = /['\u2019](?=\p{L})/gu;   // "don't" is one word on both sides of the match
+const spineTitle = t => plain(String(t).split(":")[0].replace(/\s*\([^)]*\)\s*$/, "").replace(UNQUOTE, "")).split(" ").filter(Boolean);
+const level = (a, b, k) => Math.abs(a.y - b.y) <= k * Math.max(a.h, b.h);
+const beside = (a, b, k) => a.strip && a.strip === b.strip || level(a, b, k);   // a strip is one spine, or nearly always
+const overlaps = (a, b) => a === b || Math.abs(a.y - b.y) < (a.h + b.h) / 3 && a.x0 < b.x1 && b.x0 < a.x1;
+/* Several looks at one line of print are one row: gives every word its .row. */
+function findRows(words){
+  const lines = new Map(), strips = new Map();
+  words.forEach(w => lines.set(w.line, [...(lines.get(w.line) || []), w]));
+  for(const l of lines.values()){
+    if(!l[0].strip || l[0].across){ l.forEach(w => { w.row = "l" + w.line; }); continue; }
+    const mid = a => [...a].sort((x, z) => x - z)[a.length >> 1], y = mid(l.map(w => w.y)), h = mid(l.map(w => w.h)), on = strips.get(l[0].strip) || [];
+    let r = on.find(r => Math.abs(r.y - y) < .45 * Math.min(r.h, h) + .1 * Math.max(r.h, h));
+    if(!r) on.push(r = { id: "r" + l[0].line, y, h });
+    l.forEach(w => { w.row = r.id; }); strips.set(l[0].strip, on);
+  }
+  return words;
+}
+const sameSpot = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > .35 * Math.min(a.x1 - a.x0, b.x1 - b.x0);
+/* Each row once: its best reading, with what the other looks saw in the gaps. */
+function bestRows(words){
+  const by = new Map(), worth = l => l.reduce((s, w) => s + (w.c >= 60 ? w.c * w.n.length * (lexicon().has(w.n) ? 1 : .4) : 0), 0);
+  words.forEach(w => { const r = by.get(w.row) || new Map(); r.set(w.line, [...(r.get(w.line) || []), w]); by.set(w.row, r); });
+  return [...by.values()].map(r => {
+    const won = [];
+    for(const l of [...r.values()].sort((a, z) => worth(z) - worth(a))) won.push(...l.filter(w => !won.some(x => sameSpot(x, w))));
+    return won.sort((a, z) => a.x0 - z.x0);
+  });
+}
 /* Are this book's words here, together, on one spine? The words of the title have to sit side
-   by side in about one size, with the author's surname next to them. A title without its author
-   only counts when it's all there, on its own, and says something: "The Body" is several books. */
+   by side in about one size, with the author's surname next to them. One word of the title may
+   be lost if the author's whole name is there. A title without its author only counts when it's
+   all there, on its own, and says something: "The Body" is several books. */
 function spineMatch(book, words, find = t => words.filter(w => alike(t, w.n))){
-  const T = spineTitle(book.title), C = T.filter(t => !SMALL_WORDS.has(t));
+  const T = spineTitle(book.title), at = T.map((t, i) => i).filter(i => !SMALL_WORDS.has(T[i])), C = at.map(i => T[i]);
   if(!C.length) return null;
-  const occ = C.map(find), gone = occ.filter(o => !o.length).length;
-  if(gone > (C.length > 3 ? 1 : 0)) return null;
-  const by = plain(book.author).split(" ").filter(x => !/^(?:jr|sr|phd|md|ii|iii)$/.test(x)), last = by[by.length - 1] || "";
-  const names = last.length > 2 ? find(last) : [];
-  const seen = occ.filter(o => o.length).sort((a, z) => a.length - z.length), lead = seen.shift();
+  const run = (...l) => { const t = l.join(""); return l.every(Boolean) && t.length > 4 ? find(t).filter(w => Math.abs(w.n.length - t.length) < 2) : []; };   // two words read as one: the gap got lost
+  const part = t => t.length > 8 ? words.filter(w => w.strip && w.n.length > 6 && t.startsWith(w.n)) : [];   // the rest is behind a band or a neighbor
+  if(plain(book.author).split(" ").every(x => T.includes(x))) return null;   // a record with the title for an author
+  const occ = at.map(i => { const l = find(T[i]); return l.length ? l : [...run(T[i - 1], T[i]), ...run(T[i], T[i + 1]), ...part(T[i])]; });
+  const may = C.length > 2 ? Math.max(1, Math.floor(C.length / 3)) : 0;   // how many words may be lost, if the author is plain to see
+  if(occ.filter(o => !o.length).length > may) return null;
+  const by = plain(book.author).split(" ").filter(x => !/^(?:jr|sr|phd|md|ii|iii)$/.test(x)), last = by[by.length - 1] || "", first = by.length > 1 ? by[0] : "";
+  const names = last.length > 1 ? [...last.length > 2 ? find(last) : [], ...run(first, last)] : [];
+  const seen = occ.filter(o => o.length).sort((a, z) => a.length - z.length), size = C.join("").length;
+  const spells = (w, loose) => T.some((t, i) => w.n === t || w.n === t + T[i + 1] || loose && alike(t, w.n));
   let best = null;
-  for(const a of lead){
+  for(const lead of seen.slice(0, may ? 2 : 1)) for(const a of lead){
     const hits = [a];
-    let whole = true;
+    let gone = C.length - seen.length, end = occ[occ.length - 1] === lead;
     for(const o of seen){
-      const w = o.filter(x => !hits.some(h => overlaps(h, x)) && beside(x, a, 1.9) && Math.max(x.h, a.h) < 2.3 * Math.min(x.h, a.h)).sort((x, z) => Math.abs(x.y - a.y) - Math.abs(z.y - a.y) || z.c - x.c)[0];
-      if(!w){ whole = false; break; }
-      hits.push(w);
+      if(o === lead) continue;
+      const w = o.filter(x => (x === a || !hits.some(h => overlaps(h, x))) && beside(x, a, 1.9) && (x.row && x.row === a.row || Math.max(x.h, a.h) < 2.3 * Math.min(x.h, a.h)))
+        .sort((x, z) => (x.row === a.row && z.row === a.row ? 0 : Math.abs(x.y - a.y) - Math.abs(z.y - a.y)) || z.c - x.c)[0];
+      if(w){ hits.push(w); if(o === occ[occ.length - 1]) end = true; } else if(++gone > may) break;
     }
-    if(!whole) continue;
-    const who = names.filter(w => !hits.some(h => overlaps(h, w)) && hits.some(h => beside(h, w, 2.4))
-      && (last.length > 4 || C.length > 1 || by.length > 1 && find(by[0]).some(f => beside(f, w, 1.9))))[0];
+    if(gone > may || gone && !end) continue;   // a title that stops short is usually another title
+    const named = w => first.length > 1 && (w.n.length > last.length + 2 || find(first).some(f => f !== w && beside(f, w, 1.9)));
+    if(C.length === 1 && last && alike(C[0], last)) return null;   // a name on its own is the writer, not the book
+    const near = names.filter(w => !hits.some(h => overlaps(h, w) || h.row && h.row === w.row && sameSpot(h, w)) && hits.some(h => beside(h, w, 2.4)) && (last.length > 4 || C.length > 1 || named(w)) && (C.length > 1 || w.strip === a.strip));
+    const who = near.find(named) || near[0] || (!gone && C.length > 1 && last.length > 4 && C.includes(last) ? hits.find(h => alike(last, h.n)) : undefined);   // a title with its writer's name in it says whose it is
+    if(gone && !(who && named(who) && hits.reduce((s, h) => s + h.n.length, 0) > 8)) continue;
     if(!who){
-      if(gone || C.length < 2) continue;
-      const lines = new Set(hits.map(h => h.line)), row = words.filter(w => lines.has(w.line));
-      const exact = hits.every(h => C.includes(h.n)) && T.every(t => row.some(w => w.n === t));
-      if(!exact || lines.size > 1 || row.some(w => w.c >= 60 && !T.includes(w.n)) || hits.some(h => h.c < 75)) continue;
+      if(C.length < 2 || new Set(hits.map(h => h.row)).size > 1) continue;
+      const row = words.filter(w => w.row === a.row), long = C.length > 2 && hits.filter(h => C.includes(h.n)).length > 1 && size > 13;   // long enough to forgive a letter
+      const half = size > 10 && first.length > 3 && (find(first).some(f => beside(f, a, 2.4)) || row.some(w => w.n.startsWith(first)));   // the first name made it, the surname didn't
+      if(!T.every((t, i) => hits.some(h => h.n === t) || row.some(w => w.n === t || w.n === t + T[i + 1] || w.n === T[i - 1] + t || (long || SMALL_WORDS.has(t) && t.length > 2) && (alike(t, w.n) || w.n.length > 1 && editDist(t, w.n) < 2)))) continue;
+      if(!hits.every(h => spells(h, long)) || hits.some(h => h.c < (long ? 40 : half ? 60 : 75)) || hits.reduce((s, h) => s + h.c, 0) < 70 * hits.length) continue;
+      if(!half && row.some(w => w.c >= 60 && w.n.length > 2 && !spells(w, long) && !SMALL_WORDS.has(w.n) && !hits.some(h => sameSpot(h, w)))) continue;
     }
-    const score = (C.length - gone) * 2 + (who ? 3 : 0) + (T.length - C.length) * .1 + hits.reduce((s, h) => s + h.c, 0) / hits.length / 200;
-    if(!best || score > best.score) best = { hits, who, score };
+    const score = (C.length - gone) * 2 - gone * 1.5 + (who ? 3 : 0) + (T.length - C.length) * .1 + hits.reduce((s, h) => s + h.c, 0) / hits.length / 200;
+    if(!best || score > best.score) best = { hits, who, gone, score };
   }
   return best;
 }
-const onSpineOf = (w, m) => m.hits.some(h => beside(h, w, 1.3)) || !!m.who && overlaps(m.who, w);
+const onSpineOf = (w, m) => m.hits.some(h => level(h, w, 1.3)) || !!m.who && overlaps(m.who, w);
 /* Best evidence first, and one book to a spine: two titles can't both own the same words. */
 function settleSpines(cands, taken = []){
   const won = [];
@@ -3108,6 +3365,7 @@ function settleSpines(cands, taken = []){
   return won;
 }
 function spinesHere(words){
+  findRows(words);
   const memo = new Map(), find = t => { let v = memo.get(t); if(!v) memo.set(t, v = words.filter(w => alike(t, w.n))); return v; };
   const cands = [], shared = new Map();
   for(const b of CATALOG){
@@ -3122,9 +3380,9 @@ function spinesHere(words){
   return settleSpines(cands.filter(c => !torn.has(c)));
 }
 /* Words side by side on one line that the reader was sure of: {ws, text}. */
-function spineRuns(words, sure){
+function spineRuns(words, sure, one = "line"){
   const by = new Map();
-  words.forEach(w => by.set(w.line, [...(by.get(w.line) || []), w]));
+  words.forEach(w => by.set(w[one], [...(by.get(w[one]) || []), w]));
   const runs = [];
   for(const l of by.values()){
     let run = [];
@@ -3140,23 +3398,24 @@ function spineNames(words, taken){
   const out = [], push = (a, b, rank) => {
     if(b.n.length < 3 || taken.some(t => [...t.m.hits, t.m.who].some(h => h && (overlaps(h, a) || overlaps(h, b))))) return;
     const name = a.n + " " + b.n, old = out.find(x => x.name === name);
-    if(old){ old.rank = Math.max(old.rank, rank); old.at.push(b); } else out.push({ name, rank, at: [b] });
+    if(old){ old.rank = Math.max(old.rank, rank); old.at.push(b, a); } else out.push({ name, rank, at: [b, a] });
   };
   lexicon();
-  const known = new Set(CATALOG.map(b => { const p = plain(b.author).split(" "); return p[0] + " " + p[p.length - 1]; }));
+  const known = new Set(CATALOG.map(b => { const p = plain(b.author).split(" "); return p[0] + " " + p[p.length - 1]; })), firsts = new Set([...known].map(x => x.split(" ")[0]));
   const ok = w => w.c >= 60 && w.n.length > 1 && !SMALL_WORDS.has(w.n) && !/\d/.test(w.n);
-  const rank = (a, b) => known.has(a.n + " " + b.n) ? 9 : (LEX_NAMES.has(a.n) ? 2 : 0) + (LEX_NAMES.has(b.n) ? 1 : 0) - (LEX.has(a.n) && !LEX_NAMES.has(a.n) ? 1 : 0);
-  for(const run of spineRuns(words, 60)){
+  const rank = (a, b) => known.has(a.n + " " + b.n) ? 9 : (firsts.has(a.n) ? 4 : 0) + (LEX_NAMES.has(b.n) ? 1 : 0) + (LEX.has(b.n) && !LEX_NAMES.has(b.n) ? -2 : 0) + (a.c + b.c) / 200;
+  const rows = spineRuns(bestRows(findRows(words)).flat(), 60, "row");
+  for(const run of rows){
     const pairs = run.slice(1).map((w, i) => [run[i], w]).filter(p => p.every(ok));
-    pairs.forEach(([a, b], i) => { const r = rank(a, b); if(r === 9 || i === 0 || i === pairs.length - 1) push(a, b, r + (run.length === 2 ? 1 : 0)); });
+    pairs.forEach(([a, b], i) => { const r = rank(a, b); if(r >= 4 || i === 0 || i === pairs.length - 1) push(a, b, r + (run.length === 2 ? 1 : 0)); });
   }
   // a name set in two lines: "BILL" over "BRYSON"
-  const solo = spineRuns(words, 60).filter(r => r.length < 3).flat().filter(ok);
+  const solo = rows.filter(r => r.length < 3).flat().filter(ok);
   for(const a of solo) for(const b of solo)
     if(b.y > a.y + a.h * .5 && beside(a, b, 1.9) && a.x0 < b.x1 && b.x0 < a.x1 && Math.max(a.h, b.h) < 1.6 * Math.min(a.h, b.h)) push(a, b, rank(a, b));
-  return out.sort((a, z) => z.rank - a.rank);
+  return out.filter(x => x.rank > .5).sort((a, z) => z.rank - a.rank);
 }
-const OL_LIGHT = "key,title,author_name,ratings_count";
+const OL_LIGHT = "key,title,author_name,ratings_count,editions,editions.title";
 /* Open Library, asked quietly: no shared abort, three tries, and a throw only if it never answered. */
 async function olDocs(q, fields = OL_LIGHT, limit = 100){
   const u = `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&fields=${fields}&limit=${limit}`;
@@ -3174,43 +3433,133 @@ async function inTurns(list, n, fn){
 }
 const docBook = (x, author) => ({ title: x.title, author, ratings_count: x.ratings_count || 0, doc: x });
 const theBookItself = b => !NOT_THE_BOOK.test(b.title) && !isCompanion(b) && !isCompilation(b);
-/* What our own shelves couldn't name. Asking for an author's books and checking each title
-   against the photo survives a misread title, where searching for the misreading finds nothing. */
-async function spinesAfar(words, taken, live){
-  const cands = [], names = spineNames(words, taken).slice(0, 18);
+/* The names a record goes by: the work's own, and that of the edition the search landed on
+   (a translation is filed under its first language). */
+const docTitles = x => [...new Set([x.title, x.editions?.docs?.[0]?.title].filter(Boolean))];
+/* A record's best case against these words: whichever of its authors the spine names, the
+   first-billed one if it names several. */
+function docMatch(x, words){
+  let best = null;
+  for(const title of docTitles(x)) for(const author of x.author_name.slice(0, 6)){
+    const b = docBook({ ...x, title }, author), m = theBookItself(b) && spineMatch(b, words);
+    if(m && m.who && (!best || m.score > best.m.score + .5)) best = { b, m };
+  }
+  return best;
+}
+/* A title read whole, with no author we could make out: only if one writer has a book by that
+   name, or if it's a long title and next to nobody has heard of the others. */
+async function soleBook(docs, words, get){
+  const all = docs.flatMap(x => docTitles(x).map(title => docBook({ ...x, title }, x.author_name[0]))).filter(b => !NOT_THE_BOOK.test(b.title)), name = b => spineTitle(b.title).join(" ");
+  const top = all.filter(theBookItself).map(b => ({ b, m: spineMatch(b, words) })).filter(c => c.m && !c.m.who).sort((a, z) => z.b.ratings_count - a.b.ratings_count)[0];
+  if(!top) return null;
+  const long = spineTitle(top.b.title).filter(w => !SMALL_WORDS.has(w)).length > 2, rivals = all.filter(b => name(b) === name(top.b) && !b.doc.author_name.some(a => authorKey({ author: a }) === authorKey(top.b)));
+  if(rivals.length && !(long && top.b.ratings_count >= 20 && rivals.every(b => b.ratings_count * 20 < top.b.ratings_count))) return null;
+  if(!long && name(top.b).split(" ").length === 2 && (await get(`author:"${name(top.b)}"`, 100)).length) return null;   // two words on their own may be the writer's name
+  return top;
+}
+/* What to ask about the spines still unnamed: each row's own words, then everything on the
+   spine that was read for sure. */
+function spineAsks(words, taken){
+  const spots = new Map(), solid = w => !SMALL_WORDS.has(w.n) && !/\d/.test(w.n), known = w => lexicon().has(w.n) || w.n.length > 9 && w.c > 85;
+  const who = new Set(spineNames(words, taken).filter(x => x.rank >= 5).flatMap(x => x.at));
+  for(const r of spineRuns(bestRows(words).flat(), 60, "row")){
+    if(r.some(w => taken.some(t => onSpineOf(w, t.m)))) continue;
+    const key = r[0].strip || "l" + r[0].line, l = spots.get(key) || { runs: [], all: [] };
+    l.all.push(...r.filter(w => solid(w) && w.c >= (known(w) ? 65 : 90) && w.n.length > 2 && !l.all.some(x => x.n === w.n)));
+    const parts = [r], cut = at => { let now = []; for(const w of [...r, null]){ if(now.length && (!w || at(w, now[now.length - 1]))){ if(now.length < r.length) parts.push(now); now = []; } if(w && !who.has(w)) now.push(w); } };
+    cut(w => who.has(w));                                                  // the stretches that aren't somebody's name
+    if(r[0].strip) cut((w, last) => w.x0 - last.x1 > 1.2 * Math.min(w.h, last.h));   // and the ones set apart by a wide space
+    for(const p of parts){
+      while(p.length && /^(?:and|or|by|with)$/.test(p[p.length - 1].n)) p.pop();
+      const say = p.filter(solid), text = p.map(w => w.n).join(" "), worth = say.reduce((s, w) => s + (known(w) ? 1 : .25) * w.n.length * w.c / 100, 0);
+      if(worth >= 5 && say.some(w => w.n.length > 3) && p.length < 10 && !PUBLISHER_RE.test(text)) l.runs.push({ text, worth: worth * (p === r ? 1 : 1.2) });
+    }
+    spots.set(key, l);
+  }
+  return [...spots.values()].map(l => {
+    const runs = l.runs.sort((a, z) => z.worth - a.worth), all = l.all.filter(w => !PUBLISHER_RE.test(w.n)).slice(0, 6).map(w => w.n);
+    return { worth: runs[0]?.worth || all.join("").length / 2, asks: [...new Set([...runs.slice(0, 1).map(r => r.text), ...all.length > 1 ? [all.join(" ")] : [], ...runs.slice(1, 4).map(r => r.text)])] };
+  }).filter(x => x.asks.length && x.worth > 4).sort((a, z) => z.worth - a.worth).map(x => x.asks);
+}
+const ASK_SPINES = 30, ASK_NAMES = 16;
+/* What our own shelves couldn't name. First each spine's own words are asked for, and every
+   answer is checked against the photo. Then the authors: going through a writer's books survives
+   a misread title, where searching for the misreading finds nothing. */
+async function spinesAfar(words, taken, live, ask = olDocs){
   let asked = 0, dead = 0;
-  await inTurns(names, 3, async ({ name }) => {
-    if(!live()) return;
-    asked++;
-    let docs; try { docs = await olDocs(`author:"${name}"`); } catch(e){ dead++; return; }
-    for(const x of docs){
-      const author = x.author_name.find(a => alike(plain(a).split(" ").pop(), name.split(" ")[1]));
-      const b = author && docBook(x, author), m = b && theBookItself(b) && spineMatch(b, words);
-      if(m && m.who) cands.push({ b, m });
+  findRows(words);
+  const get = async (q, n) => { asked++; try { return await ask(q, OL_LIGHT, n); } catch(e){ dead++; return []; } };
+  const cands = [], alone = [];
+  await inTurns(spineAsks(words, taken).slice(0, ASK_SPINES), 5, async qs => {
+    for(let i = 0; i < qs.length && i < 5; i++){
+      if(!live()) return;
+      const q = qs[i], docs = await get(q, 40), l = q.split(" ");
+      if(!docs.length && l.length > 2 && i < 2) qs.push(l.slice(0, -1).join(" "), l.slice(1).join(" "));   // one misread word at either end finds nothing
+      const named = docs.map(x => docMatch(x, words)).filter(Boolean);
+      cands.push(...named);
+      if(named.some(c => !c.m.gone)) return;
+      const sole = await soleBook(docs, words, get); if(sole) alone.push(sole);
     }
   });
-  const won = settleSpines(cands, taken);
-  // a whole title and no author: only if exactly one writer has a book by that name
-  const left = spineRuns(words, 75).filter(r => r.length > 2 && r.length < 9 && r.filter(w => !SMALL_WORDS.has(w.n)).length > 1
-    && !r.some(w => [...taken, ...won].some(t => onSpineOf(w, t.m))));
-  const seen = new Set(), titled = [];
-  await inTurns(left.map(r => r.map(w => w.n).join(" ")).filter(t => !seen.has(t) && seen.add(t)).slice(0, 6), 3, async t => {
+  await inTurns(spineNames(words, [...taken, ...settleSpines(untied(cands), taken)]).slice(0, ASK_NAMES), 4, async ({ name }) => {
     if(!live()) return;
-    asked++;
-    let docs; try { docs = await olDocs(t, OL_LIGHT, 20); } catch(e){ dead++; return; }
-    const same = docs.filter(x => spineTitle(x.title).join(" ") === t).map(x => docBook(x, x.author_name[0])).filter(theBookItself);
-    if(!same.length || new Set(same.map(authorKey)).size > 1) return;
-    const b = same.sort((a, z) => z.ratings_count - a.ratings_count)[0], m = spineMatch(b, words);
-    if(m) titled.push({ b, m });
+    for(const x of await get(`author:"${name}"`, 100)){
+      const author = x.author_name.find(a => alike(plain(a).split(" ").pop(), name.split(" ")[1]));
+      const c = author && docMatch({ ...x, author_name: [...new Set([author, ...x.author_name])] }, words);
+      if(c) cands.push(c);
+    }
   });
-  won.push(...settleSpines(titled, [...taken, ...won]));
+  const won = settleSpines(untied(cands), taken);
+  won.push(...settleSpines(alone, [...taken, ...won]));
   // the light answer named the book; now fetch the record we'd keep
   await inTurns(won, 3, async w => {
     let full = null;
     try { full = (await olDocs("key:" + w.b.doc.key, OL_FIELDS, 1))[0]; } catch(e){}
-    w.b = olToBook(full && full.key === w.b.doc.key ? { ...full, author_name: [w.b.author] } : w.b.doc);
+    w.b = olToBook(full && full.key === w.b.doc.key ? { ...full, title: w.b.title, author_name: [w.b.author] } : { ...w.b.doc, author_name: [w.b.author] });
   });
   return { won, offline: asked > 0 && dead === asked };
+}
+/* Two of a writer's books that each fit with a word missing: no telling which, so neither. */
+function untied(cands){
+  return cands.filter(c => !c.m.gone || !cands.some(o => o !== c && o.m.gone && Math.abs(o.m.score - c.m.score) < 1 && spineTitle(o.b.title).join(" ") !== spineTitle(c.b.title).join(" ") && o.m.hits.some(h => c.m.hits.some(x => overlaps(h, x)))));
+}
+
+/* ---- a front cover ---- One book, lying flat, its name in the biggest type on the page. What
+   else is printed there (subtitle, edition, the writer's other books) is smaller, and doesn't
+   get a say. */
+function coverType(words){
+  const sure = words.filter(w => w.c >= 60 && !/\d/.test(w.n) && (lexicon().has(w.n) && w.n.length > 2 || SMALL_WORDS.has(w.n) || w.c >= 85 && w.n.length > 4));   // wood grain reads as "sss"
+  if(sure.length < 2) return null;
+  const hs = sure.filter(w => w.n.length > 2).map(w => w.h).sort((a, b) => b - a), top = hs[1] || hs[0], big = [];
+  for(const w of sure.filter(w => w.h > top * .7 && w.h < top * 1.5).sort((a, z) => a.y - z.y || a.x0 - z.x0)) if(!big.some(b => overlaps(b, w))) big.push(w);
+  const ys = words.map(w => w.y), tall = Math.max(...ys) - Math.min(...ys) + top;
+  const rest = hs[Math.floor(hs.length / 2)];
+  return big.length && big.length <= 9 && top > tall * .035 && (top > rest * 1.4 || sure.length < 14) ? { top, big } : null;
+}
+function coverMatch(book, words, { top, big }){
+  const T = spineTitle(book.title), by = plain(book.author).split(" "), last = by[by.length - 1];
+  const at = t => words.filter(w => alike(t, w.n) && w.c >= 40).sort((a, z) => z.h - a.h)[0];
+  const say = T.filter(t => !SMALL_WORDS.has(t)), hits = say.map(at);
+  if(!say.length || hits.some(h => !h) || hits.reduce((s, h) => s + h.h, 0) / hits.length < top * .45) return 0;
+  if(last.length < 3 || !words.some(w => alike(last, w.n) && !hits.includes(w))) return 0;
+  if(!big.every(w => SMALL_WORDS.has(w.n) || [...T, ...by].some(t => alike(t, w.n)))) return 0;   // the loudest words have to belong to it
+  return say.length * 2 + hits.filter((h, i) => h.n === say[i]).length;
+}
+/* {id, fresh} for the one book on the cover, or null. */
+async function coverBook(words, ask = olDocs){
+  const type = coverType(words); if(!type) return null;
+  const best = l => l.map(b => ({ b, s: coverMatch(b, words, type) })).filter(x => x.s).sort((a, z) => z.s - a.s || (z.b.ratings_count || 0) - (a.b.ratings_count || 0))[0]?.b;
+  const own = best(CATALOG.filter(b => !isCompanion(b) && !isCompilation(b)));
+  if(own) return { id: own.id, fresh: false };
+  const say = type.big.filter(w => !SMALL_WORDS.has(w.n)).map(w => w.n);
+  const names = spineNames(words, []).sort((a, z) => Math.max(...z.at.map(w => w.h)) - Math.max(...a.at.map(w => w.h))).slice(0, 4);
+  for(const q of [...new Set([say.join(" "), ...names.map(n => `author:"${n.name}"`)])].filter(q => q.length > 3)){
+    const hit = best((await ask(q, OL_LIGHT, 100)).flatMap(x => x.author_name.slice(0, 4).map(a => docBook(x, a))).filter(theBookItself));
+    if(!hit) continue;
+    let full = null; try { full = (await olDocs("key:" + hit.doc.key, OL_FIELDS, 1))[0]; } catch(e){}
+    return adoptNew(olToBook({ ...(full?.key === hit.doc.key ? full : hit.doc), author_name: [hit.author] }));
+  }
+  return null;
 }
 /* What we read but couldn't place, fit to show: whole words our shelves know, never noise. */
 function spineScraps(words, taken){
@@ -3218,6 +3567,7 @@ function spineScraps(words, taken){
   const clean = w => /^[^\p{L}]*(?:\p{Lu}+|\p{Lu}?\p{Ll}+)[^\p{L}]*$/u.test(w.raw) && (SMALL_WORDS.has(w.n) || w.n.length > 3 && lexicon().has(w.n));
   const out = [];
   for(const r of spineRuns(words, 80)){
+    while(r.length && /^(?:of|and|or|by|with|from|to|in|on|at|for|as)$/.test(r[0].n)) r.shift();
     if(r.length < 2 || !r.every(clean) || r.filter(w => !SMALL_WORDS.has(w.n)).length < 2 || SMALL_WORDS.has(r[r.length - 1].n)) continue;
     if(r.some(w => taken.some(t => onSpineOf(w, t.m)))) continue;
     const t = nice(r);
@@ -3238,68 +3588,115 @@ function uprightLines(words, taken){
     .filter(x => { const k = plain(x); return !seen.has(k) && seen.add(k); });
   return parseTitleLines(texts.slice(0, 20).join("\n"));
 }
-function offerPhoto(at, afterApply){
-  at.insertAdjacentHTML("beforeend", `<label class="btn ghost" style="margin-top:18px;cursor:pointer">Try another photo<input type="file" accept="image/*" hidden></label>`);
-  at.querySelector("input").onchange = e => { const f = e.target.files[0]; if(f) photoFlow(f, afterApply); };
-}
+const SHELF_SAY = "One shelf at a time, straight on, close enough that you could read the spines in the photo.";
+const CLOSER = "A closer photo finds more: one shelf at a time, straight on.";
 const NO_SPINES = "We couldn't read any spines in this shot.";
-/* The reading sheet. It becomes the "nothing there" page when that's how it went. */
-async function photoFlow(file, afterApply){
+/* A button that opens the phone's photo picker and hands the file over. */
+function photoPick(at, label, cls, got, id = ""){
+  at.insertAdjacentHTML("beforeend", `<label class="btn photopick ${cls}">${label}<input type="file"${id ? ` id="${id}"` : ""} accept="image/*" hidden></label>`);
+  at.lastElementChild.firstElementChild.onchange = e => { const f = e.target.files[0]; e.target.value = ""; if(f) got(f); };
+}
+function offerPhoto(at, afterApply){ photoPick(at, "Try another photo", "ghost", f => photoFlow(f, afterApply)); }
+function photoSheet(inner){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet photosheet"; d.style.top = "auto";
-  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
-    <span class="kicker">Reading your photo</span>
-    <h2 class="h-display">One sec. This runs on your device.</h2>
-    <p class="muted">The photo never leaves your phone.</p>
-    <div class="ocrbar" aria-hidden="true"><i></i></div></div>`;
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">${inner}</div>`;
   const shut = () => { veil.remove(); d.remove(); };
   d.querySelector(".sheetx").onclick = shut;
   app.append(veil, d);
+  return { d, veil, shut };
+}
+/* Before the picker: how to take one we can read. */
+function shelfSheet(afterApply){
+  const { d, veil, shut } = photoSheet(`<span class="kicker">Photo of a shelf</span>
+    <h2 class="h-display">Show us your books.</h2>
+    <p class="muted" id="shelfsay">${SHELF_SAY}</p>
+    <p class="muted">Add as many photos as you like. A front cover works too.</p>`);
+  veil.onclick = shut;
+  photoPick(d.querySelector(".inner"), "Choose a photo", "", f => photoFlow(f, afterApply), "shelffile");
+}
+const OCR_BAR = `<div class="ocrbar" aria-hidden="true"><i></i></div>`;
+/* A photo's words, with a bar under .ocrbar filling as they come. Throws if it isn't a picture. */
+async function readPhoto(file, d, live){
+  const im = await loadPhoto(file);
+  for(let i = 0; i < 40 && !SHELVED_ALL; i++) await new Promise(r => setTimeout(r, 150));   // our own shelves answer first, so they have to be up
+  return ocrPhoto(im, p => { const bar = d.querySelector(".ocrbar i"); if(bar) bar.style.width = Math.round(p * 100) + "%"; }, live);
+}
+/* The reading sheet. It becomes the "nothing there" page when that's how it went. */
+async function photoFlow(file, afterApply){
+  const { d, shut } = photoSheet(`<span class="kicker">Reading your photo</span>
+    <h2 class="h-display">One sec. This runs on your device.</h2>
+    <p class="muted">The photo never leaves your phone. A full shelf can take a minute.</p>${OCR_BAR}`);
   const nothing = (h, p) => {
     if(!d.isConnected) return;
     d.querySelector(".inner").innerHTML = `<h2 class="h-display">${h}</h2> <p class="muted">${p}</p>`;
     offerPhoto(d.querySelector(".inner"), afterApply);
   };
   let ways;
-  try {
-    const im = await loadPhoto(file);
-    for(let i = 0; i < 40 && !SHELVED_ALL; i++) await new Promise(r => setTimeout(r, 150));   // our own shelves answer first, so they have to be up
-    ways = await ocrPhoto(im, p => { const bar = d.querySelector(".ocrbar i"); if(bar) bar.style.width = Math.round(p * 100) + "%"; });
-  } catch(e){ nothing("Couldn't open that image on this device.", "A photo or a screenshot works best."); return; }
+  try { ways = await readPhoto(file, d, () => d.isConnected); }
+  catch(e){ nothing("Couldn't open that image on this device.", "A photo or a screenshot works best."); return; }
   if(!d.isConnected) return;   // closed while it read
   const NONE = [NO_SPINES, "Straight-on, good light, and close helps."];
   if(!ways.length){ nothing(...NONE); return; }
   shut();
   await matchPhoto(ways, afterApply, NONE);
 }
-async function matchPhoto(ways, afterApply, none){
-  const t = triageSheet({ kicker:"From your photo", title:"Matching what we read…", from:"your shelf photo", own: true, after: afterApply });
-  const scraps = [];
-  let offline = false;
-  for(const { deg, words } of ways){
+/* The next photo of the same bookcase: its finds join the list that's already up, and whatever
+   has been sorted so far stays sorted. */
+async function nextPhoto(file, t, afterApply){
+  t.more(null); t.title("Reading the next photo…"); t.miss(""); t.d.querySelector(".kicker").textContent = "From your photos";
+  const at = t.d.querySelector("#morephoto"), foot = t.d.querySelector(".sheetfoot");
+  foot.hidden = true;   // adding now would leave this photo behind
+  at.innerHTML = `<p class="muted">Reading the next photo…</p>${OCR_BAR}`; at.scrollIntoView({ block: "end" });
+  let ways = [], broken = false;
+  try { ways = await readPhoto(file, t.d, () => t.live); } catch(e){ broken = true; }
+  if(!t.live) return;
+  at.innerHTML = "";
+  await matchPhoto(ways, afterApply, [NO_SPINES, CLOSER], t, broken);
+}
+async function matchPhoto(ways, afterApply, none, t = null, broken = false){
+  const again = !!t;
+  t ??= triageSheet({ kicker:"From your photo", title:"Matching what we read…", from:"your shelf photo", own: true, after: afterApply });
+  if(again) t.title("Matching what we read…");
+  let placed = 0;
+  const scraps = [], before = t.count(), answers = new Map(), strips = new Set();
+  let offline = false, cover = false;
+  // one photo asks a question once, however many ways it was held
+  const ask = (q, fields, n) => { const k = n + q; if(!answers.has(k)) answers.set(k, olDocs(q, fields, n)); return answers.get(k); };
+  for(const { deg, flat, words } of ways){
+    if(flat && ways.every(w => w.flat)){
+      let book = null;
+      try { book = await coverBook(words, ask); } catch(e){ offline = true; }
+      if(!t.live) return;
+      if(book){ t.add(book); cover = true; break; }   // one book, face up
+      if(coverType(words)) continue;   // a cover we can't place: its small print names other books
+    }
+    words.forEach(w => { if(w.strip && w.c >= 75 && w.n.length > 3) strips.add(w.strip); });
     const mine = spinesHere(words);
     const along = deg === 270 ? -1 : 1;   // left to right along the shelf, top to bottom down a pile
     mine.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add({ id: b.id }));
-    const far = await spinesAfar(words, mine, () => t.live);
+    const far = await spinesAfar(words, mine, () => t.live, ask);
     if(!t.live) return;
     far.won.sort((a, z) => along * (a.m.hits[0].y - z.m.hits[0].y)).forEach(({ b }) => t.add(adoptNew(b)));
     offline ||= far.offline;
-    const taken = [...mine, ...far.won];
-    if(deg) { scraps.push(...spineScraps(words, taken)); continue; }
+    const taken = [...mine, ...far.won]; placed += taken.length;
+    if(deg || words.some(w => w.strip)) { scraps.push(...spineScraps(words, taken)); continue; }
     for(const ln of uprightLines(words, taken)){
       let got = null;
       try { got = await matchLine(ln); } catch(e){ if(e.name === "AbortError") return; }
       if(!t.live) return;
-      if(got) t.add(got);
+      if(got){ t.add(got); placed++; }
     }
     scraps.push(...spineScraps(words, taken).filter(x => !t.titles().some(y => plain(y).includes(plain(x)) || plain(x).includes(plain(y)))));
   }
-  const n = t.count(), miss = [...new Set(scraps)].slice(0, 3);
-  t.title(n ? `We found ${n} book${n > 1 ? "s" : ""}.` : miss.length ? "We couldn't place any of these." : none[0]);
-  t.miss([miss.length ? `No luck with: ${miss.join(", ")}.` : "", offline ? "Open Library isn't answering, so this is only what we carry." : "", !n ? none[1] : ""].filter(Boolean).join(" "));
+  const n = t.count(), got = n - before, miss = [...new Set(scraps)].slice(0, 3), few = placed < 3 && !cover || strips.size > 2 * placed;
+  t.title(!n ? miss.length ? "We couldn't place any of these." : none[0] : again ? got ? `${got} more. That makes ${n}.` : "Nothing new in that one." : `We found ${n} book${n > 1 ? "s" : ""}.`);
+  t.miss([miss.length ? `No luck with: ${miss.join(", ")}.` : "", offline ? "Open Library isn't answering, so this is only what we carry." : "", broken ? "We couldn't open that image on this device." : !n ? none[1] : few ? CLOSER : ""].filter(Boolean).join(" "));
   if(!n){ t.d.style.top = "auto"; offerPhoto(t.d.querySelector(".inner"), afterApply); }
+  else t.more(f => nextPhoto(f, t, afterApply));
   t.ready();
+  if(again) (got ? t.d.querySelectorAll(".trow")[before] : t.d.querySelector("#missline")).scrollIntoView({ block: "center" });
 }
 
 /* ---------- barcode scan ----------
@@ -3375,8 +3772,8 @@ async function scanFlow(){
   app.append(veil, d);
   const noCamera = why => {
     stop(); d.classList.add("nocam"); say(why);
-    $("#scanhit").innerHTML = `<label class="btn ghost" style="cursor:pointer">Use a shelf photo<input type="file" accept="image/*" hidden></label>`;
-    $("#scanhit input").onchange = e => { const f = e.target.files[0]; if(f){ close(); photoFlow(f, repaintHere); } };
+    $("#scanhit").innerHTML = `<p class="muted" id="shelfsay">${SHELF_SAY}</p>`;
+    photoPick($("#scanhit"), "Use a shelf photo", "ghost", f => { close(); photoFlow(f, repaintHere); });
   };
   const next = () => { $("#scanhit").innerHTML = ""; d.classList.remove("hit"); say(added ? "Ready for the next one." : SCAN_SAY); since = Date.now(); busy = false; };
   const show = ({ id, fresh }) => {
@@ -3415,6 +3812,38 @@ async function scanFlow(){
       }
     });
   };
+  /* A printing nobody has catalogued yet: the book itself is known, so ask for it by name.
+     The camera waits; whatever they pick goes through the same Read it / Want to. */
+  const byTitle = () => {
+    d.classList.add("hit"); say("Nobody we know has this barcode. What's on the cover?");
+    $("#scanhit").innerHTML = `<input id="scanq" type="text" enterkeyhint="search" autocomplete="off" class="searchin" aria-label="Title or author" placeholder="Title, author or both">
+      <div class="rows" id="scanres"></div><button class="btn quiet" id="scanon">Back to scanning</button>`;
+    const q = $("#scanq"), res = $("#scanres"); let t = null, turn = 0;
+    $("#scanon").onclick = () => { turn++; clearTimeout(t); next(); };
+    const row = (b, take) => {
+      const r = document.createElement("button"); r.className = "rowb"; r.type = "button";
+      r.innerHTML = `${cover(b)}<span class="ri"><span class="t">${esc(b.title)}</span><span class="sub">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</span></span>`;
+      r.onclick = () => { turn++; clearTimeout(t); q.blur(); show(take()); };
+      res.appendChild(r);
+    };
+    q.oninput = () => {
+      clearTimeout(t); const v = q.value.trim(), mine = ++turn;
+      if(v.length < 3){ res.innerHTML = ""; return; }
+      t = setTimeout(async () => {
+        res.innerHTML = "";
+        const shown = new Set();
+        localSearch(v).slice(0, 4).forEach(b => { shown.add(fpOf(b)); row(b, () => ({ id: b.id, fresh: false })); });
+        const wait = document.createElement("p"); wait.className = "muted"; wait.textContent = "Checking the wider stacks…"; res.appendChild(wait);
+        let books = null;
+        try { books = await olSearch(v); } catch(e){ if(e.name === "AbortError") return; }
+        if(mine !== turn || !res.isConnected) return;
+        wait.remove();
+        (books || []).filter(b => !shown.has(fpOf(b)) && shown.add(fpOf(b))).slice(0, 5).forEach(b => row(b, () => adoptNew(b)));
+        if(!res.children.length){ const p = document.createElement("p"); p.className = "muted"; p.textContent = books ? "Nobody we know has that one either. Check the spelling, or keep scanning." : "Open Library isn't answering. Try it again in a moment."; res.appendChild(p); }
+      }, 350);
+    };
+    q.focus({ preventScroll: true });
+  };
   const found = async isbn => {
     busy = true; last = isbn; say("Got it. Looking it up…");
     let hit = null;
@@ -3422,7 +3851,7 @@ async function scanFlow(){
     catch(e){ if(d.isConnected){ last = ""; next(); say("Read the barcode, but Open Library isn't answering. Try it again in a moment."); } return; }
     if(!d.isConnected) return;
     if(hit) show(hit);
-    else { next(); say("Read the barcode, but nobody we know has the book. Try the next one, or type the title."); }
+    else byTitle();
   };
   if(!navigator.mediaDevices?.getUserMedia){ noCamera("This browser won't share its camera. A photo of the shelf works too."); return; }
   try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1280 } }, audio: false }); }
@@ -3558,7 +3987,7 @@ const VIEWS = {
         <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin">
         <div class="addways">
           <button class="chip achip" id="scanb">Scan a barcode</button>
-          <label class="chip achip" style="cursor:pointer">Photo of a shelf<input id="shelffile" type="file" accept="image/*" hidden></label>
+          <button class="chip achip" id="shelfb">Photo of a shelf</button>
         </div>
       </div>
       <div class="scroll">
@@ -3637,6 +4066,7 @@ const VIEWS = {
       }, 350);
     };
     el.querySelector("#scanb")?.addEventListener("click", scanFlow);
+    el.querySelector("#shelfb")?.addEventListener("click", () => shelfSheet(BUILD));
     el.querySelector("#grfile").onchange = async e => {
       const f = e.target.files[0]; if(!f) return;
       e.target.value = "";   // the same file can be chosen again
@@ -3649,7 +4079,7 @@ const VIEWS = {
         });
       } catch(err){ msg.textContent = NOT_CSV; }
     };
-    el.querySelectorAll("#dropfile, #shelffile").forEach(x => x.onchange = () => {
+    el.querySelectorAll("#dropfile").forEach(x => x.onchange = () => {
       const f = x.files[0]; if(!f) return;
       x.value = "";
       dropListFlow(f, BUILD);
@@ -5243,7 +5673,7 @@ function drawDeck(area){
             <div class="bt">${esc(b.title)}</div>
             <div class="ba">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
             <div class="brate" data-brate>${backRateHtml(b)}</div>
-            <div class="whyk kicker">Why you</div>
+            <div class="whyk kicker">Why it's for you</div>
             <div class="whyhtml" data-why></div>
             ${srcNote(b) ? `<div class="srcline">${esc(srcNote(b))}</div>` : ""}
             <div class="tagrow backtags">${(b.tags||[]).slice(0,3).map(t => `<span class="tag">${esc(t)}</span>`).join("")}</div>
@@ -5492,7 +5922,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     <blockquote class="mynote"><p>${esc(note.text)}</p>
       <footer><span>${[note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
 
-    <h3>Why you</h3>
+    <h3>Why it's for you</h3>
     <div class="whylive" id="why">${why}</div>
 
     <div data-jacket></div>
@@ -5624,7 +6054,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 18;   // moves with the shell cache in sw.js
+const VERSION = 19;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
