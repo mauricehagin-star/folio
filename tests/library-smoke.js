@@ -166,7 +166,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
       mode: S.mode, n: ids.length,
       similar: ids.filter(id => (BY[id].tags || []).some(t => st.has(t))).length,
       noKnown: ids.every(id => !known(id)),
-      whySeed: /piranesi/i.test(whyHtml(BY[ids[0]])),
+      whySeed: /piranesi/i.test(whyBack(BY[ids[0]]).html) && /piranesi/i.test(document.querySelector('.deck .card:last-child .cfront').textContent),
       chip: !!document.querySelector('#likechip'),
     };
   });
@@ -210,7 +210,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
       const hero = d.querySelector('.prow.hero');
       hero.scrollIntoView({block:'center'});
       const hr = hero.getBoundingClientRect();
-      const act = d.querySelector('.actions .btn').getBoundingClientRect();
+      const act = d.querySelector('.actions .btn, .actions .addbtn').getBoundingClientRect();
       return { w: d.getBoundingClientRect().width, vw, overflow,
         heroVisible: hr.height > 30 && hr.width > 200, actH: act.height,
         docOverflow: document.documentElement.scrollWidth <= vw + 1 };

@@ -126,7 +126,7 @@ const check = (name, ok, note='') => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name
     S.compLog = [['sapiens-a-brief-history-of-humankind','the-night-circus']];
     rebuildProfile(); resetWhyState();
     const b = BY['the-wager'];
-    const d = document.createElement('div'); d.innerHTML = whyHtml(b);
+    const d = document.createElement('div'); d.innerHTML = aboutHtml(b);
     const txt = d.textContent;
     const plain = b.sell.replace(/\*\*/g, '');
     const [s1] = plain.split(/(?<=[.!?])\s+/);
@@ -137,7 +137,7 @@ const check = (name, ok, note='') => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name
       ties: (txt.match(/you put |vein as your Loved|fits the life|squares with what you told/g) || []).length,
     };
   });
-  check('why opens with the full two-sentence hand-sell', r3.hasS1 && r3.hasAll, JSON.stringify(r3));
+  check('"What it\'s about" is the full two-sentence hand-sell', r3.hasS1 && r3.hasAll, JSON.stringify(r3));
   check('why keeps selective bolding', r3.bolded);
   check('why carries at most one shelf tie', r3.ties <= 1, String(r3.ties));
 
@@ -167,7 +167,7 @@ const check = (name, ok, note='') => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name
     next3: S.deck.slice(S.deckPos + 1, S.deckPos + 4).map(id => BY[id].tags.join(',')),
     topIsStable: true,
     noted: S.resortNoted,
-    integrity: new Set(S.deck).size === S.deck.length && S.deck.every(id => BY[id]),
+    integrity: new Set(S.deck).size === S.deck.length && S.deck.every(id => BY[id] || isAsk(id)),
   }));
   check('4 swipes counted', r5.swipes === 4);
   check('deck re-sorted after 4th swipe (one-time note fired)', r5.noted, JSON.stringify(r5));
@@ -191,8 +191,8 @@ const check = (name, ok, note='') => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name
   await page.screenshot({path: path.join(SHOTS, 'd3-newbook-back.png')});
   const backTxt = await page.locator('.deck .card').last().innerText();
   const e1plain = E1.sell.replace(/\*\*/g, '');
-  const frontSell = await page.locator('.deck .card .cfront .sell').last().textContent().catch(()=> '');
-  check('new-book card FRONT carries the full hand-sell (new contract)', frontSell.includes(e1plain.slice(0, 60)), frontSell.slice(0,200));
+  const frontSell = await page.locator('.deck .card .cfront .sell').last().textContent().catch(()=> ''), aboutTxt = await page.locator('.deck .card .cback [data-about]').last().textContent();
+  check('new-book card: the reason on the front, the full hand-sell behind it', /The Secret History|you loved|You loved/.test(frontSell) && !frontSell.includes(e1plain.slice(0, 60)) && aboutTxt.includes(e1plain.slice(0, 60)), frontSell.slice(0,200));
   check('card back labels the OL crowd too', /on Open Library/.test(backTxt));
   await page.evaluate(() => document.documentElement.setAttribute('data-theme','dark'));
   await page.waitForTimeout(300);

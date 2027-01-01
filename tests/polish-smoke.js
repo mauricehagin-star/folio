@@ -117,7 +117,7 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   /* ---------- R2 the sheet: actions straight after the head, from every way in ---------- */
   const order = () => page.evaluate(() => { const I = document.querySelector('.sheet .inner'), k = [...I.children], at = q => k.findIndex(e => e.matches(q) || e.querySelector(q)), T = q => I.querySelector(q).getBoundingClientRect(), a = I.querySelector('.actions'), box = I.getBoundingClientRect(), r = a.getBoundingClientRect(), x = document.querySelector('.sheetx').getBoundingClientRect();
     return { head: at('.head'), act: at('.actions'), rows: I.querySelectorAll('.actions').length, why: at('#why'), jac: at('[data-jacket]'), dist: at('[data-shdist]'), buy: at('#buy'), like: at('#likeb'), quiet: at('.quietacts'),
-      btns: [...a.querySelectorAll('button')].map(b => b.id).join(), below: r.top >= T('.head').bottom && r.bottom <= T('#why').top, seen: r.bottom <= box.bottom && [...a.querySelectorAll('button')].every(b => { const q = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); }), clear: x.bottom <= r.top, pad: getComputedStyle(I.querySelector('.head .t')).paddingRight }; });
+      btns: [...a.querySelectorAll('button')].map(b => b.id).join(), below: r.top >= T('.head').bottom && r.bottom <= T(I.querySelector('#why') ? '#why' : '.aboutsheet').top, seen: r.bottom <= box.bottom && [...a.querySelectorAll('button')].every(b => { const q = b.getBoundingClientRect(); return b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)); }), clear: x.bottom <= r.top, pad: getComputedStyle(I.querySelector('.head .t')).paddingRight }; });
   const WAYS = {
     deck: async () => { await reset(); await page.evaluate(() => document.querySelector('.deck .card:last-child [data-more]').click()); },
     library: async () => { await reset({ tab: 'you' }); await page.click('#rank .rowb .t'); },
@@ -125,15 +125,15 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
     search: async () => { await reset(); await page.evaluate(() => setView('build')); await page.fill('#q', 'Piranesi'); await page.waitForSelector('#res .rowb'); await W(500); await page.locator('#res .rowb .t').first().click(); },
     mood: async () => { await reset(); await page.click('[data-m="mood"]'); await W(400); await page.fill('.moodsheet input,.moodsheet textarea', 'a haunted house in winter'); await page.click('#mgo'); await page.waitForSelector('.moodsheet .rowb'); await W(200); await page.locator('.moodsheet .rowb').first().click(); } };
   for(const [w, h] of [[390, 660], [375, 550]]){ await size(w, h); const bad = [];
-    for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet #why'); await W(400); const o = await order();
-      const want = k === 'library' ? 'rerank' : 'readb,saveb';
-      if(!(o.head === 0 && o.act === 1 && o.rows === 1 && o.why > o.act && o.jac > o.why && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
+    for(const k in WAYS){ await WAYS[k](); await page.waitForSelector('.sheet .aboutsheet'); await W(400); const o = await order();
+      const want = k === 'library' ? 'rerank' : 'readb,nowb,saveb', lib = k === 'library';
+      if(!(o.head === 0 && o.act === 1 && o.rows === 1 && (lib ? o.why < 0 && o.jac > o.act : o.why > o.act && o.jac > o.why) && o.dist > o.jac && (k === 'library' ? o.buy > o.quiet : o.buy > o.dist && o.like > o.buy) && o.quiet > o.like && o.btns === want && o.below && o.seen && o.clear && o.pad === '26px')) bad.push(k + JSON.stringify(o)); }
     check(`R2 ${w}x${h}: actions sit between the head and Why it's for you, on screen and tappable, from all ${Object.keys(WAYS).length} ways in`, !bad.length, bad.join(' ')); }
 
   /* ---------- the kicker over the reasons, card back and sheet ---------- */
   for(const w of [390, 320]) for(const th of ['dark', 'light']){ await size(w, 568); await reset(); await page.evaluate(t => setTheme(t), th);
     const k = await page.evaluate(() => { const one = e => { const r = document.createRange(); r.selectNodeContents(e); const q = r.getClientRects(), box = e.parentElement.getBoundingClientRect(); return [e.textContent, q.length, q[0].right <= box.right + .5 && e.scrollWidth <= e.clientWidth + 1]; };
-      const back = one(document.querySelector('.deck .card:last-child .whyk')); openSheet(BY.circe); return { back, sheet: one(document.querySelector('.sheet #why').previousElementSibling), old: /\bwhy you\b/i.test(document.body.textContent) }; });
+      const back = one(document.querySelector('.deck .card:last-child .whyk')); openSheet(BY[document.querySelector('.deck .card:last-child').dataset.bid]); return { back, sheet: one(document.querySelector('.sheet #why').previousElementSibling), old: /\bwhy you\b/i.test(document.body.textContent) }; });
     check(`${w} ${th}: "Why it's for you" on one line, on the card back and the sheet`, k.back[0] === "Why it's for you" && k.sheet[0] === "Why it's for you" && k.back[1] === 1 && k.sheet[1] === 1 && k.sheet[2] && !k.old, JSON.stringify(k)); }
   await page.evaluate(() => setTheme('dark'));
 
@@ -165,24 +165,28 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
   /* ---------- C23 / D1: every pitch, nine sizes ---------- */
   await reset();
   for(const [w, h] of [[320, 568], [375, 550], [375, 600], [375, 667], [390, 660], [390, 720], [390, 763], [390, 844], [430, 850]]){ await size(w, h);
-    const r = await page.evaluate(() => {
-      S.hand = null; S.hintOver = false; S.hintDay = null; S.mode = 'foryou'; buildDeck(); render();
+    // our pitch leads off For you; in For you the reason does, and every one of those has to fit too
+    const sweep = mode => page.evaluate(mode => {
+      S.hand = null; S.hintOver = false; S.hintDay = null; S.mode = mode; buildDeck(); render();
       CATALOG.filter(b => b.sell && b.live_ratings).forEach(b => Object.assign(b, { rating: 4.23, ratings_count: 12345, rating_src: 'ol', olr_done: true }));
       const bad = []; let n = 0, mark = 0, card = null; const shelf = S.tiers.loved;
-      for(const b of CATALOG.filter(x => x.sell)){
+      for(const b of CATALOG.filter(x => x.sell && (mode !== 'foryou' || !known(x.id) && hasWhy(x)))){
         S.tiers.loved = shelf.filter(x => x !== b.id); S.deck = [b.id]; S.deckPos = 0; S.dealt = []; S.hunches = n % 5 === 2 ? [b.id] : []; PLAN.key = null; drawDeck(document.querySelector('#deckarea'));
         const c = document.querySelector('.deck .card:last-child'); if(c?.dataset.bid !== b.id){ bad.push([b.id, 'not dealt']); continue; }
         n++; const f = c.querySelector('.cfront'), box = f.getBoundingClientRect(), R = c.querySelector('.ritual'), wager = S.hunches.includes(b.id), sell = c.querySelector('.sell');
         const kids = [...f.querySelectorAll('.sell,.tease,.acts,.readchip,.ritual')].some(e => { const q = e.getBoundingClientRect(); return q.bottom > box.bottom - 4 || q.right > box.right - 4; });
         if(f.scrollHeight > f.clientHeight || !!R !== wager || R && (R.textContent.trim() !== 'a hunch' || !R.offsetHeight) || c.querySelector('.htyou') || /handed to you/i.test(c.textContent) || kids || sell.scrollHeight > sell.clientHeight + 1) bad.push([b.id, f.scrollHeight - f.clientHeight]);
+        if(mode === 'foryou' ? !sell.matches('.whyfirst') || f.querySelector('.jtxt') || f.textContent.includes(b.sell.replace(/\*\*/g, '').slice(0, 40)) : !f.textContent.includes(b.sell.replace(/\*\*/g, ''))) bad.push([b.id, 'wrong lead']);
         const m = document.querySelector('.handmark'), q = m?.getBoundingClientRect(), tabs = document.querySelector('#modes').getBoundingClientRect(); if(m && !m.closest('.deck') && m.textContent === 'Hand 1 of 5 · today' && q.height > 0 && q.left >= 0 && q.right <= innerWidth && q.top >= tabs.bottom - 1 && q.bottom <= c.getBoundingClientRect().top && document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2) === m) mark++;
-        card ??= [c.offsetWidth, c.offsetHeight, getComputedStyle(sell).fontSize, getComputedStyle(c.querySelector('.tease')).borderTopWidth];
+        card ??= [c.offsetWidth, c.offsetHeight, getComputedStyle(sell).fontSize, getComputedStyle(c.querySelector('.tease') || c).borderTopWidth];
       }
       S.tiers.loved = shelf;
       return { n, mark, bad, card };
-    });
+    }, mode);
+    const r = await sweep('surprise'), y = await sweep('foryou');
+    check(`M1 ${w}x${h}: every For you card leads with its reason, whole, and the pitch waits behind Details`, y.n >= 80 && !y.bad.length, `${y.n} dealt, ${JSON.stringify(y.bad.slice(0, 4))} card ${y.card}`);
     check(`C23 ${w}x${h}: all 233 pitches fit whole, buttons included`, r.n === 233 && !r.bad.length, `${r.n} dealt, ${r.bad.length} over ${JSON.stringify(r.bad.slice(0, 3))} card ${r.card}`);
-    check(`E2 ${w}x${h}: "Hand 1 of 5 · today" is in plain sight between the tabs and the card, never on it`, r.mark === 233, r.mark);
+    check(`E2 ${w}x${h}: "Hand 1 of 5 · today" is in plain sight between the tabs and the card, never on it`, y.mark === y.n && y.n >= 80, y.mark + '/' + y.n);
     if(h === 844) check('D1 card is capped at 346x572, pitch 19.5px, no rule above the tie', r.card.join() === '346,572,19.5px,0px', r.card.join());
     if(w === 375 && h === 667) check('D1 pitch is 17px at 375x667', r.card[2] === '17px', r.card[2]);
   }

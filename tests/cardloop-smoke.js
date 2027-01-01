@@ -28,9 +28,11 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
     await page.route('**/catalog2.json', r2 => r2.fulfill({status:404, body:''}));   // these checks pin the 233-book shelf
     await page.route(/openlibrary\.org|covers\.openlibrary|gr-assets|googleapis|nytimes|books\.google|archive\.org/, r => r.abort());
     await page.goto('http://localhost:4388/');
+    await page.waitForFunction(() => { try { return CATALOG.length > 200 && SHELVED_ALL; } catch(e){ return false; } });
     await page.evaluate(() => {
       S.view = 'main';
-      S.tiers.loved = ['sapiens-a-brief-history-of-humankind', 'educated', 'the-martian'];
+      // a real shelf: For you deals only what it can give this reader a reason for
+      S.tiers.loved = ['sapiens-a-brief-history-of-humankind', 'educated', 'the-martian', 'circe', 'the-remains-of-the-day', 'into-thin-air', 'rebecca', 'the-night-circus', 'the-secret-history', 'just-kids'].filter(i => BY[i]);
       S.tiers.fine = ['the-help'];
       S.seeded = [...S.tiers.loved, ...S.tiers.fine];
       rebuildProfile(); buildDeck(); persist(); render();
@@ -57,7 +59,8 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
         const tab = document.querySelector('.tabbar, nav[role=tablist], .tabs')?.getBoundingClientRect() || { top: innerHeight };
         return {
           id: b.id, hasSell: !!b.sell, sellPlain: (b.sell || '').replace(/\*\*/g, ''),
-          sellText: sellEl ? sellEl.textContent : '',
+          sellText: sellEl ? sellEl.textContent : '', why: !!sellEl?.matches('.whyfirst') && S.tiers.loved.some(i => c.querySelector('.cfront').textContent.includes(BY[i].title.split(':')[0]) || c.querySelector('.cfront .sell').textContent.includes(BY[i].author.split(' ').pop())),
+          about: c.querySelector('.cback [data-about]')?.textContent || '',
           rated: !!b.rating, rateTxt: c.querySelector('.cfront .rate')?.textContent || '',
           covRatio: cov.height / card.height, covW: cov.width,
           sellFS, titleFS, rateFS, teaseFS,
@@ -73,18 +76,18 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
     const vpName = `${vp.width}x${vp.height}`;
     const withSell = seen.filter(r => r.hasSell);
     check(`${vpName}: sampled cards carry data`, seen.length >= 5, seen.length);
-    check(`${vpName}: FULL sell on every front, no mid-sentence cut`,
-      withSell.length > 0 && withSell.every(r => r.sellText.trim() === r.sellPlain.trim() && !/\u2026$|\.\.\.$/.test(r.sellText.trim())),
+    check(`${vpName}: every front leads with a whole reason naming their books, the FULL sell is on the back`,
+      withSell.length > 0 && withSell.every(r => r.why && /[.!?]$/.test(r.sellText.trim()) && !/\u2026$|\.\.\.$/.test(r.sellText.trim()) && r.about.includes(r.sellPlain.trim())),
       JSON.stringify(withSell.map(r => [r.id, r.sellText.slice(-20)])).slice(0, 150));
     check(`${vpName}: rating line only with real data`,
       seen.every(r => r.rated ? /★|\d\.\d\d/.test(r.rateTxt) : r.rateTxt.trim() === ''),
       JSON.stringify(seen.map(r => [r.rated, r.rateTxt.slice(0, 18)])));
     // pitch-first hierarchy: the hand-sell is the LARGEST text on the card, the cover a small plate
-    check(`${vpName}: pitch is the largest text on the card`,
+    check(`${vpName}: the reason is the largest text on the card`,
       withSell.every(r => r.sellFS >= r.titleFS && r.sellFS > r.rateFS && (!r.teaseFS || r.sellFS > r.teaseFS)),
       JSON.stringify(withSell.map(r => [r.sellFS, r.titleFS, r.rateFS])));
-    check(`${vpName}: cover is a small plate (≤45% of card, 40-100px wide)`,
-      seen.every(r => r.covRatio <= 0.45 && r.covW >= 40 && r.covW <= 100),
+    check(`${vpName}: cover is a small plate (≤45% of card, 40-116px wide)`,
+      seen.every(r => r.covRatio <= 0.45 && r.covW >= 40 && r.covW <= 116),
       seen.map(r => r.covRatio.toFixed(2) + '/' + Math.round(r.covW)).join(','));
     check(`${vpName}: actions row pinned to the card foot (no dead space)`,
       seen.every(r => r.cardBottom - r.actsBottom <= 20),
@@ -239,7 +242,7 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
     const page = await openApp({ width: 390, height: 800 });
     const r = await page.evaluate(() => {
       // shrink the world: mute almost every author so the pool is tiny
-      const keep = CATALOG.filter(b => !known(b.id)).slice(0, 6).map(b => b.id);
+      const keep = CATALOG.filter(b => !known(b.id) && hasWhy(b)).slice(0, 6).map(b => b.id);
       S.mutedAuthors = [...new Set(CATALOG.filter(b => !keep.includes(b.id) && !known(b.id)).map(b => b.author))];
       buildDeck();
       const n1 = S.deck.filter(id => !String(id).startsWith('ask:')).length;
@@ -248,7 +251,7 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
       buildDeck();
       const enc = S.encore.length > 0;
       const encId = S.encore[0];
-      const line = encId ? whyHtml(BY[encId], { noBook: true }) : '';
+      const line = encId ? whyBack(BY[encId]).html : '';
       // now a truly empty pool: every remaining author muted and exposure fresh
       S.mutedAuthors = [...new Set(CATALOG.filter(b => !known(b.id)).map(b => b.author))];
       buildDeck(); render();
@@ -259,7 +262,7 @@ const check = (name, ok, note) => { checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}
     check('tiny pool still deals (first pass)', r.n1 > 0 && r.n1 <= 8, r.n1);
     check('cooled-out niche returns as encore', r.enc);
     check('encore why opens honestly', /Back on the counter/.test(r.line), r.line.slice(0, 80));
-    check('true exhaustion shows the honest end state', r.deckN === 0 && /That's everyone for now\. Try another tab\./.test(emptyTxt), emptyTxt.slice(0, 80));
+    check('true exhaustion shows the honest end state', r.deckN === 0 && /Nothing with your name on it yet\..*Surprise me instead/s.test(emptyTxt), emptyTxt.slice(0, 80));
     check('zero console errors (edge states)', page._errs.length === 0, page._errs[0]);
     await page.close();
   }

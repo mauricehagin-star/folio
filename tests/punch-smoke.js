@@ -116,16 +116,16 @@ const lum = c => { const [r,g,b] = c.match(/\d+/g).map(Number).map(v => { v/=255
     rebuildProfile();
     const A = BY[a];
     const shared = (A.tags || []).find(t => !GENERIC_TAGS.has(t));
-    const b = CATALOG.find(x => x.id !== a && !known(x.id) && (x.tags || []).includes(shared));
+    const b = CATALOG.find(x => x.id !== a && !known(x.id) && (x.tags || []).includes(shared) && kinship(x, A) > 0);
     resetWhyState();
-    const before = b ? tieCandidates(b).map(p => p.html).join(" ") : "";
+    const before = b ? whysFor(b).flatMap(o => o.say[1]).join(" ") : "";
     return { a, b: b && b.id, title: A.title, before };
   });
   check('a loved neighbor gets cited in the vein line', cite.b && cite.before.includes(cite.title), cite.title);
   const afterDnf = await page.evaluate(({a, b}) => {
     markDnf(a);
     resetWhyState();
-    return { cited: tieCandidates(BY[b]).map(p => p.html).join(" ").includes(BY[a].title),
+    return { cited: whysFor(BY[b]).flatMap(o => o.say[1]).join(" ").includes(BY[a].title),
       inDnf: S.dnf.includes(a), ranked: rankAll().includes(a),
       comps: S.compLog.some(([w,l]) => w === a || l === a),
       known: known(a) };
@@ -207,7 +207,8 @@ const lum = c => { const [r,g,b] = c.match(/\d+/g).map(Number).map(v => { v/=255
   const whyQuote = await page.evaluate(() => {
     const b = CATALOG.find(x => /^Born to Run: A Hidden/.test(x.title));   // about running, not merely tagged adventure
     resetWhyState();
-    return b ? tieCandidates(b).map(p => p.html).join(' ') : '';
+    if(b && !hasCopy(b)) b.desc = 'A tribe of runners in the canyons.';
+    return b ? whysFor(b).flatMap(o => o.say[1]).join(' ') : '';
   });
   check('the why-engine can quote the matching note', /I do triathlons/.test(whyQuote));
   await page.click('[data-ln="0"]'); await page.waitForTimeout(500);

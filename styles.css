@@ -400,7 +400,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .reasonstrip .rs-q b{color:var(--ink); font-weight:600}
 .reasonstrip .rs-chips{display:flex; gap:6px; flex-wrap:nowrap}
 .reasonstrip .chip{font-size:12px; padding:7px 9px; white-space:nowrap}
-@media (max-width:350px){ #res .rowb{flex-wrap:wrap} #res .rowb .ri{flex:1 1 60%} #res .rowb .achip{margin-left:auto} }
 @media (max-width:350px){ .reasonstrip .rs-chips{gap:4px} .reasonstrip .chip{font-size:11.5px; padding:7px 6px} }
 .reasonstrip .rs-x{position:absolute; top:0; right:0; width:40px; height:36px; font-size:18px; line-height:1; color:var(--ink2)}
 .reasonstrip .rs-x::after{content:""; position:absolute; inset:-6px -4px -2px -2px}
@@ -891,22 +890,92 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   .nsrows .actions2{gap:0; margin-right:-8px; flex-wrap:nowrap} .nsrows .actions2 .chip{margin-right:0} .nsrows .actions2 .chip::after{inset:-9px 0}
   .nsrows .actions2 [data-a="now"], .nsrows .actions2 .buychip{min-width:44px; justify-content:center} .nsrows .actions2 [data-a="move"]::after{right:-8px} }
 /* ---------- reading now ---------- */
-.nowread{padding:6px 20px 12px}
-.nowrow{display:flex; gap:14px; padding:12px 0; border-bottom:1px solid var(--line)}
-.nowcov{flex:none; padding:0; line-height:0}
-.nowrow .nowcov .covw{width:54px; height:81px; line-height:1.4}
-.nowrow .ri{flex:1; min-width:0}
+/* the Reading tab: each open book with room around it, and every way out of it in sight */
+.nowread{padding:2px 20px 24px}
+.nowrow{display:grid; grid-template-columns:auto minmax(0,1fr); column-gap:16px; align-content:start; padding:16px 0; border-bottom:1px solid var(--line)}
+.nowcov{align-self:start; padding:0; line-height:0}
+.nowrow .nowcov .covw{width:76px; height:114px; line-height:1.4}
+.nowrow .ri{min-width:0}
 .nowt{display:block; width:100%; padding:0; text-align:left}
-.nowt .t{display:block; font-family:var(--disp); font-weight:600; font-size:17px; line-height:1.2}
-.nowt .sub{display:block; font-size:13.5px; color:var(--ink2); margin-top:1px}
+.nowt .t{display:block; font-family:var(--disp); font-weight:600; font-size:18px; line-height:1.2}
+.nowt .sub{display:block; font-size:13.5px; color:var(--ink2); margin-top:2px}
+.nowt .since{font-style:italic}
 .nownote{display:flex; align-items:flex-start; gap:6px; padding:5px 0 4px; text-align:left; color:var(--brass); font-size:14px; font-weight:600; line-height:1.35; position:relative}
 .nownote svg{flex:none; margin-top:1px}
 .nownote .rownote{margin:0; font-weight:400}
-.nowacts{display:flex; gap:22px; margin-top:1px}
+.nowacts{grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px 20px; margin-top:12px}
+.nowacts button{white-space:nowrap}
 .nowacts button{position:relative; padding:3px 0; font-size:13.5px; font-weight:600; color:var(--link)}
 .nowacts button + button{color:var(--ink2); font-weight:500}
 .nowacts button::after{content:""; position:absolute; inset:-5px -10px -11px}
 .nowtag{margin-top:8px; font-style:italic; color:var(--brass)}
 .morelink.underacts{display:block; margin:12px auto 0; font-size:14px; font-weight:600; color:var(--link)}
-.nowread + .savedhead{padding-top:4px}
 @media (max-width:356px){ #downb, #doneb{white-space:nowrap; padding-left:10px; padding-right:10px} }
+.readempty{min-height:100%; padding:24px 34px 60px; gap:10px}
+.readempty .openbook{display:block; width:42px; height:42px; stroke:var(--brass); fill:none; stroke-width:1.1; margin-bottom:6px}
+.readempty h1{font-size:25px; font-style:normal; color:var(--ink)}
+.readempty p{max-width:30ch; line-height:1.55; text-wrap:pretty}
+.readempty p b{color:var(--ink); font-weight:600}
+.readempty .chip{font-family:var(--body); font-style:normal; font-weight:600; font-size:14px; margin-top:10px}
+
+/* four tabs */
+.tabbar button{min-width:0; letter-spacing:.07em}
+@media (max-width:350px){ .tabbar button{font-size:10px; letter-spacing:.05em} }
+
+/* ---------- the three things a book can be to you: one size, side by side ---------- */
+.three{display:flex; gap:8px; width:100%}
+.addbtn{flex:1 1 0; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:5px; min-height:62px; padding:9px 3px 8px;
+  border-radius:var(--r); border:1.5px solid color-mix(in srgb, var(--link) 55%, transparent); color:var(--link); font-size:13px; font-weight:600; line-height:1.2; text-align:center; white-space:nowrap}
+.addbtn svg{flex:none; stroke:currentColor; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
+.addbtn:active{transform:scale(.97)}
+.addbtn[aria-pressed="true"]{background:var(--bottle); color:var(--on-accent); border-color:var(--btn-border)}
+.addbtn .sm{display:none}
+@media (max-width:374px){ .addbtn .lg{display:none} .addbtn .sm{display:inline} }
+.scanacts .three{flex:1 1 100%}
+/* a search result: one quiet Add, which springs open into the same three */
+#res .rowb{align-items:center; scroll-margin:10px}
+#res .ri .nw{white-space:normal}
+#res .addrow{flex:none; scroll-margin:14px}
+#res .rowb.adding{flex-wrap:wrap}
+#res .rowb.adding .ri{flex:1 1 60%}
+#res .rowb.adding .addrow{flex:1 1 100%}
+#res .addrow .addone{white-space:nowrap}
+#res .addrow .addbtn{min-height:56px}
+#res .shelved{font-size:13.5px; font-weight:600; color:var(--brass); white-space:nowrap}
+.bloom{transform-origin:calc(100% - 28px) -30px; animation:bloom .22s cubic-bezier(.3,1.5,.5,1) both}
+.bloom .addbtn{animation:pop .2s cubic-bezier(.3,1.9,.5,1) both}
+.bloom .addbtn:nth-child(2){animation-delay:.025s}
+.bloom .addbtn:nth-child(1){animation-delay:.05s}
+@keyframes bloom{from{opacity:0; transform:scale(.25,.35)} 60%{opacity:1} to{opacity:1; transform:none}}
+@keyframes pop{from{transform:scale(.6)} to{transform:none}}
+@media (prefers-reduced-motion:reduce){ .bloom, .bloom .addbtn{animation:none} }
+/* sorting a list: four choices, sized to their words so that none is cut at 320 */
+.trow .seg{max-width:300px}
+.trow .seg button{flex:1 1 auto; padding-left:6px; padding-right:6px}
+@media (max-width:350px){ .trow .seg button{font-size:12px; padding-left:3px; padding-right:3px} }
+
+/* ---------- the reason ---------- */
+@container (min-height:540px){ .card:has(.whyfirst) .cov{width:112px} }
+.card .sell.whyfirst{font-size:21px; line-height:1.4; margin-top:22px; text-wrap:pretty}
+.card .tease.whymore{margin-top:16px; padding-top:14px; border-top:1px solid var(--line); font-size:14px; line-height:1.48}
+.card .tease.whymore ~ .tease.whymore{margin-top:12px; padding-top:12px}
+@container (max-height:565px){ .card .sell.whyfirst{font-size:18.5px; margin-top:16px} .card .tease.whymore{margin-top:12px; padding-top:11px; font-size:13.5px} .card .tease.whymore ~ .tease.whymore{margin-top:10px; padding-top:10px} }
+@container (max-height:420px){ .card .sell.whyfirst{font-size:16px; margin-top:12px} .card .tease.whymore{margin-top:9px; padding-top:8px; font-size:12.5px} }
+@container (max-height:368px){ .card .sell.whyfirst{font-size:15px; margin-top:10px} }
+.cback .aboutk{margin-top:14px}
+.cback .aboutk[hidden]{display:none}
+.abouttxt, .aboutsheet{font-family:var(--disp)}
+.aboutsheet{font-size:16px; line-height:1.55}
+.whylead{font-family:var(--disp); font-size:17px; line-height:1.45}
+.whymore{margin-top:10px; padding-top:10px; border-top:1px solid var(--line); font-size:14px; line-height:1.5; color:var(--ink2)}
+.whymore:first-child{margin-top:0; padding-top:0; border-top:0}
+.whylead b, .whymore b{color:var(--brass); font-weight:600}
+:root[data-theme="light"] :is(.whylead, .whymore) b{color:var(--ink); font-weight:650}
+.whymore + .whylead{margin-top:8px}
+
+/* their own line on a card for someone */
+.ownline{display:block; width:100%; background:none; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:12px 0; font-family:var(--disp); font-style:italic; font-size:16.5px; line-height:1.35; color:var(--ink)}
+.ownline::placeholder{color:var(--ink2); opacity:1}
+.ownline:focus{outline:none; border-bottom-color:var(--brass)}
+.ownline.on{border-bottom-color:var(--brass)}
+.notetoggle[hidden]{display:none}

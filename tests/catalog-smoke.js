@@ -76,7 +76,7 @@ async function wire(page, { cat2 = true } = {}){
     const t2 = performance.now(); buildDeck(); const t3 = performance.now();
     return Math.max(t1 - t0, t3 - t2);
   });
-  check('deck build under 80ms over ~9.8k pool', ms < 80, ms.toFixed(1) + 'ms');
+  check('deck build under 80ms over ~9.8k pool, for a stranger', ms < 80, ms.toFixed(1) + 'ms');
 
   // eight tier-2 cards render with no "undefined" and no empty bolds
   const whySample = await page.evaluate(() => {
@@ -85,7 +85,8 @@ async function wire(page, { cat2 = true } = {}){
     return picks.map(b => {
       S.deck = [b.id]; S.deckPos = 0;
       const el = document.createElement('div');
-      el.innerHTML = whyHtml(b) + '|' + frontTeaser(b);
+      S.mode = 'genre';
+      el.innerHTML = whyHtml(b) + '|' + frontHtml(b); S.mode = 'foryou';
       return { id: b.id, title: b.title, text: el.textContent, raw: el.innerHTML };
     });
   });
@@ -94,7 +95,8 @@ async function wire(page, { cat2 = true } = {}){
 
   // put a real tier-2 book on top of the deck and look at the front
   const t2id = await page.evaluate(() => {
-    const b = CATALOG.find(b => !b.sell && b.gr_id && (b.tags||[]).length >= 2 && b.isbn13 && b.ratings_count > 100000);
+    S.tiers.loved = ['the-remains-of-the-day', 'the-martian', 'circe']; rebuildProfile();
+    const b = CATALOG.find(b => !b.sell && b.gr_id && (b.tags||[]).length >= 2 && b.isbn13 && b.ratings_count > 100000 && hasWhy(b) && !known(b.id));
     S.mode = 'foryou'; S.tab = 'discover'; S.view = 'main';
     S.deck = [b.id]; S.deckPos = 0; render();
     return b.id;
@@ -151,7 +153,7 @@ async function wire(page, { cat2 = true } = {}){
   await page2.waitForTimeout(800);
   const n2 = await page2.evaluate(() => CATALOG.length);
   check('aborted catalog2: app boots on the first shelf', n2 === 233, n2 + ' books');
-  const deckOk = await page2.evaluate(() => { buildDeck(); return S.deck.length > 0; });
+  const deckOk = await page2.evaluate(() => { S.tiers.loved = ['the-martian', 'circe']; S.mode = 'foryou'; buildDeck(); return S.deck.length > 0 && S.deck.every(i => isAsk(i) || hasWhy(BY[i])); });
   check('aborted catalog2: a deck still deals', deckOk);
   check('aborted catalog2: zero console errors', errors2.length === 0, errors2.slice(0,2).join(' | '));
 

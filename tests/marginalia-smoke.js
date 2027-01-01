@@ -168,6 +168,7 @@ const check = (name, ok) => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     S.mode = 'foryou'; buildDeck();
     S.deck = [twin, ...S.deck.filter(id => id !== twin)];
     resetWhyState();
+    QUOTED.clear();                                  // the page has dealt already this session: a quote is spent once shown
     const tease = frontTeaser(BY[twin]);
     const back = whyHtml(BY[twin]);
     const cardId = noteQuoteCard();
@@ -177,13 +178,13 @@ const check = (name, ok) => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
     return { tease, back, cardId, aTitle: BY[a].title, otherHasQuote: /You called|You said of/.test(otherTease) };
   }, ids);
   check('front teaser quotes your words verbatim', /You called|You said of/.test(quote.tease) && /Couldn&#39;t put it down/.test(quote.tease));
-  check('back why leads with "In your own words"', /In your own words/.test(quote.back) && /Couldn&#39;t put it down/.test(quote.back));
+  check('back why leads with the same quote', /^<p class="whylead">You (?:called|said of)/.test(quote.back) && /Couldn&#39;t put it down/.test(quote.back));
   check('the quote is pinned to one card per deal', quote.cardId === ids.twin && quote.otherHasQuote === false);
 
   const esc1 = await page.evaluate(({a}) => {
     const saved = S.notes[a];
     S.notes[a] = { text: '<b>sneaky & wild</b> stuff', d: Date.now() };
-    rebuildProfile(); resetWhyState();
+    rebuildProfile(); resetWhyState(); QUOTED.clear();
     const card = noteQuoteCard();
     const tease = card ? frontTeaser(BY[card]) : '';
     S.notes[a] = saved; rebuildProfile(); resetWhyState();

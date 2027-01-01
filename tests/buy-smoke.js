@@ -95,7 +95,7 @@ const cors = {'access-control-allow-origin':'*'};
   /* ---------- 4. undo beside Pass ---------- */
   for(const [w, h] of [[320,568],[360,640],[375,550],[390,660],[390,844]]){
     await page.setViewportSize({width:w, height:h});
-    await page.evaluate(() => { LAST_SWIPE = null; S = Object.assign(freshState(), {view:'main', tab:'discover', askSeen: ASKS.map(a => a.id)}); rebuildProfile(); buildDeck(); render(); });
+    await page.evaluate(() => { LAST_SWIPE = null; S = Object.assign(freshState(), {view:'main', tab:'discover', askSeen: ASKS.map(a => a.id)}); S.tiers.loved = ['the-martian', 'circe', 'educated']; rebuildProfile(); buildDeck(); render(); });
     await page.waitForTimeout(300);
     await page.locator('.deck .card:last-child [data-flyleft]').click(); await page.waitForTimeout(700);
     const g = await page.evaluate(() => { const c = [...document.querySelectorAll('.deck .card')].pop(), R = e => e.getBoundingClientRect();

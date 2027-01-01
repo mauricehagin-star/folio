@@ -78,13 +78,16 @@ const RICH = { tiers: { loved: ['the-secret-history', 'circe', 'the-overstory', 
   const DESC = [[S1, S2, S3, S5].join(' '), S3, [S3, S5, S1].join(' '), S1, S1 + ' ' + S5 + ' The last line trails away into'];
   let grow = [];
   for(const [w, h] of SIZES){ await page.setViewportSize({ width: w, height: h });
-    const r = await page.evaluate(([DESC]) => { document.querySelectorAll('.sheet,.sheetveil').forEach(e => e.remove());
+    const sweep = mode => page.evaluate(([DESC, mode]) => { document.querySelectorAll('.sheet,.sheetveil').forEach(e => e.remove());
       S = Object.assign(freshState(), { view: 'main', tab: 'discover', salt: 'q', askSeen: ASKS.map(a => a.id), lastVisit: todayKey(), arrived: todayKey() });
       const find = t => CATALOG.find(b => b.title.startsWith(t)).id, sh = find('A Short History of Nearly');
+      S.mode = mode; S.genre = mode === 'genre' ? 'literary' : null;
       S.tiers.loved = [sh, 'circe', 'the-overstory', 'stoner', find('The Curious Incident')];
       S.notes = { circe: { text: 'I loved how lonely it was and I kept rereading whole pages of it out loud because the sentences are gorgeous and they never show off. The sentences are gorgeous.', d: 1 } };
       rebuildProfile(); buildDeck(); render();
-      const long = [], pool = [...CATALOG.filter(b => b.sell && !known(b.id)).filter((b, i) => i % 4 === 0), ...CATALOG.filter((b, i) => !b.sell && !known(b.id) && !heldOff(b) && (i % 60 === 0 || fullT(b.title).length > 70)).slice(0, 190)];
+      // For you only ever deals a book with a reason: that sweep is over those
+      const fy = mode === 'foryou', long = [], pool = fy ? (c => [...c.filter(b => b.sell), ...c.filter((b, i) => !b.sell && (i % 9 === 0 || fullT(b.title).length > 60))].slice(0, 230))(CATALOG.filter(b => !known(b.id) && !heldOff(b) && hasWhy(b)))
+        : [...CATALOG.filter(b => b.sell && !known(b.id)).filter((b, i) => i % 4 === 0), ...CATALOG.filter((b, i) => !b.sell && !known(b.id) && !heldOff(b) && (i % 60 === 0 || fullT(b.title).length > 70)).slice(0, 190)];
       const o = { n: 0, quotes: 0, over: [], cut: [], jacket: [], details: [], full: 0, titles: [], chars: 0, j: 0, jl: 0 };
       pool.forEach((b, k) => { if(!b.sell) b.desc = DESC[k % DESC.length];
         S.deck = [b.id]; S.deckPos = 0; S.dealt = []; S.hand = null; whyState.noteCard = undefined; QUOTED.clear(); PLAN.key = null; drawDeck(document.querySelector('#deckarea'));
@@ -95,13 +98,16 @@ const RICH = { tiers: { loved: ['the-secret-history', 'circe', 'the-overstory', 
         for(const m of t.matchAll(/You (?:said|called)[^\u201c]*\u201c([^\u201d]*)\u201d/g)){ o.quotes++; if(!/[.!?]$/.test(m[1]) || /\u2026/.test(m[1])) o.cut.push(m[1]); }
         const x = f.querySelector('.jtxt'); if(x){ o.j++; if(k % 5 === 0){ o.jl++; o.chars += x.textContent.length; } if(!/[.!?]["\u201d\u2019)]?$/.test(x.textContent.trim()) || /\u2026/.test(x.textContent)) o.jacket.push(x.textContent.slice(-40)); }
         if(why.includes(BY[sh].title)) o.full++; else if(/A Short History[^.]*\u2026/.test(why) && a.offsetTop - end > 40) o.titles.push(b.title); });
-      return o; }, [DESC]);
+      return o; }, [DESC, mode]);
+    const r = await sweep('genre'), y = await sweep('foryou');
+    check(`cards ${w}x${h}: For you, nothing spills over ${y.n} reasons, quotes whole, no jacket up front, Details on all`, y.n > 150 && !y.over.length && y.quotes > 0 && !y.cut.length && y.j === 0 && !y.details.length && y.full > 0 && !y.titles.length, JSON.stringify([y.n, y.quotes, y.full, y.over.slice(0, 3), y.cut.slice(0, 3), y.titles.slice(0, 3)]));
     grow.push(Math.round(r.chars / Math.max(1, r.jl)));
     check(`cards ${w}x${h}: nothing spills over ${r.n} cards`, r.n > 150 && !r.over.length, r.over.slice(0, 3).join(' | '));
     check(`cards ${w}x${h}: quotes are whole sentences, jackets end on one`, r.quotes > 0 && !r.cut.length && r.j > 50 && !r.jacket.length, `${r.quotes} quotes, ${r.j} jackets ` + [...r.cut, ...r.jacket].slice(0, 3).join(' | '));
     check(`cards ${w}x${h}: Details on every one`, !r.details.length, r.details.slice(0, 3).join(' | '));
     check(`cards ${w}x${h}: a long title is said in full unless there's no room`, r.full > 0 && !r.titles.length, r.full + ' ' + r.titles.slice(0, 3).join(' | ')); }
-  check('cards: a bigger card carries more of the jacket', grow[7] > grow[4] * 1.4, grow.join());
+  // 390x844 sets the words larger instead, so like is compared with like: same type, taller card
+  check('cards: a bigger card carries more of the jacket', grow[6] > grow[4] * 1.3 && grow[7] > grow[0] * 1.4, grow.join());
 
   await page.setViewportSize({ width: 390, height: 660 }); await reset(RICH); await W(200);
   check('details: said once per card, and "Tap for more" is gone after the first hand', await page.evaluate(() => { const c = document.querySelector('.card:last-child .cfront'); return c.querySelectorAll('[data-details]').length === 1 && !c.querySelector('.fliphint') && !/Tap for more/i.test(c.innerText); }));

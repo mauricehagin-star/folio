@@ -110,9 +110,9 @@ async function ol(page){   // answers every title/author search with that very b
   await page.evaluate(() => { S.passes = ['1984']; const id = t => CATALOG.find(b => b.title === t).id; window.__p = id('1984'); window.__s = id('Dune'); window.__d = id('Piranesi');
     S.passes = [__p]; S.saved = [__s]; S.savedMeta[__s] = { d: 1, m: 'x' }; S.dnf = [__d]; S.addFrom = 'discover'; setView('build'); });
   const add = async (q, id) => { await page.fill('#q', q); await W(700);
-    const row = page.locator(`#res .rowb[data-bid="${id}"]`), before = await row.locator('button').textContent();
-    await row.locator('button').click(); await W(200); await page.click('.sheet [data-t="loved"]'); await W(200);
-    return { before, after: await row.locator('button').textContent(), q: await page.inputValue('#q'), toast: await page.textContent('.toast').catch(() => '') }; };
+    const row = page.locator(`#res .rowb[data-bid="${id}"]`), before = await (await row.locator('.addone').click(), row.locator('[data-add="read"]')).textContent();
+    await row.locator('[data-add="read"]').click(); await W(200); await page.click('.sheet [data-t="loved"]'); await W(200);
+    return { before, after: await row.locator('.addrow').textContent(), q: await page.inputValue('#q'), toast: await page.textContent('.toast').catch(() => '') }; };
   const ids = await page.evaluate(() => ({ p: __p, s: __s, d: __d }));
   const a1 = await add('1984', ids.p), a2 = await add('Dune', ids.s), a3 = await add('Piranesi', ids.d);
   const st = await page.evaluate(() => ({ on: [__p, __s, __d].every(i => S.tiers.loved.includes(i)), off: !S.passes.length && !S.saved.length && !S.dnf.length }));
@@ -120,7 +120,7 @@ async function ol(page){   // answers every title/author search with that very b
   check('A3 the row then says so', [a1, a2, a3].every(x => /Shelved/.test(x.after)));
   await page.fill('#q', 'Circe'); await W(700); await page.locator('#res .rowb .ri').first().click(); await W(250);
   await page.click('#readb'); await W(200); await page.click('.sheet [data-t="loved"]'); await W(300);
-  const a5 = await page.evaluate(() => ({ q: document.querySelector('#q').value, rows: document.querySelectorAll('#res .rowb').length, btn: document.querySelector('#res .rowb button').textContent, toast: document.querySelector('.toast')?.textContent || '' }));
+  const a5 = await page.evaluate(() => ({ q: document.querySelector('#q').value, rows: document.querySelectorAll('#res .rowb').length, btn: document.querySelector('#res .rowb .addrow').textContent, toast: document.querySelector('.toast')?.textContent || '' }));
   check('A5 from add-books: the search survives, the row updates, the toast shows', a5.q === 'Circe' && a5.rows > 0 && /Shelved/.test(a5.btn) && /shelf/.test(a5.toast) && !/—/.test(a5.toast), JSON.stringify(a5));
 
   const CSV = 'Book Id,Title,Author,My Rating,Average Rating,ISBN13,Exclusive Shelf\n1,1984,George Orwell,5,4.1,,read\n2,Dune,Frank Herbert,4,4.2,,read\n3,Circe,Madeline Miller,0,4.2,,currently-reading\n4,Emma,Jane Austen,0,4.0,,to-read\n5,Beloved,Toni Morrison,3,3.8,,read\n6,"Beloved (Everyman)",Toni Morrison,3,3.8,,read\n7,Piranesi,Susanna Clarke,5,4.2,,read\n';
@@ -243,7 +243,9 @@ async function ol(page){   // answers every title/author search with that very b
         const T = s => (c.querySelector('.cfront ' + s)?.textContent || '').trim(); const jac = T('[data-jacket]');
         const parts = { sell: T('.sell:not(.t2):not(.t2lead)'), jac, lead: T('.t2lead'), tease: T('.tease') }, rate = T('[data-rate]');
         const words = Object.values(parts).filter(x => x.length > 5).length; const own = parts.sell || /What it's about/i.test(jac);
-        return { t: c.querySelector('.tcol .t').textContent, ok: words + (own && rate ? 1 : 0) >= 2, by: T('.a'), rate }; });
+        // For you: a reason on the front, the book itself behind Details. The browsing shelves: two things on the front, and with every lookup down its shelf and its rating are two
+        const why = S.mode === 'foryou', about = (c.querySelector('[data-about] .whyhtml')?.textContent || '').trim(), names = [...rankAll(), ...S.saved].some(i => c.querySelector('.whyfirst')?.textContent.includes(fullT(BY[i].title)));
+        return { t: c.querySelector('.tcol .t').textContent, ok: why ? names && !jac && (about.length > 20 || !hasCopy(BY[c.dataset.bid])) : words + (own && rate ? 1 : 0) >= 2 || !!c.querySelector('.hookline') && words >= 1 && !!rate, by: T('.a'), rate }; });
       if(!c) break; seen++; if(!c.ok) thin.push(c.t);
       await page.evaluate(() => document.querySelector('.deck .card:last-child')._fly(-1)); await W(330);
     }
@@ -300,7 +302,7 @@ async function ol(page){   // answers every title/author search with that very b
   await reset();
   const qt = await page.evaluate(() => { const nb = CATALOG.find(b => b.sell && specific(b.tags).length), t = specific(nb.tags)[0], b = CATALOG.find(x => x.id !== nb.id && !known(x.id) && (x.tags || []).includes(t));
     if(!readSet().has(nb.id)) S.tiers.loved.push(nb.id);
-    const Q = s => { S.notes = { [nb.id]: { text: s, d: 1 } }; rebuildProfile(); const q = noteQuoteFor(b); return q ? q.tease.replace(/<[^>]+>/g, '') + ' || ' + q.html.replace(/<[^>]+>/g, '') : null; };
+    const Q = s => { S.notes = { [nb.id]: { text: s, d: 1 } }; rebuildProfile(); const q = noteQuoteFor(b); return q ? q.tease.replace(/<[^>]+>/g, '') : null; };
     return { x: Q('x'), good: Q('good'), clause: Q('strange and quietly devastating'), sent: Q('The sentences were gorgeous and I could not put it down'), it: Q('it was devastating and brilliant') }; });
   check('B18 one letter, or one word, is never quoted', qt.x === null && qt.good === null);
   check('B18 a clause sits in the sentence', /You called .+ “strange and quietly devastating\.” /.test(qt.clause), qt.clause);

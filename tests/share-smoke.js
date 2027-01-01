@@ -56,10 +56,12 @@ const ART = '<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><r
   await page.click('#sendb'); await drawn(); await read();
   const LINES = ['I thought of you when I read this.', 'This has you all over it.', 'Read this so we can talk about it.'];
   const opts = await page.$$eval('.linepick button', x => x.map(b => [b.textContent, b.getAttribute('aria-pressed')]));
-  check('composer: three lines, the first one chosen', opts.map(o => o[0]).join() === LINES.join() && opts.map(o => o[1]).join() === 'true,false,false', JSON.stringify(opts));
-  for(const i of [1, 2, 0]){ await page.evaluate(() => { __said = []; }); await page.click(`[data-line="${i}"]`); await drawn();
+  const KEY = await page.evaluate(() => noteSnippet(S.notes.circe.text)), LEAD = `\u201c${KEY}\u201d I thought of you.`, ALL = [LEAD, ...LINES];
+  check('composer: their own words lead and are chosen, and the three lines stay', opts.map(o => o[0]).join() === ALL.join() && opts.map(o => o[1]).join() === 'true,false,false,false', JSON.stringify(opts));
+  check('composer: the card shows that quote before anything is sent, and it isn\'t offered twice', await page.evaluate(l => __said.join(' ').includes(l) && document.querySelector('.notetoggle').hidden, LEAD));
+  for(const i of [1, 2, 3, 0, 1]){ await page.evaluate(() => { __said = []; }); await page.click(`[data-line="${i}"]`); await drawn();
     const said = (await page.evaluate(() => __said.join(' ')));
-    check(`composer: line ${i + 1} is the one drawn`, said.includes(LINES[i]) && LINES.every((l, k) => k === i || !said.includes(l)) && /Circe/.test(said) && /H A N D E D/.test(said), said); }
+    check(`composer: line ${i + 1} is the one drawn`, said.includes(ALL[i]) && ALL.every((l, k) => k === i || !said.includes(l)) && /Circe/.test(said) && /H A N D E D/.test(said), said); }
   const off = await page.evaluate(() => ({ on: document.querySelector('[data-withnote]').checked, said: __said.join(' '), q: noteSnippet(S.notes.circe.text) }));
   check('note: offered, and off until asked for', !off.on && !off.said.includes('In my own words'), JSON.stringify(off));
   await page.click('[data-withnote]'); await drawn();
@@ -71,7 +73,7 @@ const ART = '<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><r
   await W(2900); check('send: the button comes back', await page.textContent('[data-send]') === 'Send it');
   await page.evaluate(() => { __mode = 'abort'; }); await page.click('[data-send]'); await W(100);
   check('send: changing your mind says nothing and copies nothing', await page.textContent('[data-send]') === 'Send it' && await page.evaluate(() => !__clip.length));
-  await page.evaluate(() => { __mode = 'none'; }); await page.click('[data-line="1"]'); await drawn(); await page.click('[data-send]'); await W(100);
+  await page.evaluate(() => { __mode = 'none'; }); await page.click('[data-line="2"]'); await drawn(); await page.click('[data-send]'); await W(100);
   const clip = await page.evaluate(() => ({ t: document.querySelector('[data-send]').textContent, c: __clip.at(-1), keep: !document.querySelector('[data-savecard]').hidden }));
   check('send: no share sheet means copied, ready to paste, and the card can be saved', clip.t === 'Copied, ready to paste' && clip.c.startsWith(LINES[1]) && clip.c.includes('?b=circe') && clip.keep, JSON.stringify(clip));
   copy.push(sent.text, clip.c);

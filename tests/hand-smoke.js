@@ -47,6 +47,10 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   await page.click('#skip');                       // straight to the deck, cold start
   await page.waitForSelector('.deck .card', {timeout: 8000});
   await page.waitForFunction(() => { try { return CATALOG.length > 9000; } catch(e){ return false; } }, {timeout: 20000});
+  // a stranger is dealt wild cards; the hand is for someone we know something about
+  check('"Just show me books" shows books: wild cards, and no hand counted', await page.evaluate(() => S.mode === 'surprise' && document.querySelectorAll('.deck .card').length > 0 && !document.querySelector('.handmark')));
+  await page.evaluate(() => { S.tiers.loved = ['the-remains-of-the-day', 'the-martian', 'educated']; render(); });
+  check('…and the first loved book turns it into For you', await page.evaluate(() => S.mode === 'foryou' && S.deck.every(i => !BY[i] || hasWhy(BY[i]))));
   await page.waitForTimeout(400);
 
   // --- the marker ---
@@ -106,7 +110,7 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   check('a new day deals a new hand (Hand 1 of 5)', /^Hand 1 of 5/.test(m), m);
 
   // --- tier-2 cards in the hand carry the marker too ---
-  await page.evaluate(() => { const b = CATALOG.find(x => !x.sell && !known(x.id) && (x.tags||[]).length);
+  await page.evaluate(() => { const b = CATALOG.find(x => !x.sell && !known(x.id) && hasWhy(x));
     S.deck = [b.id]; S.deckPos = 0; render(); });
   await page.waitForTimeout(400);
   m = await markTxt(page);
@@ -144,15 +148,15 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   // a specific tag with a named neighbor still speaks
   const tieR = await page.evaluate(() => {
     const sells = CATALOG.filter(x => x.sell);
-    const b = CATALOG.find(x => !x.sell && !known(x.id) && !isGrave(x) && specific(x.tags || []).length && x.isbn13 && sells.some(n => kinship(n, x) && n.tags.includes(specific(x.tags)[0])));
+    const b = CATALOG.find(x => !x.sell && !known(x.id) && !isGrave(x) && specific(x.tags || []).length && x.isbn13 && sells.some(n => kinship(n, x) && specific(n.tags)[0] === specific(x.tags)[0]));
     const t = specific(b.tags)[0];
-    const n = sells.find(x => kinship(x, b) && x.tags.includes(t));
+    const n = sells.find(x => kinship(x, b) && specific(x.tags)[0] === t);
     seedToTier(n.id, 'loved');
     S.tagW[t] = 1.2;
     window.__t2b = b; window.__t2tag = t;
     return { tie: frontTeaser(b), t };
   });
-  check('specific shared tag + named neighbor still speaks', tieR.tie.includes(tieR.t) && /<b>/.test(tieR.tie), tieR.tie.slice(0, 70));
+  check('specific shared tag + named neighbor still speaks', tieR.tie.includes(tieR.t.replace(/-/g, ' ')) && /<b>/.test(tieR.tie), tieR.tie.slice(0, 70));
 
   // excerpt selection follows the reader: two profiles, two different excerpts
   const picks = await page.evaluate(() => {
@@ -169,12 +173,13 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
     picks.p1 !== picks.p2 && /detective|murderer/i.test(picks.p1) && !/detective|murderer/i.test(picks.p2),
     (picks.p1 || '').slice(0, 50) + ' || ' + (picks.p2 || '').slice(0, 50));
 
+  // on the browsing shelves the book's own words share the front (For you keeps them behind Details)
   // hierarchy on the card: personal line largest, jacket under it, labeled
   await page.evaluate(() => {
     const b = window.__t2b;
     S.tagW[window.__t2tag] = 1.2;
     b.desc = 'From the ruins of an old world, a story of escape and survival. The writing is lyrical and strange.';
-    S.deck = [b.id]; S.deckPos = 0; S.hand = null; S.mode = 'foryou'; render();
+    S.deck = [b.id]; S.deckPos = 0; S.hand = null; S.mode = 'genre'; S.genre = 'literary'; render();
   });
   await page.waitForTimeout(450);
   const hier = await page.evaluate(() => {
@@ -230,7 +235,7 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   const demo = await page.evaluate(() => {
     const dry = CATALOG.find(x => !x.sell && !known(x.id) && x !== window.__hb && x !== window.__t2b && specific(x.tags||[]).every(t => !S.tagW[t]));
     dry.desc = null; dry.tags = ['memoir'];
-    const wet = CATALOG.find(x => x.sell && !known(x.id));
+    const wet = CATALOG.find(x => x.sell && !known(x.id) && hasWhy(x));
     S.deck = [dry.id, wet.id]; S.deckPos = 0; render();
     return new Promise(res => setTimeout(() => res({
       top: document.querySelector('.deck .card:last-child')?.dataset.bid, dry: dry.id, wet: wet.id }), 350));
@@ -277,7 +282,7 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   check('share button lands on Saved/Shared ✓ (download fallback in headless)', /✓/.test(btnTxt), btnTxt);
 
   // --- light theme spot ---
-  await page.evaluate(() => { document.querySelector('.sheetx')?.click(); S.tab = 'discover'; S.hand = null; render(); });
+  await page.evaluate(() => { document.querySelector('.sheetx')?.click(); S.tab = 'discover'; S.hand = null; S.mode = 'foryou'; buildDeck(); render(); });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.evaluate(() => { document.documentElement.setAttribute('data-theme', 'light'); localStorage.setItem('handed-theme','light'); });
   await page.waitForTimeout(500);

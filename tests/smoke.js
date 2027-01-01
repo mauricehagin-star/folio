@@ -76,24 +76,24 @@ const FIX = {
   await page.fill('#q', 'the martian'); await page.waitForTimeout(800); await shot('g02-search');
   const firstTitle = await page.locator('#res .rowb .t').first().textContent();
   check('search ranked by likelihood (The Martian first)', firstTitle.trim() === 'The Martian');
-  await page.locator('#res .rowb', {hasText:'The Martian'}).first().locator('button.achip').click();
+  await page.locator('#res .rowb', {hasText:'The Martian'}).first().locator('.addone').click(); await page.locator('#res [data-add="read"]').click();
   await page.waitForTimeout(350); await shot('g03-tier');
   await page.click('[data-t="loved"]'); await page.waitForTimeout(500);
   check('no duel during build', !(await page.$('.view.place')));
   check('still in build view', !!(await page.$('.view.build')));
   await page.fill('#q', 'lessons in chemistry'); await page.waitForTimeout(800);
-  await page.locator('#res .rowb button.achip').first().click(); await page.waitForTimeout(300);
+  await page.locator('#res .rowb .addone').first().click(); await page.locator('#res [data-add="read"]').click(); await page.waitForTimeout(300);
   await page.click('[data-t="loved"]'); await page.waitForTimeout(400);
   check('still no duel after 2nd add', !(await page.$('.view.place')));
   await page.fill('#q', 'born to run'); await page.waitForTimeout(800);
-  await page.locator('#res .rowb button.achip').first().click(); await page.waitForTimeout(300);
+  await page.locator('#res .rowb .addone').first().click(); await page.locator('#res [data-add="read"]').click(); await page.waitForTimeout(300);
   await page.click('[data-t="fine"]'); await page.waitForTimeout(400);
   // two more into the SAME tiers so the queue holds 3 books (the back-to-back duel path)
   await page.fill('#q', 'the hobbit j.r.r. tolkien'); await page.waitForTimeout(800);
-  await page.locator('#res .rowb button.achip').first().click(); await page.waitForTimeout(300);
+  await page.locator('#res .rowb .addone').first().click(); await page.locator('#res [data-add="read"]').click(); await page.waitForTimeout(300);
   await page.click('[data-t="loved"]'); await page.waitForTimeout(400);
   await page.fill('#q', 'quiet susan cain'); await page.waitForTimeout(800);
-  await page.locator('#res .rowb button.achip').first().click(); await page.waitForTimeout(300);
+  await page.locator('#res .rowb .addone').first().click(); await page.locator('#res [data-add="read"]').click(); await page.waitForTimeout(300);
   await page.click('[data-t="fine"]'); await page.waitForTimeout(400);
 
   // goodreads import
@@ -139,7 +139,7 @@ const FIX = {
   // pin a premium card (it carries a cover_m) so the l/→m/ cascade is observable
   // whatever the 10k shelf dealt on top
   await page.evaluate(() => {
-    S.deck = ['the-shadow-of-the-wind', ...S.deck.filter(id => id !== 'the-shadow-of-the-wind')];
+    S.mode = 'surprise'; S.deck = ['the-shadow-of-the-wind', ...S.deck.filter(id => id !== 'the-shadow-of-the-wind')];
     S.deckPos = 0; render();
   });
   await page.waitForTimeout(900);
@@ -161,6 +161,7 @@ const FIX = {
     front.hasRating ? (front.rateShown && front.rateTxt.includes(front.expect)) : !front.rateShown);
   // the pinned card's only tie was one saved book's genre, which no longer counts as evidence:
   // the teaser is judged across the hand instead, and a card without one must be clean
+  await page.evaluate(() => { S.mode = 'foryou'; buildDeck(); render(); });
   const ties = await page.evaluate(() => S.deck.slice(1, 11).filter(id => BY[id]).map(id => frontTeaser(BY[id])));
   check('front why-teaser present with bolding', ties.filter(t => t.length > 10 && /<b>/.test(t)).length >= ties.length * .7 && (!front.teaseTxt || front.teaseBold), ties.length);
   // defense in depth: a ranked twin (other edition, other id) keeps its catalog copy out of the deck
@@ -191,9 +192,9 @@ const FIX = {
     rebuildProfile();
     const phrases = [...Object.values(BRIDGE_TAGS), ...BRIDGE_AXES.flat()];
     let cited = 0, bridged = 0;
-    for(const b of CATALOG.filter(x => !known(x.id)).slice(0, 60)){
+    for(const b of CATALOG.filter(x => !known(x.id)).slice(0, 400)){
       resetWhyState();
-      const h = whyHtml(b);
+      const h = whysFor(b).filter(o => o.kind === 'rank').flatMap(o => o.say[1]).join(' ');
       if(h.includes('you put')){ cited++; if(phrases.some(p => h.includes(p))) bridged++; }
     }
     const saveLog = S.compLog;

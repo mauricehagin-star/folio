@@ -157,6 +157,7 @@ const APPLE = { feed: { results: [
   await page.keyboard.press('ArrowRight');
   await page.waitForTimeout(700);
   // for-you injection while pool is warm
+  await page.evaluate(() => { S.tiers.loved = ['the-martian', 'circe', 'the-remains-of-the-day', 'never-let-me-go', 'educated'].filter(i => BY[i]); S.blind = false; rebuildProfile(); });   // For you needs someone to pick for
   await page.click('[data-m="foryou"]'); await page.waitForTimeout(700);
   const injected = await page.evaluate(() => S.deck.filter(id => BY[id]?.live).length);
   check('for-you deck interleaves fresh books (≤3)', injected >= 1 && injected <= 3);

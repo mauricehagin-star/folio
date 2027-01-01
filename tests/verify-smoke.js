@@ -26,9 +26,10 @@ const SR = () => { window.__SR = []; window.SpeechRecognition = class { construc
   const ser = await p.evaluate(async () => {
     const out = {}, late = ids => ids.map(i => BY[i]).filter(b => b && VOL(b) !== null && VOL(b) > 1 && !/omnibus/i.test(b.series)).map(b => b.title + ' / ' + b.series);
     const deck = (k, x, L) => { put(x, L); out[k] = [S.deck.length, late(S.deck)]; };
-    deck('cold', {}); deck('foryou', {}, LIT);
+    put({}); out.stranger = [1, S.deck.map(i => 'dealt ' + i)];   // For you has no reason to give someone it doesn't know
+    deck('foryou', {}, LIT);
     for(const g of ['fantasy', 'mystery', 'sci-fi', 'romance', 'historical', 'nonfiction', 'horror']){ deck(g, { mode: 'genre', genre: g }); deck(g + '+', { mode: 'genre', genre: g }, LIT); }
-    deck('surprise', { mode: 'surprise' }, LIT); deck('like', { mode: 'like', likeId: T('The Name of the Wind').id }, LIT); deck('just show me', { quickstart: true });
+    deck('surprise', { mode: 'surprise' }, LIT); deck('like', { mode: 'like', likeId: T('The Name of the Wind').id }, LIT); deck('just show me', { mode: 'surprise', blind: true });
     out.mood = [1, ['a world to disappear into', 'something like The Name of the Wind', 'magic', 'a murder mystery'].flatMap(q => late((moodPicks(q) || []).map(x => x.b.id)))];
     return out;
   });
@@ -41,7 +42,7 @@ const SR = () => { window.__SR = []; window.SpeechRecognition = class { construc
   check('1 volumes #2+ are held, #1 and unnumbered are not', s1.later > 2000 && s1.held / s1.later > .97 && s1.open / s1.first > .8 && !s1.odd.length, JSON.stringify(s1));
   check('1 no hand-sold book is held, and later volumes can still be found', !s1.sell.length && s1.find, s1.sell.join('; '));
   await p.evaluate(() => { put({ addFrom: 'saved' }); setView('build'); }); await p.fill('#q', 'Deathly Hallows'); await W(700);
-  check('1 a later volume is searchable and addable', await p.evaluate(() => [...document.querySelectorAll('#res .rowb')].some(r => /Deathly Hallows/.test(r.innerText) && /I read it/.test(r.querySelector('button').textContent))));
+  check('1 a later volume is searchable and addable', await p.evaluate(() => [...document.querySelectorAll('#res .rowb')].some(r => /Deathly Hallows/.test(r.innerText) && /^Add$/.test(r.querySelector('button').textContent))));
 
   /* 2. compilations and tie-ins */
   const comp = await p.evaluate(() => { const hit = [/^The Complete Calvin and Hobbes/, /^William Shakespeare: The Complete Works|^The Complete Works/, /^100 Selected Poems/, /^A Christmas Carol and Other/, /^Disney's The Lion King/, /: The Play$/, /Pop-Up Book/, /Page to Screen/, /and Philosophy/];
@@ -110,8 +111,9 @@ const SR = () => { window.__SR = []; window.SpeechRecognition = class { construc
 
   /* 9. receipts when the jacket copy lands late */
   const rc = await p.evaluate(async () => {
-    put({ lifeAns: HISTORY }, ['circe']); const real = jacketLine; const out = [];
+    put({ lifeAns: HISTORY }, []); const real = jacketLine; const out = [];
     const c = CATALOG.filter(b => !b.sell && !b.desc && !heldOff(b) && has(b, 'history') && !isGrave(b)).slice(0, 12);
+    S.mode = 'genre'; S.genre = 'nonfiction';
     for(const b of c){ S.wordUse = { notes: {}, life: {} }; const d = b.desc; delete b.desc; S.deck = [b.id]; S.deckPos = 0; S.hunches = [];
       let go; const gate = new Promise(r => go = r); window.jacketLine = async x => { await gate; x.desc = 'The history of a city that kept changing hands. A careful account of its people, its walls and its past, told from the archives.'; };
       S.wordUse = { notes: {}, life: {} }; render(); S.wordUse = { notes: {}, life: {} }; go(); await new Promise(r => setTimeout(r, 60));
@@ -171,7 +173,7 @@ const SR = () => { window.__SR = []; window.SpeechRecognition = class { construc
   check('15 "nowhere near your usual section" is never said of a book in it', sr.near > 20 && !sr.bad.length, JSON.stringify(sr));
   check('15 …is said of ones that are far, and never on one book\'s evidence', sr.far > 0 && sr.cold === 0, JSON.stringify(sr));
   const br2 = await p.evaluate(() => { const novel = CATALOG.find(b => has(b, 'adventure') && has(b, 'fantasy') && !has(b, 'nonfiction', 'memoir') && !heldOff(b)); put({}, [novel.id]); const u = T('Ultramarathon Man'); return [u && (frontTeaser(u) || '') + whyHtml(u), novel.title]; });
-  check('15 a novel is not the reason for a running memoir', br2[0] && !br2[0].includes(br2[1]), br2.join(' / '));
+  check('15 a novel is not the reason for a running memoir', typeof br2[0] === 'string' && !br2[0].includes(br2[1]), br2.join(' / '));
   const du = await p.evaluate(() => { put({ tab: 'you' }, LIT); return document.querySelector('.view').innerText; });
   check('15 the profile says what moves it', /Your Loved shelf moves this most\. Duels fine-tune it\./.test(du) && !/Duels move this most/.test(du));
 

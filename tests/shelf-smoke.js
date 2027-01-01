@@ -168,7 +168,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   const CSV = 'Book Id,Title,Author,My Rating,Average Rating,ISBN13,Exclusive Shelf\n1,1984,George Orwell,5,4.1,,read\n2,Dune,Frank Herbert,2,4.2,,read\n3,Circe,Madeline Miller,0,4.2,,currently-reading\n4,Emma,Jane Austen,0,4.0,,to-read\n';
   await put(); await page.setInputFiles('#grfile2', { name: 'g.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV) }); await page.waitForSelector('#applyb', { state: 'visible' });
   r = await rows(); await keep();
-  check('Goodreads: read is Read it, reading and to-read are Want to, owned off', r.map(x => x.t + ':' + x.d + ':' + x.own).join() === '1984:read:false,Dune:read:false,Circe:want:false,Emma:want:false', JSON.stringify(r));
+  check('Goodreads: read is Read it, reading is Reading, to-read is Want to, owned off', r.map(x => x.t + ':' + x.d + ':' + x.own).join() === '1984:read:false,Dune:read:false,Circe:now:false,Emma:want:false', JSON.stringify(r));
   await page.click('#applyb'); await sleep(150); await keep();
   st = await page.evaluate(() => ({ l: S.tiers.loved.map(i => BY[i].title).join(), n: S.tiers.nope.map(i => BY[i].title).join(), s: S.saved.map(i => BY[i].title).join(), now: Object.keys(S.reading).map(i => BY[i].title).join(), q: queueCount(), g: S.grImported }));
   check('Goodreads: stars still set the shelf, and reading goes to Reading now', st.l === '1984' && st.n === 'Dune' && st.s === 'Emma' && st.now === 'Circe' && st.q === 0 && st.g, JSON.stringify(st));
@@ -244,8 +244,8 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   check('four or five saves weigh what one loved book does', w.saves[2] < w.loved && w.saves[4] >= w.loved * .85 && w.saves[0] < w.loved * .35, JSON.stringify([w.loved, w.saves]));
   check('ten read, thirty saved at once: the deck still follows what was read', w.w[2] >= 8 && w.w[3] === 30 && w.after.n >= 8 && w.after.sf >= 7 && w.after.rom <= 2 && w.w[1] < w.w[0] * .5, JSON.stringify([w.w, w.before, w.after]));
   check('and the axes barely move', w.ax < .12, w.ax);
-  check('of two alike, the read book is cited before the saved one', w.lead[0] === w.read1 + ':neighbor' && w.lead.some(x => x === 'twin:queue'), w.lead.join());
-  check('a saved book may still be cited alone', /It would sit well beside <b>Twin Moons<\/b> on your saved list/.test(w.only.replace(/<span[^>]*>|<\/span>/g, '')));
+  check('of two alike, the read book is cited before the saved one', w.lead[0] === w.read1 + ':nearest' && w.lead.some(x => x === 'twin:queue'), w.lead.join());
+  check('a saved book may still be cited alone', /You saved <b>Twin Moons<\/b>/.test(w.only) && /<b>Twin Moons<\/b> is on your saved list/.test(w.only) && !/\bloved?\b/i.test(w.only), w.only);
 
   const bad = [...copy].flatMap(t => t.split('\n')).filter(l => BAD.test(l));
   check('copy: no em-dashes, no time of day, nothing unfilled', copy.size > 12 && !bad.length, bad.join(' | '));
