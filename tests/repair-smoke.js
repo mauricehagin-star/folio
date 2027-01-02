@@ -278,10 +278,8 @@ async function ol(page){   // answers every title/author search with that very b
 
   /* ---------- B15 bookplate ---------- */
   await reset();
-  const pt = await page.evaluate(async () => { const first = BY[rankAll()[0]].title, last = rankAll().at(-1); toggleFave(last); bookplate(plateFour()); const sheet = document.querySelector('.plate-trait').textContent;
-    const drawn = [], f = CanvasRenderingContext2D.prototype.fillText; CanvasRenderingContext2D.prototype.fillText = function(t, ...a){ drawn.push(t); return f.call(this, t, ...a); };
-    await plateBlob(plateFour()); CanvasRenderingContext2D.prototype.fillText = f; return { first, sheet, png: drawn.find(t => /Top of the shelf/.test(t)), pinned: BY[plateFour()[0]].title }; });
-  check('B15 the plate and its PNG name the overall #1, whatever is pinned', pt.sheet.endsWith(pt.first) && pt.png.endsWith(pt.first) && pt.pinned !== pt.first, JSON.stringify(pt));
+  const pt = await page.evaluate(async () => { const last = S.tiers.loved.at(-1); S.faves = [S.tiers.fine[0], last]; const four = plateFour(); return { four, last, loved: S.tiers.loved, other: (await plateBlob(S.tiers.fine)).size > 0 }; });
+  check('B15 only loved books go on the plate, pinned ones first, whatever an old pin says', pt.four[0] === pt.last && pt.four.every(id => pt.loved.includes(id)), JSON.stringify(pt));
 
   /* ---------- B16 + B17 numbers ---------- */
   const nm = await page.evaluate(() => { const g = BY['a-gentleman-in-moscow'], dem = CATALOG.find(b => b.title === 'Demon Copperhead'), cer = CATALOG.find(b => b.title === 'The House in the Cerulean Sea');

@@ -1,6 +1,6 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v29";
+const SHELL = "handed-shell-v30";
 const COVERS = "handed-covers-v1";
 const COVERS_MAX = 240;              // opaque responses count heavily against the storage quota: keep the recent ones
 const VENDOR = "handed-vendor-v1";   // OCR and barcode runtimes, cached on first use (not precached: ~11 MB)
@@ -30,6 +30,7 @@ async function trimCovers(c){
 }
 self.addEventListener("fetch", e => {
   const u = new URL(e.request.url);
+  if(u.origin === location.origin && u.pathname.endsWith("/pooled-notes.json")) return;   // always asked for fresh: the app keeps its own copy
   if(LIVE_HOSTS.includes(u.hostname)) return;                        // search + live sources: network only
   if(COVER_HOSTS.includes(u.hostname)){                              // covers: cache-first
     e.respondWith(caches.open(COVERS).then(async c => {

@@ -56,21 +56,24 @@ const wrap = state => { const body = Buffer.from(JSON.stringify({ v: 4, at: 1, s
 
   // ---------- Not for me ----------
   await seed({ tiers:{ loved:['circe'], fine:[], nope:['dune', 'stoner'] } });
-  let s = await p.evaluate(() => { seedToTier('hamnet', 'nope'); beginPlace('the-martian', 'nope', 'main'); document.querySelectorAll('.toast').forEach(t => t.remove()); return { v: S.view, q: queueCount(), nope: S.tiers.nope.length, pend: S.pending, plate: plateFour(), top: topOfShelf().id }; });
+  let s = await p.evaluate(() => { seedToTier('hamnet', 'nope'); beginPlace('the-martian', 'nope', 'main'); document.querySelectorAll('.toast').forEach(t => t.remove()); return { v: S.view, q: queueCount(), nope: S.tiers.nope.length, pend: S.pending, plate: plateFour(), shelf: plateShelf().join() }; });
   check('Not for me is never dueled or queued, from any door', s.v === 'main' && s.q === 0 && s.nope === 4 && !s.pend, s);
-  check('and never on the plate or the top of the shelf', s.plate.join() === 'circe' && s.top === 'circe', s);
+  check('and never on the plate or in its picker', s.plate.join() === 'circe' && s.shelf === 'circe', s);
   s = await p.evaluate(() => { S.placeQueue = [{ id:'dune', tier:'nope' }]; S.faves = ['dune']; return [queueCount(), plateFour().join()]; }); check('old queues and pins from before this rule are ignored', s[0] === 0 && s[1] === 'circe', s);
 
   // ---------- quiet counts, one invitation ----------
   await p.evaluate(() => { const c = CATALOG.filter(b => b.sell).map(b => b.id); S = Object.assign(freshState(), { view:'main', tab:'discover', salt:'abc', askSeen: ASKS.map(a => a.id), lastVisit: todayKey(), hintOver: true, lossChecked: 27, tiers:{ loved: c.slice(0, 9), fine: [], nope: [] }, saved: c.slice(20, 23) }); rebuildProfile(); buildDeck(); render(); });
-  check('the tab count is plain text', await p.evaluate(() => { const b = document.querySelector('[data-tab="saved"] .nbadge'), c = getComputedStyle(b); return b.textContent === '3' && c.backgroundColor === 'rgba(0, 0, 0, 0)' && c.position === 'static'; }));
+  check('the tab bar carries no numbers', await p.evaluate(() => S.saved.length === 3 && document.querySelector('.tabbar').innerText.replace(/\s+/g, ' ').trim().toLowerCase() === 'discover saved reading library'));
   const due = await p.evaluate(() => { const one = inviteDue(), again = inviteDue(); S.invited = '2026-01-01'; return [one, again, inviteDue()]; }); check('the invitation closes one day of hands, once', due.join() === 'true,true,false', due);
   check('no empty promise of other readers on a sheet', await p.evaluate(() => { openSheet(BY.circe); const t = document.querySelector('.sheet').textContent; document.querySelector('.sheetx').click(); return !/What readers tell us|0 recordings/.test(t); }));
 
   // ---------- who is told what ----------
-  asked.length = 0; await p.evaluate(async () => { S.tagW = { fantasy: 9, horror: 8 }; await fetchGoogleNew(); });
-  check('Google Books is asked the same thing whoever is reading', asked.filter(u => /googleapis/.test(u)).length === 3 && !asked.some(u => /fantasy|horror/.test(u)), asked);
+  asked.length = 0; await p.evaluate(async () => { S.tagW = { fantasy: 9, horror: 8, romance: 1, mystery: 7, memoir: 20 }; S.lifeW = { memoir: 20 }; await fetchGoogleNew(); });
+  const gq = asked.filter(u => /googleapis/.test(u)).map(u => new URL(u).searchParams.get('q'));
+  check('Google Books hears the top three genre words, and never one that came from a life answer', gq.join() === 'subject:fantasy,subject:horror,subject:mystery', gq);
+  check('a reader with hardly a shelf gets plain fiction', await p.evaluate(() => { S.tagW = {}; S.lifeW = {}; return genreAsks().length === 2 && /fiction/.test(genreAsks()[0]); }));
   const say = await p.evaluate(() => { SET_PAGES.data(); return document.querySelector('.sheet').textContent; }); check('Your data names everyone the app talks to', ['Open Library', 'Google Books', 'Apple Books', 'Goodreads'].every(n => say.includes(n)));
+  check('…says what Google Books gets, and who hears the microphone', /Google Books also gets your top two or three genre words/.test(say) && /usually Apple or Google/.test(say), say);
 
   // ---------- nothing gets in ----------
   const pwn = () => p.evaluate(() => [window.__pwn || 0, document.querySelectorAll('img[src="x"]').length].join());

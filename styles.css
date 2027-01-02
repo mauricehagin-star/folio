@@ -435,7 +435,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .sheet .head > div:last-child{flex:1; min-width:0}
 .sheet .head .t{padding-right:26px}   /* only the title shares its line with the × */
 .notesheet h3{padding-right:34px}
-.platesheet .inner{padding-top:32px}
 .sheet .head .t{font-family:var(--disp); font-size:22px; font-weight:600; line-height:1.14}
 .sheet h3{font-family:var(--body); font-size:11.5px; letter-spacing:.14em; text-transform:uppercase; color:var(--brass);
   font-weight:600; margin:22px 0 8px}
@@ -545,18 +544,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .introw .ipn small.insight{color:var(--brass); font-style:italic; margin-top:2px}
 
 /* ---------- bookplate ---------- */
-.plate{background:var(--shelf); border:1px solid var(--brass-soft); border-radius:8px; padding:10px; margin-top:12px}
-.plate-in{border:1.5px solid var(--brass-soft); border-radius:4px; padding:22px 18px; text-align:center;
-  display:flex; flex-direction:column; gap:14px; align-items:center}
-.plate-title{font-family:var(--disp); font-style:italic; font-weight:560; font-size:24px; line-height:1.22; text-wrap:balance; max-width:18ch}
-.plate-four{display:flex; gap:8px; justify-content:center}
-.plate-four span{flex:none; width:52px; aspect-ratio:2/3; border-radius:4px; overflow:hidden; box-shadow:0 3px 8px rgba(0,0,0,.22); display:block}
-.plate-four .covw .covt{padding:10% 5%; gap:2px; overflow:hidden}
-.plate-four .covw .covt b{--fs:8.5px; --aw:88cqw; line-height:1.25; text-wrap:wrap; overflow-wrap:normal}
-.plate-four .covw .covt i{font-size:7px}
-.plate-four .gap{box-shadow:none; border:1.5px dashed var(--line)}
 /* choose your four: the shelf as a wall of small covers, the plate's own books lit in brass */
-.platesheet .actions .btn{flex:1!important; white-space:nowrap; padding-left:12px; padding-right:12px}
 .pickgrid{display:grid; grid-template-columns:repeat(5,1fr); gap:10px; padding:3px}
 .pickgrid .pick{position:relative; padding:0; aspect-ratio:2/3; border-radius:5px}
 .pickgrid .pick .covw{border-radius:5px}
@@ -568,9 +556,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   background:var(--brass); color:var(--paper); font:700 11.5px/20px var(--body); text-align:center}
 .pickgrid .pick[aria-pressed="true"] .pn{display:block}
 .pickgrid .pickall{grid-column:1/-1; justify-self:center; margin-top:6px; font-size:13px}
-.plate-trait{font-size:14px; color:var(--ink2)}
-.plate-foot{display:flex; justify-content:space-between; align-items:baseline; width:100%; border-top:1px solid var(--line); padding-top:12px}
-.nbadge{margin-left:.35em; color:inherit; opacity:.85; font-variant-numeric:tabular-nums; letter-spacing:0}
 @keyframes pop{from{opacity:0; transform:scale(.6) translateY(6px)}}
 
 /* ---------- cover with spine fallback ---------- */
@@ -694,7 +679,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 @media (hover:hover){ .quill:hover{color:var(--brass)} }
 /* the telling line, under the author */
 .rownote{font-family:var(--disp);font-style:italic;font-size:13.5px;line-height:1.35;color:var(--ink);margin-top:3px;text-wrap:pretty}
-.saywhy{padding:0 20px;font-family:var(--disp);font-style:italic;font-size:15px;color:var(--brass)}
 .notecta{display:flex;align-items:center;gap:14px;width:100%;margin-top:16px;padding:13px 16px;text-align:left;border-radius:var(--r);color:var(--brass);
   background:color-mix(in srgb,var(--brass) 11%,var(--paper));border:1px solid color-mix(in srgb,var(--brass) 55%,transparent)}
 .notecta svg{flex:none}
@@ -736,6 +720,10 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .setrow > .chip{flex:none}
 .pagesheet .chip{font-size:13px}
 .setline{font-size:13.5px;margin:6px 0 0}
+.copyask:empty{display:none}
+.copyask{padding:10px 0 14px;border-bottom:1px solid var(--line)} .copyask > p{margin-bottom:6px}
+.safeline{margin-top:16px}
+[data-copyhalt]{margin:12px 0 4px}
 .setsheet .tagrow{margin-top:10px}
 .setsheet .tagrow .chip{max-width:100%;text-align:left}
 .setsheet [data-lform]{display:flex;gap:8px;margin-top:12px}
@@ -779,9 +767,15 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 
 /* ---------- the detail sheet's fine print ---------- */
 .pledge{font-size:13px;line-height:1.45;color:var(--ink2);margin:0 0 10px}
-.mocktag{display:inline-block;margin-left:6px;padding:1px 8px;border:1px dashed color-mix(in srgb,var(--ink2) 60%,transparent);border-radius:999px;
-  font-size:11px;letter-spacing:.02em;text-transform:none;font-weight:500;color:var(--ink2)}
-.readersay{border:1px dashed var(--line);border-radius:var(--r);padding:13px 16px;font-size:14px;line-height:1.5;color:var(--ink2)}
+.readersay{font-size:14px;line-height:1.5;color:var(--ink2)}
+.readersay blockquote{margin:9px 0 0;font-family:var(--disp);font-style:italic;font-size:16px;line-height:1.45;color:var(--ink);text-wrap:pretty}
+/* the crowd's stars, put away once the book has been opened */
+.shmore{margin:14px 0 2px;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.shmore summary{display:flex;align-items:center;justify-content:space-between;padding:12px 0;font-size:14px;font-weight:600;color:var(--link);cursor:pointer;list-style:none}
+.shmore summary::-webkit-details-marker{display:none}
+.shmore summary .chev{width:14px;height:14px;transition:transform .2s ease}
+.shmore[open] summary .chev{transform:rotate(90deg)}
+.shmore > div{padding-bottom:14px}
 .how em{font-style:normal}
 .margoff{font-size:12px; font-style:italic; color:var(--ink2); margin:14px 0 2px; padding-top:12px; border-top:1px solid var(--line)}
 .margrow:has(+ .margoff){border-bottom:0}
@@ -794,11 +788,17 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .sendcard[hidden]{display:none}
 .sendcard img{width:100%;height:100%;display:block}
 .sendcard img[hidden]{display:none}
+.sendcard.square{aspect-ratio:1;width:min(290px,78%)} .sendcard.story{aspect-ratio:9/16;width:min(215px,58%)}
+.platesheet .shapes{margin:12px auto 0;max-width:none} .platesheet h3{margin-bottom:0} .pickhow{font-size:13px;margin:2px 0 10px}
+.friendpick .pickgrid{margin-top:14px}
+.lanes{display:flex;gap:8px;margin:2px 40px 16px 0}
+.lanes button{flex:1;text-align:left;padding:9px 12px 10px;border:1px solid var(--line);border-radius:var(--r);color:var(--ink2)}
+.lanes b{display:block;font-family:var(--disp);font-size:14.5px;font-weight:600;line-height:1.25} .lanes small{display:block;margin-top:3px;font-size:12px;line-height:1.3}
+.lanes button[aria-pressed="true"]{border-color:var(--brass);color:var(--ink)}
 .linepick{display:flex;flex-direction:column;margin-top:14px;border-top:1px solid var(--line)}
 .linepick button{position:relative;text-align:left;padding:12px 26px 12px 0;border-bottom:1px solid var(--line);font-family:var(--disp);font-style:italic;font-size:16.5px;line-height:1.35;color:var(--ink2)}
 .linepick button[aria-pressed="true"]{color:var(--ink)}
 .linepick button[aria-pressed="true"]::after{content:"";position:absolute;right:6px;top:50%;width:8px;height:8px;margin-top:-4px;border-radius:50%;background:var(--brass)}
-.platesheet .linepick{margin-top:2px}
 .notetoggle{display:flex;gap:12px;align-items:flex-start;padding:14px 0 4px;cursor:pointer}
 .notetoggle input{flex:none;width:20px;height:20px;margin:1px 0 0;accent-color:var(--brass)}
 .notetoggle b{display:block;font-size:14.5px;font-weight:600}
@@ -808,7 +808,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .sendfoot .muted{font-size:12.5px;line-height:1.4}
 .sendfoot .morelink{font-size:12.5px;color:var(--ink2);text-decoration:underline;text-underline-offset:3px}
 .sendfoot .morelink[hidden]{display:none}
-.plate-trait.said{font-family:var(--disp);font-style:italic;font-size:16.5px;line-height:1.35;color:var(--brass);text-wrap:balance}
 .handclose .hc-invite{margin-top:10px;font-family:var(--body);font-style:normal;font-size:13.5px;line-height:1.5;color:var(--ink2);max-width:27ch;padding:6px 0}
 .hc-invite b{font-weight:600;color:var(--brass)}
 .tpfriend{font-size:13.5px;font-weight:600;color:var(--brass);margin-bottom:20px}
@@ -867,6 +866,40 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .scansheet.nocam .finder{display:none}
 #scansay{font-size:14px; margin:12px 0}
 #scancount{font-size:13px; margin-top:12px}
+/* say your shelf */
+.voicesheet .btn[data-vgo]{display:flex; align-items:center; justify-content:center; gap:8px; margin:18px auto 0}
+.btn[data-vgo] svg,.vmic svg{width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.photosheet .micsay{font-size:12.5px; line-height:1.45; margin:14px auto 0; max-width:330px; text-wrap:pretty}
+.doorchips{display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:16px} .doorchips label{cursor:pointer}
+.voicesheet:has(.sheetfoot){top:7%!important; display:flex; flex-direction:column}
+.voicesheet:has(.sheetfoot) .inner{flex:1; min-height:0; overflow-y:auto}
+.voicesheet .sheetfoot{display:flex; flex-direction:row; align-items:center; gap:12px} .voicesheet .sheetfoot .btn{flex:1; margin:0} .voicesheet .sheetfoot .btn[hidden]{display:none}
+.vtop{flex:none; text-align:center; padding:26px 22px 8px; border-bottom:1px solid var(--line)} .vtop > [data-vsay]:empty{display:none}
+.voicesheet:has(.vtop) .inner{padding-top:0}
+.vmic{flex:none; display:grid; place-items:center; width:44px; height:44px; border-radius:50%; border:1.5px solid var(--line); color:var(--ink2)}
+.vlive .vmic{background:var(--brass); border-color:transparent; color:var(--paper); animation:vlisten 2s ease-in-out infinite}
+@keyframes vlisten{50%{opacity:.62}}
+@media (prefers-reduced-motion:reduce){ .vlive .vmic{animation:none} }
+.photosheet .vheard{min-height:2.9em; margin:6px auto 2px; max-width:340px; font-family:var(--disp); font-style:italic; font-size:16px; line-height:1.45; color:var(--ink2); text-wrap:balance}
+.voicesheet .rows{padding:6px 0 0; text-align:left; gap:0}
+.rowb.vrow{background:none; border:0; border-radius:0; border-bottom:1px solid var(--line); padding:10px 0; align-items:center; animation:vland .3s ease-out}
+.rowb.vrow .covw{width:40px} .rowb.vrow .covw .covt{padding:6% 2%} .rowb.vrow .covw .covt b{--fs:7.5px; --aw:94cqw} .rowb.vrow .covw .covt i{display:none}
+.vask > .morelink{padding:8px 0; font-size:13.5px; font-weight:600; color:var(--link)} .vask > .morelink[hidden]{display:none}
+.vfind .searchin{width:100%}
+.voicesheet .btn[data-vgo] + p:not(.micsay){margin-top:18px}
+@keyframes vland{from{opacity:0; transform:translateY(8px)}}
+@media (prefers-reduced-motion:reduce){ .rowb.vrow{animation:none} }
+.vx{flex:none; width:44px; height:44px; margin:-6px -10px -6px 0; font-size:20px; color:var(--ink2)}
+.voicesheet [data-vasks] h3, .vleft h3{text-align:left; margin:18px 0 2px}
+.vask{text-align:left; padding:8px 0 12px; border-bottom:1px solid var(--line)}
+.vhead{display:flex; align-items:center; gap:8px; font-family:var(--disp); font-size:15.5px; font-weight:600} .vhead > span{flex:1; min-width:0; overflow-wrap:anywhere}
+.vhead small{font-family:var(--body,inherit); font-weight:400; font-size:13px; color:var(--ink2)}
+.vguess{display:flex; align-items:center; gap:11px; width:100%; text-align:left; padding:7px 0; min-height:44px}
+.vguess .covw{flex:none; width:32px; aspect-ratio:2/3; border-radius:4px; overflow:hidden} .vguess .covw img{border-radius:4px}
+.vguess .covt b{--fs:6px} .vguess .covt i{display:none}
+.vguess > span{flex:1; min-width:0} .vguess b{display:block; font-family:var(--disp); font-size:15px; font-weight:600; line-height:1.25} .vguess small{display:block; font-size:13px; color:var(--ink2)}
+.vguess em{flex:none; font-style:normal; font-size:13px; font-weight:600; color:var(--link); border:1px solid var(--line); border-radius:999px; padding:6px 13px}
+.vfind{margin-top:4px} .vfind p{font-size:13px; margin:6px 0 0}
 .scansheet .rowb.trow{border-bottom:0}
 .scansheet #scanq{width:100%}
 .scansheet #scanres{padding:10px 0 4px; text-align:left}

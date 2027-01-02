@@ -259,7 +259,7 @@ const FIX = {
   const rows0 = await page.$$eval('#rows .rowb.ns', r => r.length).catch(() => 0);
   if(rows0 > 0){
     check('nightstand label on the tab', /Saved/.test(await page.textContent('[data-tab="saved"]')));
-    check('no user-visible Saved label left on the tab bar', !/\bSaved\b/.test(await page.textContent('.tabbar')));
+    check('the tab bar is four names and nothing else', (await page.textContent('.tabbar')).replace(/\s+/g, ' ').trim() === 'DiscoverSavedReadingLibrary' || (await page.innerText('.tabbar')).replace(/\s+/g, ' ').trim().toLowerCase() === 'discover saved reading library');
     await swipeRow(0.3);   // partial swipe reveals Remove
     check('swipe-left reveals Remove', !!(await page.$('#rows .rowb.ns.open')));
     await shot('g11b-ns-swipe-open');
@@ -271,8 +271,8 @@ const FIX = {
     await swipeRow(0.75);  // full swipe removes outright
     await page.waitForTimeout(300);
     check('full swipe removes outright', (await page.$$eval('#rows .rowb.ns', r => r.length)) === rows0 - 1);
-    const badge = await page.evaluate(() => ({ badge: document.querySelector('.nbadge')?.textContent ?? null, n: S.saved.length }));
-    check('nightstand badge tracks the count', badge.n ? badge.badge === String(badge.n) : badge.badge === null);
+    const badge = await page.evaluate(() => ({ bar: document.querySelector('.tabbar').textContent, n: S.saved.length }));
+    check('the tab bar carries no count', !/\d/.test(badge.bar), badge.bar);
     await shot('g11b-saved-removed');
   }
 

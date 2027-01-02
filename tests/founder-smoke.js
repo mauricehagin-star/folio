@@ -142,7 +142,7 @@ const RICH = { tiers: { loved: ['the-secret-history', 'circe', 'the-overstory', 
 
   /* ---------- the note affordances and their why ---------- */
   const why = await page.evaluate(() => { document.querySelectorAll('.sheet,.sheetveil').forEach(e => e.remove()); const out = { shelf: document.querySelector('.saywhy')?.textContent }; for(const [k, id] of [['loved', 'stoner'], ['fine', 'dune'], ['nope', 'sapiens-a-brief-history-of-humankind']]){ openSheet(BY[id]); out[k] = document.querySelector('#noteb small')?.textContent; document.querySelectorAll('.sheet,.sheetveil').forEach(e => e.remove()); } openNoteCard('dune', 'main'); out.card = !!document.querySelector('.notecard .bigquill svg'); return out; });
-  check('add a note: each surface gives its own one-line why', new Set([why.shelf, why.loved, why.fine, why.nope]).size === 4 && [why.shelf, why.loved, why.fine, why.nope].every(x => x && x.length < 90 && !BAD.test(x)) && why.card, JSON.stringify(why));
+  check('add a note: each surface gives its own one-line why', new Set([why.shelf, why.loved, why.fine, why.nope]).size === 4 && !why.shelf && [why.loved, why.fine, why.nope].every(x => x && x.length < 90 && !BAD.test(x)) && why.card, JSON.stringify(why));
 
   /* ---------- the dictation read-over ---------- */
   const st = () => page.evaluate(() => { const v = q => { const e = document.querySelector(q); return !!e && e.offsetHeight > 0; }, t = document.querySelector('[data-notetext]'); return { rev: v('[data-review]'), tidy: v('[data-tidied]'), heard: v('.asheard'), foc: document.activeElement === t, end: t.selectionStart === t.value.length, val: t.value }; });

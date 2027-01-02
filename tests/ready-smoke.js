@@ -32,8 +32,8 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   /* ---------- how it works, on the splash ---------- */
   const how = await page.evaluate(() => { const h = document.querySelector('.view.intro .how'); return { t: h?.textContent.replace(/\s+/g, ' ') || '', below: !!(document.querySelector('#skip').compareDocumentPosition(h) & 4), li: h?.querySelectorAll('li').length }; });
   const STEPS = ["Your personal bookstore, with a bookseller who truly knows you.", "Bring the books you love.", "The ones you still think about.", "Tell us what they meant to you.", "A line or two, in your own words. Voice, if you like.", "Browse a shelf stocked for you alone.", "A small, curated hand, every pick explained. That bookstore feeling, tailored to you.", "Buy wherever you like.", "Paper or audio, new or used, any store.",
-    "Free, always. Some links may earn us a small commission; the picks never depend on where you buy."];
-  check('splash: value line, four steps and the fine-print pledge, word for word, under the buttons', how.below && how.li === 4 && STEPS.every(s => how.t.includes(s)), how.t.slice(0, 80));
+    "Some links may earn us a small commission; the picks never depend on where you buy."];
+  check('splash: value line, four steps and the fine-print pledge, word for word, under the buttons', how.below && how.li === 4 && STEPS.every(s => how.t.includes(s)) && !/free, always/i.test(how.t), how.t.slice(0, 80));
   check('splash: a brand-new reader is not "arriving"', await page.evaluate(() => S.view === 'intro' && S.lastVisit === todayKey()));
 
   /* ---------- arrival: by date only ---------- */

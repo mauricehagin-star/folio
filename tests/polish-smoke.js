@@ -274,26 +274,25 @@ check('E2 "midnight" and "Twenty minutes before sleep" are still ours', S0.some(
 
   /* ---------- D4 choose your four ---------- */
   await reset({ tab: 'you' }); await page.click('#plateb'); await W(400);
-  const plate = () => page.evaluate(() => ({ on: [...document.querySelectorAll('.pick[aria-pressed="true"]')].map(x => x.dataset.pick), f: [...S.faves], plate: [...document.querySelectorAll('.plate-four > span')].map(s => s.querySelector('.covt b')?.textContent || ''), n: document.querySelectorAll('.pick').length, toast: document.querySelector('.toast')?.textContent || '', off: document.querySelector('#shareplate').disabled }));
+  const FIFTH = LOVED[4]; const plate = async () => { await page.waitForSelector('#shareplate:not([disabled])'); return page.evaluate(() => ({ on: [...document.querySelectorAll('.pick[aria-pressed="true"]')].map(x => x.dataset.pick), f: [...S.faves], plate: document.querySelector('.sendcard img').alt, n: document.querySelectorAll('.pick').length, toast: document.querySelector('.toast')?.textContent || '', off: document.querySelector('#shareplate').disabled })); };
   const t = id => page.evaluate(id => BY[id].title, id), tap = id => page.click(`[data-pick="${id}"]`);
   const p0 = await plate();
-  check('D4 the picker lists the shelf with the plate\'s four lit, and opening it pins nothing', p0.n === 13 && p0.on.join() === LOVED.slice(0, 4).join() && !p0.f.length, JSON.stringify(p0));
-  await tap('dune'); const p1 = await plate();
-  check('D4 four is the cap: a fifth is refused and nothing changes', p1.on.length === 4 && !p1.on.includes('dune') && !p1.f.length && /four/i.test(p1.toast), JSON.stringify(p1));
+  check('D4 the picker lists the shelf with the plate\'s four lit, and opening it pins nothing', p0.n === LOVED.length && p0.on.join() === LOVED.slice(0, 4).join() && !p0.f.length, JSON.stringify(p0));
+  await tap(FIFTH); const p1 = await plate();
+  check('D4 four is the cap: a fifth is refused and nothing changes', p1.on.length === 4 && !p1.on.includes(FIFTH) && !p1.f.length && /four/i.test(p1.toast), JSON.stringify(p1));
   await tap('circe'); const p2 = await plate();
-  check('D4 a tap takes one off and leaves its place open', p2.on.length === 3 && p2.f.length === 3 && p2.plate.includes('') && !p2.plate.includes(await t('circe')), JSON.stringify(p2));
-  await tap('dune'); const p3 = await plate();
-  check('D4 …and the swap lands on the plate', p3.f.length === 4 && p3.f[3] === 'dune' && p3.plate[3] === await t('dune'), JSON.stringify(p3));
+  check('D4 a tap takes one off and leaves its place open', p2.on.length === 3 && p2.f.length === 3 && !p2.plate.includes(await t('circe')), JSON.stringify(p2));
+  await tap(FIFTH); const p3 = await plate();
+  check('D4 …and the swap lands on the plate', p3.f.length === 4 && p3.f[3] === FIFTH && p3.plate.includes(await t(FIFTH)), JSON.stringify(p3));
   await page.evaluate(() => { plateImg = async () => null; window.__t = []; const o = CanvasRenderingContext2D.prototype.fillText; CanvasRenderingContext2D.prototype.fillText = function(s, x, y){ __t.push([String(s), y]); return o.apply(this, arguments); }; });
-  await page.click('#shareplate'); await page.waitForFunction(() => /✓|instead/.test(document.querySelector('#shareplate').textContent), null, { timeout: 30000 });
-  const png = await page.evaluate(() => __t);
-  check('D4 the shared image carries the four just chosen', png.some(x => /Dune/.test(x[0])) && !png.some(x => x[0] === 'Circe'), png.map(x => x[0]).join('|'));
-  const date = png[png.length - 1];
-  check('C24 the date clears the frame', /\d{4}/.test(date[0]) && date[1] <= 1286 - 30 && png.every(x => x[1] < 1256), JSON.stringify(date));
+  await page.click('[data-shape="story"]'); await page.click('[data-shape="square"]'); await page.waitForSelector('#shareplate:not([disabled])'); await page.click('#shareplate'); await page.waitForFunction(() => /✓|instead/.test(document.querySelector('#shareplate').textContent), null, { timeout: 30000 });
+  const png = await page.evaluate(() => __t), BY5 = (await t(FIFTH)).split(' ').pop();
+  check('D4 the shared image carries the four just chosen', (await plate()).plate.includes(BY5) && !/Circe/.test((await plate()).plate), png.map(x => x[0]).join('|'));
+  check('C24 it signs off inside the frame, in the shop\'s own words', png.at(-1)[0] === 'Handed to you, like a friend would.' && png.at(-1)[1] <= 1080 - 64 - 30, JSON.stringify(png.at(-1)));
   await page.evaluate(() => { document.querySelector('.sheetx').click(); }); await page.click('#plateb'); await W(300);
-  check('D4 the choice is there on the next visit', (await plate()).on.includes('dune') && !(await plate()).on.includes('circe'));
-  await page.evaluate(() => { document.querySelector('.sheetx').click(); S.tiers.fine = CATALOG.slice(300, 360).map(b => b.id); render(); }); await page.click('#plateb'); await W(300);
-  const many = (await plate()).n; await page.click('.pickall'); check('D4 a big shelf opens in two steps', many <= 24 && (await plate()).n === 68, many);
+  check('D4 the choice is there on the next visit', (await plate()).on.includes(FIFTH) && !(await plate()).on.includes('circe'));
+  await page.evaluate(() => { document.querySelector('.sheetx').click(); S.faves = []; S.tiers.loved = CATALOG.slice(300, 360).map(b => b.id); render(); }); await page.click('#plateb'); await W(300);
+  const many = (await plate()).n; await page.click('.pickall'); check('D4 a big shelf opens in two steps', many <= 24 && (await plate()).n === 60, many);
 
   /* ---------- D5 saved, C27 pill + theme ---------- */
   await reset({ saved: ['piranesi', 'never-let-me-go'], savedMeta: { piranesi: { d: 1, m: 'For you' } }, pins: { piranesi: 0 }, tab: 'saved' });

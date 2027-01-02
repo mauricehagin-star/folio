@@ -244,23 +244,23 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
 
   // --- the bookplate and its picker (the pins' one home) ---
   await page.evaluate(() => {
-    CATALOG.filter(b => b.sell).slice(0, 5).forEach((b, i) => seedToTier(b.id, i < 3 ? 'loved' : 'fine'));
+    CATALOG.filter(b => b.sell).slice(0, 5).forEach((b, i) => seedToTier(b.id, i < 4 ? 'loved' : 'fine'));
     S.tab = 'you'; S.hand = null; render();
   });
   await page.waitForTimeout(500);
   check('no pins on the shelf rows', !(await page.$('.favpin')) && !/[☆★]/.test(await page.textContent('#rank')));
   await page.click('#plateb'); await page.waitForTimeout(500);
   const pins = await page.$$('.pick');
-  const shelfN = await page.evaluate(() => rankAll().length);
-  check('the picker offers every shelved book', pins.length === shelfN && shelfN >= 5, `${pins.length}/${shelfN}`);
+  const shelfN = await page.evaluate(() => S.tiers.loved.length);
+  check('the picker offers every loved book and no other', pins.length === shelfN && shelfN >= 3, `${pins.length}/${shelfN}`);
   const was = await page.evaluate(() => plateFour());
   await pins[1].click(); await pins[2].click(); await page.waitForTimeout(200);   // two of the four off…
   await pins[shelfN - 1].click(); await page.waitForTimeout(200);                  // …and the last book on
-  const faves = await page.evaluate(() => ({ f: [...S.faves], four: plateFour(), last: rankAll().at(-1) }));
+  const faves = await page.evaluate(() => ({ f: [...S.faves], four: plateFour(), last: S.tiers.loved.at(-1) }));
   check('choices land in S.faves and lead the plate four', faves.f.join() === [was[0], was[3], faves.last].join() && faves.four.slice(0, 3).join() === faves.f.join(), JSON.stringify(faves));
   await page.click('.sheetx'); await page.waitForTimeout(200);
   const capped = await page.evaluate(() => {
-    const ids = rankAll().filter(id => !S.faves.includes(id));
+    const ids = S.tiers.loved.filter(id => !S.faves.includes(id));
     toggleFave(ids[0]);
     return { four: S.faves.length, fifth: toggleFave(ids[1]), still: S.faves.length };
   });
@@ -269,8 +269,8 @@ const fly = (p, dir) => p.evaluate(d => { const c = [...document.querySelectorAl
   await page.screenshot({path: path.join(SHOTS, 'l-library-pins-dark-390.png')});
 
   await page.click('#plateb'); await page.waitForTimeout(600);
-  const plateTxt = await page.evaluate(() => document.querySelector('.plate')?.textContent || '');
-  check('plate carries wordmark + tagline + top of shelf', /Handed/.test(plateTxt) && /Like a friend would/.test(plateTxt) && /Top of the shelf/.test(plateTxt));
+  const plateTxt = await page.evaluate(() => document.querySelector('.platesheet')?.textContent + document.querySelector('.platesheet .sendcard img').alt);
+  check('the bookplate says which lane it is, and describes itself', /For a friend/.test(plateTxt) && /Your shelf, to show/.test(plateTxt) && /Your bookplate: /.test(plateTxt), plateTxt);
   await page.screenshot({path: path.join(SHOTS, 'l-plate-dark-390.png')});
 
   // canvas export: spines painted (CDN has no CORS), canvas untainted, real PNG out

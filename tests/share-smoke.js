@@ -99,11 +99,14 @@ const ART = '<svg xmlns="http://www.w3.org/2000/svg" width="330" height="500"><r
 
   /* ---------- the bookplate ---------- */
   await page.evaluate(() => bookplate(plateFour())); await read();
-  const P = ['Top of the shelf: The Secret History', 'A few of these were your doing. Thank you.', "My shelf, so far. You'd like some of it."];
-  for(const i of [0, 1, 2]){ await page.click(`.platesheet [data-line="${i}"]`); await page.evaluate(() => { __said = []; }); await page.click('#shareplate'); await page.waitForFunction(() => /✓/.test(document.querySelector('#shareplate').textContent), null, { timeout: 30000 });
-    const r = await page.evaluate(() => ({ said: __said.join(' '), on: document.querySelector('.plate-trait').textContent, f: __sent.pop()?.files?.[0] }));
-    check(`plate: message ${i + 1} shows on the plate and in the picture`, r.on === P[i] && r.said.includes(P[i]) && P.every((p, k) => k === i || !r.said.includes(p)) && r.f?.[2] > 20000, JSON.stringify([r.on, r.f])); }
-  await page.click('#copyplate'); const pc = await page.evaluate(() => __clip.at(-1)); copy.push(pc); check('plate: the copied text carries it too', pc.startsWith(P[2]), pc);
+  const px = ['square', 'story'];
+  for(const s of px){ await page.evaluate(() => { __said = []; }); if(s === 'story') await page.click('[data-shape="story"]'); else { await page.click('[data-shape="story"]'); await page.click('[data-shape="square"]'); } await page.waitForSelector('#shareplate:not([disabled])'); await page.click('#shareplate'); await page.waitForFunction(() => /\u2713/.test(document.querySelector('#shareplate').textContent), null, { timeout: 30000 });
+    const r = await page.evaluate(async () => { const i = document.querySelector('.sendcard img'); await i.decode(); return { said: __said.join(' '), line: plateLine(), w: i.naturalWidth, h: i.naturalHeight, f: __sent.pop()?.files?.[0] }; });
+    check(`plate: ${s} goes out ready to post, signed, with a line on the reader`, r.w === 1080 && r.h === (s === 'square' ? 1080 : 1920) && r.said.includes('Handed to you, like a friend would.') && r.said.includes('H A N D E D') && r.said.includes(r.line.split(' ')[0]) && r.f?.[0] === `handed-bookplate-${s}.png` && r.f?.[2] > 20000, JSON.stringify(r)); copy.push(r.line); }
+  await page.click('#copyplate'); const pc = await page.evaluate(() => __clip.at(-1)); copy.push(pc); check('plate: the copied text names the books and signs off', /The Secret History by Donna Tartt/.test(pc) && /like a friend would\.$/.test(pc) && !/Educated|The Shining/.test(pc), pc);
+  await page.click('[data-lane="friend"]'); check('lanes: a friend needs a book first, and only loved ones are offered', await page.evaluate(() => [...document.querySelectorAll('.friendpick [data-pick]')].map(x => x.dataset.pick).join() === S.tiers.loved.join()));
+  await page.click('.friendpick [data-pick="circe"]'); await drawn(); await page.click('[data-lane="show"]'); check('lanes: and back to the shelf', !!await page.$('.platesheet')); await page.click('[data-lane="friend"]'); await drawn(); check('lanes: the book they came from is still the one', (await page.evaluate(() => document.querySelector('.sendcard img').alt)).length > 5 && !await page.$('.friendpick'));
+  await page.evaluate(() => { const was = S.tiers; S.tiers = { loved: [], fine: was.fine, nope: [] }; sendSheet(BY.educated); window.__l = !!document.querySelector('.lanes'); S.tiers = was; }); check('lanes: with nothing loved there is no shelf to show', !await page.evaluate(() => __l));
 
   /* ---------- arriving by link: a returning reader ---------- */
   await page.evaluate(() => { document.querySelectorAll('.sheet,.sheetveil').forEach(x => x.remove()); saveNow(); });

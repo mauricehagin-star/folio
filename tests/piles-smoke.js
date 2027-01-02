@@ -19,7 +19,7 @@ const CHECKS = [];
   const base = (x = {}) => ({ tiers: { loved: LOVED, fine: [], nope: [] }, saved: SAVED, ...x });
   const see = async () => { const v = await page.evaluate(() => ({ rows: [...document.querySelectorAll('.nsrows .rowb')].map(r => r.dataset.id), pins: [...document.querySelectorAll('.nsrows .rowb')].filter(r => r.querySelector('.pinmark')).map(r => r.dataset.id),
     piles: [...document.querySelectorAll('[data-pile]')].map(b => [b.firstChild.textContent, b.querySelector('small')?.textContent].filter(Boolean).join(' ')), on: document.querySelector('[data-pile][aria-pressed="true"]')?.firstChild.textContent, why: [...document.querySelectorAll('.pilewhy')].map(e => e.textContent), first: !!document.querySelector('.nsrows .rowb:first-child .pilewhy'),
-    line: document.querySelector('.pileline')?.innerText || '', h1: document.querySelector('.view h1')?.textContent, badge: document.querySelector('.nbadge')?.textContent, toast: document.querySelector('.toast')?.innerText || '', empty: document.querySelector('.pileempty')?.textContent || '', sheet: document.querySelector('.sheet')?.innerText || '' }));
+    line: document.querySelector('.pileline')?.innerText || '', h1: document.querySelector('.view h1')?.textContent, badge: document.querySelector('.tabbar')?.textContent.match(/\d+/)?.[0], toast: document.querySelector('.toast')?.innerText || '', empty: document.querySelector('.pileempty')?.textContent || '', sheet: document.querySelector('.sheet')?.innerText || '' }));
     [...v.why, v.line, v.toast, v.empty, v.sheet, ...v.piles].forEach(t => t && copy.add(t)); return v; };
   const st = () => page.evaluate(() => JSON.parse(JSON.stringify({ saved: S.saved, pileOf: S.pileOf, pins: S.pins, piles: S.piles })));
   const reload = async () => { await sleep(350); await page.reload(); await ready(); await sleep(60); };
@@ -82,7 +82,7 @@ const CHECKS = [];
   /* ---------- 4. move ---------- */
   await act('circe', 'move'); v = await see(); check('the move sheet: every pile, a new one, and where it is now', /Move Circe/.test(v.sheet) && /Up next\s+It's here now/.test(v.sheet) && /Beach/.test(v.sheet) && /\+ New pile/.test(v.sheet) && await page.isDisabled('[data-to="next"]'), v.sheet);
   const beach = (await st()).piles[0].id; await page.click(`[data-to="${beach}"]`); v = await see();
-  check('a moved book leaves this pile, says where it went, and the count holds', !v.rows.includes('circe') && v.rows.length === 5 && /Moved to Beach\./.test(v.toast) && v.piles.join() === 'Up next 5,Beach 1' && v.badge === '6', v);
+  check('a moved book leaves this pile, says where it went, and the count holds', !v.rows.includes('circe') && v.rows.length === 5 && /Moved to Beach\./.test(v.toast) && v.piles.join() === 'Up next 5,Beach 1' && !v.badge && v.h1 === '6 books saved', v);
   await page.click('.toast .undob'); check('undo puts it back', (await see()).rows.length === 6 && !Object.keys((await st()).pileOf).length);
   for(const id of ['circe', 'the-shining']){ await act(id, 'move'); await page.click(`[data-to="${beach}"]`); }
   await act('stoner', 'move'); await page.click('[data-to=""]'); await page.fill('[data-pilename]', 'For work'); await page.click('[data-keeppile]'); v = await see(); s = await st();
