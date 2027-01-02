@@ -74,7 +74,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
     const nav = await page.evaluate(() => { const n = document.querySelectorAll('.sheet').length, p = document.querySelector('.setsub').dataset.page; document.querySelector('[data-back]').click(); return [n, p, document.querySelectorAll('.sheet').length, !!document.querySelector('.setsheet:not(.setsub) .portrait')].join(); });
     check(`settings: "${k}" opens on its own and leads back`, nav === `1,${k},1,true`, nav); }
   const inn = (k, ...w) => w.every(x => pages[k].toLowerCase().includes(x.toLowerCase()));
-  check('settings: every control is behind the right door', inn('taste', 'Reader file', "THE COUNTER'S NOTES", 'MUTED AUTHORS', 'Yuval Noah Harari') && inn('look', 'Green', 'Cream') && inn('data', 'Backup', 'Restore', 'Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.') && inn('about', 'HOME SCREEN', 'Version'), JSON.stringify(pages).slice(0, 200));
+  check('settings: every control is behind the right door', inn('taste', 'Reader file', "THE COUNTER'S NOTES", 'MUTED AUTHORS', 'Yuval Noah Harari') && inn('look', 'Green', 'Cream') && inn('data', 'Backup', 'Restore', 'Your shelf, ranks and notes live on this device. Book details, covers and charts come from Open Library, Google Books, Apple Books and Goodreads') && inn('about', 'HOME SCREEN', 'Version'), JSON.stringify(pages).slice(0, 200));
   check('settings: how it works lives on the splash alone', !/how handed works|head-to-heads|small commission/i.test(st) && !/howHtml\(\)/.test(fn.slice(fn.indexOf('function settingsSheet'))));
   check('the version line and the shell cache move together', fs.readFileSync(path.join(APP, 'sw.js'), 'utf8').includes(`handed-shell-v${await page.evaluate(() => VERSION)}"`));
   check('settings: never "export", no dashes or hours', !/export/i.test(st) && !BAD.test(st));
@@ -195,7 +195,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   await page.fill('[data-notetext]', ''); check('clearing it forgets the recording', await page.isHidden('[data-tidied]') && await page.isHidden('[data-review]') && await page.isHidden('.asheard')); await page.click('.sheetx');
   await page.evaluate(() => { S.wordUse.notes['the-secret-history'] = ['the-night-circus', 'never-let-me-go']; openSheet(BY['the-secret-history']); }); await W(200);
   const bs = await page.evaluate(() => { const m = document.querySelector('.sheet .mynote'), c = getComputedStyle(m); return { t: m.innerText, rule: c.borderLeftWidth, it: getComputedStyle(m.querySelector('p')).fontStyle, up: !!(m.compareDocumentPosition(document.querySelector('.sheet .aboutsheet')) & 4), why: !!document.querySelector('.sheet #why'), n: document.querySelectorAll('#noteb').length }; });
-  check('the book\'s own sheet carries your note as a quote', /sentences are gorgeous/.test(bs.t) && /Tidied for reading\. Your meaning untouched\./.test(bs.t) && /Quoted for Never Let Me Go and 1 more\./.test(bs.t) && bs.rule === '2px' && bs.it === 'italic' && bs.up && !bs.why && bs.n === 1, JSON.stringify(bs));
+  check('the book\'s own sheet carries your note as a quote', /sentences are gorgeous/.test(bs.t) && /Tidied for reading\. Every word you meant is still here\./.test(bs.t) && /Quoted for Never Let Me Go and 1 more\./.test(bs.t) && bs.rule === '2px' && bs.it === 'italic' && bs.up && !bs.why && bs.n === 1, JSON.stringify(bs));
   await page.click('#noteb'); await page.click('[data-heard]'); check('the words as spoken are one tap away', /^um i could not/.test(await text('[data-rawtext]')));
   await page.fill('[data-notetext]', 'Changed my mind, still gorgeous.'); await page.click('.notesheet [data-keepnote]'); await W(200);
   check('editing there returns to the book, note updated', /Changed my mind/.test(await text('.sheet .mynote')));
@@ -215,7 +215,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   check('file: leans and threads, each with its evidence', ev.leans > 0 && ev.thr > 0 && ev.ok && /Going by .+(Secret History|Circe|Overstory|Stoner)/.test(rf), JSON.stringify(ev));
   check('file: your words, quoted, with their counts', /I loved how lonely it was/.test(rf) && /On Circe\.\s+Quoted for Never Let Me Go and 1 more\./.test(rf) && /I do triathlons/.test(rf));
   check('file: DNF, not-for-me and mutes in plain words', /You set down Piranesi\./.test(rf) && /Sapiens: not for you\./.test(rf) && /No more Yuval Noah Harari or Paulo Coelho\./.test(rf));
-  check('file: on-device line; no scores, axes or percentages', /Your shelf, ranks and notes live on this device\. Book details and covers come from Open Library\./.test(rf) && !/%|axis|\b0\.\d/i.test(rf) && !BAD.test(rf));
+  check('file: on-device line; no scores, axes or percentages', /Your shelf, ranks and notes live on this device\. Book details, covers and charts come from Open Library, Google Books/.test(rf) && !/%|axis|\b0\.\d/i.test(rf) && !BAD.test(rf));
   await page.click('.filesheet [data-w="circe"]'); await W(200); await page.click('.notesheet .sheetx'); check('file: a quote opens its note, and closing comes back', !!(await page.$('.filesheet')));
   await reset({ tab: 'you' }); await page.click('#fileb'); const re0 = await text('.filesheet');
   check('file: empty profile says so and offers the way in', /Nothing on file yet\./.test(re0) && !!(await page.$('[data-addbooks]')) && !(await page.$('.filerow')) && !BAD.test(re0), re0.replace(/\n+/g, ' / '));
@@ -229,7 +229,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   for(const id of ['circe', 'piranesi', 'second']){
     await page.evaluate(id => openSheet(id === 'second' ? CATALOG.find(b => !b.sell && !heldOff(b)) : BY[id]), id);
     const m = await page.evaluate(() => { const r = document.querySelector('.readersay'), h = r?.previousElementSibling, buy = document.querySelector('#buy'); return { h: h?.textContent, t: r?.textContent, p: buy.nextElementSibling.className + '|' + buy.nextElementSibling.textContent, links: !!buy.nextElementSibling.nextElementSibling.querySelector('[data-fmt]') }; });
-    check(`review mock on ${id}: labeled, zero, no invented data`, /What readers tell us\s+Preview/.test(m.h) && m.t === 'Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.', JSON.stringify(m.h));
+    check(`no readers' section on ${id} until readers have said something`, !m.t && !/What readers tell us/.test(await page.textContent('.sheet')), JSON.stringify(m.h));
     check(`pledge beside the buy links on ${id}`, m.p === 'pledge|Buy it anywhere. Some links may earn us a small commission. The pick never depends on it.' && m.links);
   }
   /* ---------- fit ---------- */

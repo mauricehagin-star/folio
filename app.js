@@ -59,6 +59,7 @@ function freshState(){
     wordUse:{ notes:{}, life:{} },              // receipts: whose words were quoted on which books ({key: [book ids]})
     lastVisit:"",                               // local date of the last visit, "YYYY-MM-DD"
     arrived:"",                                 // the date whose first visit was greeted: the arrival line is for that day
+    invited:"",                                 // the day the closing card mentioned the invitation: once, ever
     handed:{},                                  // id -> 1 when a book read had first been saved off a card we dealt
     noteCtx:null,                               // {id, ret} while the note card is up: a reload offers it again
     hand:null,                                  // today's hand: {d:"YYYY-MM-DD", n, free}
@@ -214,7 +215,29 @@ function inDomain(b, dom){
 }
 const lifeAnsFor = b => isDark(b) ? null : S.lifeAns.map(askNow).find(a => inDomain(b, a.dom)) || null;
 const lifeNoteFor = b => isDark(b) ? null
-  : (S.lifeNotes || []).find(n => NOTE_BRIDGE.some(([re, , dom]) => re.test(n) && inDomain(b, dom))) || null;
+  : (S.lifeNotes || []).filter(n => !isTender(n)).find(n => NOTE_BRIDGE.some(([re, , dom]) => re.test(n) && inDomain(b, dom))) || null;
+/* ---------- the register of what the reader writes ----------
+   A book can be light and the note on it heavy. So before the shop repeats anyone's words, or
+   answers them, it reads the WORDS. Loss, illness or harm: nothing is quoted, sold against or
+   learned from. Anything that isn't plainly warm isn't quoted either: a complaint is never
+   offered as a reason to read, and a kind half-sentence is never cut out of an unkind whole. */
+const TENDER_RE = new RegExp(String.raw`\b(?:grief|griev\w*|mourn(?:s|ed|ing)?|bereav\w*|funerals?|hospice|passed away|passing of|widow(?:s|ed|er|ers|hood)?|miscarr\w*|stillb\w*|infertil\w*|suicid\w*|self[- ]harm\w*|overdos\w*|cancer|chemo\w*|tumou?rs?|biopsy|diagnos\w*|terminal(?:ly)?|dementia|alzheimer\S*|(?<!great )depression|depressed|panic attacks?|anxiety|ptsd|trauma\w*|abus(?:e|ed|er|ers|ive)|rap(?:e|ed|ist)|assault(?:ed|s)?|molest\w*|divorc\w*|addict(?:ion|ed|s)?|sobriety|relaps\w*|alcoholi\w*|anorexi\w*|bulimi\w*|eating disorder|heartbroken|heart attack|had a stroke|in (?:the )?hospital|intensive care|laid off|lost my job)\b`, "i");
+const LOST_RE = /\b(?:died|dies|die|dying|dead|death|killed|gone now|no longer with us|passed)\b/i, OURS_RE = /\b(?:my|our|i|i['\u2019]m|i['\u2019]ve|we|me|us)\b/i;
+const LOST_ONE = /\b(?:los(?:t|ing)|lost|miss|without) (?:my|our) (?:\w+ )?(?:mom|mum|mam|mother|dad|father|parents?|husband|wife|partner|brother|sister|son|daughter|baby|child|kids?|friend|gran\w*|nan\w*|pop|aunt\w*|uncle|cousin|dog|cat|boy|girl|love)\b/i;
+const isTender = text => { const t = String(text || ""); return TENDER_RE.test(t) || LOST_ONE.test(t) || LOST_RE.test(t) && OURS_RE.test(t); };
+const SENTS = /(?<=[.!?]["\u201D\u2019)]?)\s+|\u2026\s*|\.{3,}\s*|\n+/;
+const KNOCK = /\b(?:disappoint\w*|wasted?|hat(?:e|ed|es|ing)|dislik\w*|bor(?:ed|ing|edom)|dull|slog|drag(?:s|ged|ging)?|tedious|annoy\w*|irritat\w*|frustrat\w*|confus\w*|forgettable|shallow|predictable|clich\S*|contrived|preachy|pretentious|overrated|over(?:wrought|written|done|long)|bloated|repetitive|messy|clunky|clumsy|awkward|choppy|stilted|wooden|flat|thin|weak|poor|poorly|bad|badly|worse|worst|awful|terrible|horrible|ridiculous|stupid|pointless|rushed|meh|so-so|okay|ok|fine|average|mediocre|skimm\w*|skipp\w*|g(?:a|i)ve up|struggl\w*|lost (?:me|interest)|too|could have|should have|would have|wish\w*|expected|unfortunately|sadly|however|but|though|although|except|not|never|no|nothing|none|neither|nor|barely|hardly|without|lack\w*|missing|problem\w*|issues?|cringe\w*|gratuitous|manipulat\w*|unlike?able|hard to|slow)\b|n['\u2019]t\b/i;
+/* "Couldn't put it down" is a no that means yes. */
+const YES_NOS = /\b(?:could|can)(?:n['\u2019]t|not| not) (?:put|stop|get over|get enough|wait)\b|\b(?:did|do)n['\u2019]t want (?:it|this|them|the \w+) to (?:end|stop|finish)|\bnever (?:wanted (?:it|this) to end|shows? off|showed off|left me|forget\w*)|\bwon['\u2019]t forget|\bnot (?:a|one) (?:single )?(?:word|sentence|page|scene|note) (?:wasted|too many|out of place)|\b(?:have|has|had)n['\u2019]t stopped (?:thinking|talking)|\b(?:did|could)(?:n['\u2019]t| not) (?:see|expect) (?:it |that )?coming|\bslow burn\b/gi;
+const CHEER = /\b(?:gorgeous|beautiful\w*|lovely|stunning|funny|hilarious|laugh\w*|devastat\w*|wreck\w*|fascinat\w*|gripping|tender|smart|clever|brilliant\w*|haunt\w*|cried|loved?|adore\w*|great|good|excellent|perfect\w*|masterpiece|favou?rite|best|wonderful\w*|warm\w*|kind|sharp|incredible|amazing|delight\w*|charming|vivid|alive|immersive|moved|moving|recommend\w*|one sitting|two sittings|devoured|(?:flew|tore) through|stayed with me|stuck with me|couldn['\u2019]t (?:put|stop)|restrained|honest|generous)\b/i;
+const isKnock = s => KNOCK.test(s.replace(YES_NOS, " "));
+/* The sentences on one book the shop may repeat, as the text to quote from. Loved books: whole
+   sentences with nothing against them. Fine ones: only those that are plainly for it. */
+function warmText(id){
+  const t = S.notes?.[id]?.text, loved = S.tiers.loved.includes(id);
+  if(!t || isTender(t) || !loved && !S.tiers.fine.includes(id) && !S.reading[id]) return "";
+  return String(t).split(SENTS).filter(s => s && s.trim() && !isKnock(s) && (loved || CHEER.test(s))).join("\n");
+}
 /* ---------- marginalia: what your own words about a book teach the profile ----------
    Each rule reads a note and moves weight onto THAT book's specific tags (never invented
    ones), plus a small axis nudge. Modest on purpose: your ranking stays the louder signal. */
@@ -373,7 +396,7 @@ function restore(){
     if(!raw) return;
     LAST_RAW = raw;
     const r = JSON.parse(raw);
-    if(r && r.tiers) S = Object.assign(freshState(), r);
+    if(r && r.tiers) S = soundState(Object.assign(freshState(), r));
     // the counter's notes grew from one line to many: carry the old single note over
     if(r && r.hintOver === undefined && (r.swipes || 0) >= HAND_SIZE) S.hintOver = true;   // long past their first hand
     if(r && r.noteTaught === undefined && Object.keys(S.notes || {}).length) S.noteTaught = true;
@@ -385,8 +408,15 @@ function restore(){
     const wu = S.wordUse;
     S.wordUse = { notes: (wu && wu.notes) || {}, life: (wu && wu.life) || {} };
     if(S.lifeNote && !(S.lifeNotes || []).includes(S.lifeNote)){ S.lifeNotes = [...(S.lifeNotes || []), S.lifeNote]; S.lifeNote = ""; }
-  } catch(e){}
+    mendNotes();
+  } catch(e){
+    // unreadable is not the same as empty: what was there is set aside before anything is written over it
+    console.warn("[handed] the saved shelf couldn't be read:", e && e.message);
+    try { const raw = localStorage.getItem("folio-v1"); if(raw) localStorage.setItem("handed-unread", raw); } catch(e2){}
+    S = freshState(); SHELF_UNREAD = true;
+  }
 }
+let SHELF_UNREAD = false;
 
 /* ---------- helpers ---------- */
 function hash32(s){ let h = 7; for(const c of String(s)) h = (Math.imul(h, 31) + c.charCodeAt(0)) | 0; return Math.abs(h); }
@@ -410,7 +440,7 @@ function stripTitle(t){ return normT(String(t ?? "").split(":")[0].replace(/\s*\
 function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || "")); }
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
 const ratingsN = n => `${fmtCount(n)} rating${+n === 1 ? "" : "s"}`;
-function fmtCount(n){ return n >= 999500 ? (n/1e6).toFixed(1).replace(/\.0$/, "")+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
+function fmtCount(n){ n = Math.max(0, +n || 0); return n >= 999500 ? (n/1e6).toFixed(1).replace(/\.0$/, "")+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
 function toast(msg){
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast"; t.innerHTML = "<span></span>";
@@ -840,10 +870,11 @@ function seedToTier(id, tier){
   if(S.pending?.id === id) S.pending = null;
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
-  S.tiers[tier].push(id);
+  if(tier === "nope") S.tiers.nope.unshift(id); else S.tiers[tier].push(id);
   S.shelvedAt[id] = S.shelvedAt[id] || Date.now();   // when it landed: the year review reads this
+  if(tier === "nope") S.faves = (S.faves || []).filter(x => x !== id);
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
-  if(S.tiers[tier].length > 1){ S.seeded[id] = true; S.placeQueue.push({ id, tier }); }
+  if(tier !== "nope" && S.tiers[tier].length > 1){ S.seeded[id] = true; S.placeQueue.push({ id, tier }); }
   else delete S.seeded[id];
   rebuildProfile(); refreshTasteTitle(); persist();
 }
@@ -855,9 +886,10 @@ function markRead(b, tier){
   seedToTier(b.id, tier);
   if(facing){ extendDeck(); resortDeck(); handTick(); }
 }
-function queueCount(){ return (S.placeQueue || []).filter(e => BY[e.id]).length; }
+const inLine = e => !!BY[e.id] && e.tier !== "nope" && readSet().has(e.id);
+function queueCount(){ return (S.placeQueue || []).filter(inLine).length; }
 function runQueue(){
-  S.placeQueue = (S.placeQueue || []).filter(e => BY[e.id] && readSet().has(e.id));
+  S.placeQueue = (S.placeQueue || []).filter(inLine);
   const next = S.placeQueue.shift();
   if(!next){ S.view = "main"; render(); return; }
   beginPlace(next.id, next.tier, "queue");
@@ -927,6 +959,10 @@ function beginPlace(id, tier, retView, re){
   delete S.seeded[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   const arr = S.tiers[tier];
+  if(tier === "nope"){   // it isn't ranked, so there's nothing to duel
+    arr.unshift(id); S.shelvedAt[id] = S.shelvedAt[id] || Date.now(); S.faves = (S.faves || []).filter(x => x !== id);
+    S.pending = was ? { was } : null; afterPlace(id, retView, re); return;
+  }
   S.pending = { id, tier, lo:0, hi:arr.length, asked:0, retView, ...(re ? { re: 1 } : {}), ...(was ? { was } : {}) };
   if(!arr.length){ arr.push(id); afterPlace(id, retView, re && "alone"); return; }
   setView("place");
@@ -1007,9 +1043,9 @@ function afterPlace(id, retView, re){
 }
 /* raw: what the microphone heard, kept beside the tidied words and never shown unless asked for. */
 function saveNote(id, text, raw){
-  text = String(text || "").trim().slice(0, 600);
+  text = String(text || "").trim();
   if(!text) return false;
-  raw = String(raw || "").trim().slice(0, 1200);
+  raw = String(raw || "").trim();
   QUOTE_STEP.clear();
   const mid = !!S.reading[id];   // written halfway: it stays with the book, and the end is still worth asking about
   S.notes[id] = { text, d: Date.now(), ...(raw && raw !== text ? { raw } : {}), ...(mid ? { mid: 1 } : {}) };
@@ -1034,9 +1070,20 @@ const holdDraft = (id, field, stop) => field.addEventListener("input", () => set
 function dropNote(id){ const n = S.notes[id], used = S.wordUse.notes[id]; setDraft(id, ""); deleteNote(id);
   return () => { if(S.notes[id]) return; S.notes[id] = n; if(used) S.wordUse.notes[id] = used; QUOTE_STEP.clear(); rebuildProfile(); refreshTasteTitle(); persist(); }; }
 function deleteNote(id){ QUOTE_STEP.clear(); delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
+const noteKept = id => isTender(S.notes[id]?.text) ? "Kept. It's yours, and we won't quote it back." : S.tiers.nope.includes(id) || (S.dnf || []).includes(id) ? "Kept with the book." : NOTE_KEPT;
 const NOTE_KEPT = "Kept. It shapes your next hands.";
 const REVIEW_LINE = "The microphone mishears now and then. Give it a quick read before you keep it.";
-const TIDY_LINE = "Tidied for reading. Your meaning untouched.";
+const TIDY_LINE = "Tidied for reading. Every word you meant is still here.";
+const NOTE_MAX = 20000;   // room for an hour's talking; nothing is ever cut to fit
+/* Until version 27 a note was cut at 600 characters, in the middle of a word if need be. Where the
+   microphone's transcript was kept beside it, the lost end is still there: put it back. */
+function mendNotes(){
+  for(const n of Object.values(S.notes || {})){
+    if(!n || n.text.length < 595 || !n.raw || n.mended) continue;
+    const whole = tidyVoice(n.raw), same = t => normT(t).replace(/ /g, "");
+    if(whole.length > n.text.length && same(whole).startsWith(same(n.text).slice(0, 300))){ n.text = whole; n.mended = 1; if(n.raw.length >= 1195) n.cut = 1; }
+  }
+}
 /* ---------- tidying a voice note ----------
    Speech arrives without capitals or full stops and with every "um" intact. This fixes
    how it's set, never what it says: anything that could be a real word in its sentence
@@ -1182,7 +1229,10 @@ const CHEV = `<svg class="chev" viewBox="0 0 24 24" width="12" height="12" aria-
 /* The note's telling sentence under its row: the best whole one that sits on a line there, or,
    when they all run longer, the best one whole over two. */
 const rowNote = id => { const t = S.notes?.[id]?.text; if(!t) return "";
-  const q = noteQuotes(t, Math.floor((Math.min(430, app.clientWidth || 390) - 150) / 6.4))[0] || noteQuotes(t, 90)[0] || (t.trim().length <= 90 ? t.trim() : "");
+  // whole sentences only. With a complaint in it, it opens the way they opened it: nobody's "but" goes missing
+  const ss = t.split(SENTS).map(x => x.trim()).filter(Boolean), mixed = isTender(t) || isKnock(t), one = Math.floor((Math.min(430, app.clientWidth || 390) - 150) / 6.4);
+  const fit = n => (mixed ? ss.slice(0, 1) : [...ss].sort((a, z) => opinion(z) - opinion(a))).find(s => s.length <= n);
+  const q = (t.trim().length <= 90 ? t.trim() : "") || fit(one) || fit(90) || "";
   return q ? `<div class="rownote">${esc(q)}</div>` : ""; };
 const MOON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true" style="fill:none;stroke:currentColor;stroke-width:1.8"><path d="M20 14.2A8.3 8.3 0 0 1 9.8 4a8.3 8.3 0 1 0 10.2 10.2Z"/></svg>`;
 const MIC_SVG = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></svg>`;
@@ -1190,7 +1240,7 @@ function noteFieldHtml(val){
   const sr = !!speechCtor();
   return `<div class="notewrap">
     ${sr ? `<div class="micarea"><button type="button" class="micbtn" data-mic aria-label="Record a voice note">${MIC_SVG}</button><span class="miclive" data-miclive hidden>listening\u2026</span></div>` : ""}
-    <textarea data-notetext rows="${Math.min(9, Math.max(3, Math.ceil(String(val || "").length / 36) + 1))}" maxlength="600" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
+    <textarea data-notetext rows="${Math.min(9, Math.max(3, Math.ceil(String(val || "").length / 36) + 1))}" maxlength="${NOTE_MAX}" placeholder="${sr ? "or type it here\u2026" : "Type it here\u2026"}">${esc(val || "")}</textarea>
     <p class="reviewline" data-review role="status" hidden>${REVIEW_LINE}</p>
     <p class="tidynote" data-tidied hidden>${TIDY_LINE}</p>
     <div class="asheard" hidden><button type="button" class="morelink" data-heard aria-expanded="false">See it as spoken</button><p data-rawtext hidden></p></div>
@@ -1290,7 +1340,7 @@ function rebuildProfile(){
   LIFE_DOM.clear();
   const lifeAns = S.lifeAns.map(askNow);
   lifeAns.forEach(a => { (a.tags || []).forEach(t => lw[t] = (lw[t]||0) + .7); if(a.dom) LIFE_DOM.add(a.dom); });
-  (S.lifeNotes || []).forEach(n => NOTE_BRIDGE.forEach(([re, tags, dom]) => { if(re.test(n)){ tags.forEach(t => lw[t] = (lw[t]||0) + .7); LIFE_DOM.add(dom); } }));
+  (S.lifeNotes || []).filter(n => !isTender(n)).forEach(n => NOTE_BRIDGE.forEach(([re, tags, dom]) => { if(re.test(n)){ tags.forEach(t => lw[t] = (lw[t]||0) + .7); LIFE_DOM.add(dom); } }));
   // an answer or a note leans the ranking; it never outvotes the books. Once there's a shelf,
   // no life tag weighs more than a third of what the shelf cares about most.
   const lifeCap = shelved ? Math.min(.7, Math.max(.2, shelfTop * .33)) : .7;
@@ -1302,11 +1352,15 @@ function rebuildProfile(){
   Object.entries(S.notes || {}).forEach(([id, note]) => {
     const nb = BY[id];
     if(!nb || !note || !note.text || !onShelf(id)) return;   // words about a book you removed are kept, not counted
-    const fineShelf = S.tiers.fine.includes(id);
+    if(isTender(note.text)) return;                          // some notes are only to be kept
+    const fineShelf = S.tiers.fine.includes(id), against = S.tiers.nope.includes(id) || (S.dnf || []).includes(id);
+    const bits = note.text.split(/[.!?;\n]+|\b(?:but|though|although)\b/i);
     let hits = 0;
     for(const [re, r] of MARGIN_RULES){
       if(hits >= 3 || !re.test(note.text)) continue;
       if(r.fineOnly && !fineShelf) continue;
+      // praise teaches only as praise: not "it isn't funny", and not about a book they turned down
+      if(!r.fineOnly && (against || !bits.some(c => re.test(c) && !isKnock(c.replace(re, " "))))) continue;
       hits++;
       if(r.tags) (nb.tags || []).filter(t => !GENERIC_TAGS.has(t)).forEach(t => tw[t] = (tw[t]||0) + r.tags);
       if(r.plus) r.plus.forEach(t => tw[t] = (tw[t]||0) + (r.plusW || .4));
@@ -1527,6 +1581,49 @@ const isWordless = b => noCopy(b) && !b.hook;
 /* The minimum card standard, everywhere a card is dealt: something about the book, plus a
    line on why it's here (the tie to this reader, or where we found it). A rating is extra. */
 /* Homer was not published in "-720". */
+/* A book from outside (a search, a live list, a backup) in the shape the shop draws from: text is
+   text, numbers are numbers, addresses are https. Nothing else gets in. */
+const txt = (x, n = 600) => typeof x === "string" ? x.slice(0, n) : "";
+const num = x => Number.isFinite(+x) && x !== null && x !== "" ? +x : null;
+function soundBook(b){
+  if(!b || typeof b !== "object" || typeof b.id !== "string" || !b.id || typeof b.title !== "string" || !b.title) return null;
+  b.author = txt(b.author) || "Unknown"; b.title = txt(b.title);
+  if("year" in b) b.year = typeof b.year === "string" && !/^-?\d{0,5}$/.test(b.year) ? "" : b.year === "" ? "" : num(b.year) ?? "";
+  if("rating" in b) b.rating = num(b.rating); if(b.rating !== undefined && b.rating !== null) b.rating = Math.min(5, Math.max(0, b.rating));
+  if("ratings_count" in b) b.ratings_count = Math.max(0, num(b.ratings_count) || 0);
+  for(const k of ["cover", "cover_m"]) if(b[k] && !/^https:\/\//.test(b[k])) delete b[k];
+  if(b.cover_i && !Number.isInteger(+b.cover_i)) delete b.cover_i;
+  for(const k of ["isbn10", "isbn13"]) if(b[k] && !/^[\dXx]{10,13}$/.test(b[k])) b[k] = null;
+  b.tags = Array.isArray(b.tags) ? b.tags.filter(t => typeof t === "string").slice(0, 20) : [];
+  if(b.axes && !(Array.isArray(b.axes) && b.axes.length === 4 && b.axes.every(x => Number.isFinite(x)))) b.axes = [.5, .5, .5, .5];
+  for(const k of ["sell", "hook", "adjs", "desc", "series"]) if(k in b && typeof b[k] !== "string" && b[k] !== null) delete b[k];
+  for(const k of ["dist", "ol_dist"]) if(k in b && b[k] && !(Array.isArray(b[k]) && b[k].every(x => Number.isFinite(x)))) delete b[k];
+  return b;
+}
+/* The whole saved shelf, entry by entry. One bad value used to be enough to leave the page empty. */
+function soundState(st){
+  const ids = l => [...new Set((Array.isArray(l) ? l : []).filter(x => typeof x === "string" && x))], map = o => isMap(o) ? o : {};
+  const keep = (o, ok) => Object.fromEntries(Object.entries(map(o)).filter(([, v]) => ok(v)));
+  st.tiers = Object.fromEntries(["loved", "fine", "nope"].map(t => [t, ids(st.tiers?.[t])]));
+  for(const k of ["saved", "passes", "dnf", "faves", "deck", "hunches", "askSeen", "encore"]) st[k] = ids(st[k]);
+  st.extra = Object.fromEntries(Object.entries(map(st.extra)).map(([id, b]) => [id, soundBook(b)]).filter(([, b]) => b));
+  if(st.stash !== undefined) st.stash = (Array.isArray(st.stash) ? st.stash : []).map(soundBook).filter(Boolean);
+  st.notes = keep(st.notes, n => isMap(n) && typeof n.text === "string" && !!n.text.trim());
+  for(const n of Object.values(st.notes)){ n.d = num(n.d) || 0; if(typeof n.raw !== "string") delete n.raw; }
+  st.compLog = (Array.isArray(st.compLog) ? st.compLog : []).filter(c => Array.isArray(c) && typeof c[0] === "string" && typeof c[1] === "string");
+  st.placeQueue = (Array.isArray(st.placeQueue) ? st.placeQueue : []).filter(e => isMap(e) && typeof e.id === "string" && e.tier in st.tiers);
+  st.lifeAns = (Array.isArray(st.lifeAns) ? st.lifeAns : []).filter(x => isMap(x) && typeof x.label === "string");
+  st.lifeNotes = ids(st.lifeNotes);
+  st.savedMeta = keep(st.savedMeta, isMap); st.exposure = keep(st.exposure, isMap); st.reading = keep(st.reading, isMap);
+  for(const k of ["seeded", "owned", "shelvedAt", "noteAsked", "handed"]) st[k] = keep(st[k], v => typeof v === "number" || typeof v === "boolean");
+  st.wordUse = { notes: keep(st.wordUse?.notes, Array.isArray), life: keep(st.wordUse?.life, Array.isArray) };
+  st.mutedAuthors = ids(st.mutedAuthors);
+  st.ax = Array.isArray(st.ax) && st.ax.length === 4 && st.ax.every(x => Number.isFinite(x)) ? st.ax : [.5, .5, .5, .5];
+  const p = st.pending;
+  if(p && !(isMap(p) && typeof p.id === "string" && p.tier in st.tiers && Number.isInteger(p.lo) && Number.isInteger(p.hi))) st.pending = null;
+  if(st.lost && !["dueled", "saved", "maybe"].every(k => Array.isArray(st.lost[k]))) delete st.lost;
+  return st;
+}
 const yearN = y => +y < 0 ? `${-y} BC` : +y > 0 && +y < 1000 ? `AD ${+y}` : esc(String(y));
 const aboutLine = b => b.hook || (b.tags || []).slice(0, 3).join(" · ");
 const showsTie = (b, ev) => !!ev && !(ev.kind === "life" && (!hasCopy(b) || isDark(b)));   // a life line only ever rides along with real words
@@ -1870,7 +1967,9 @@ const noteSnippet = text => noteQuotes(text)[0] || "";
 /* A long note previews as the sentence that says the most; the whole note is a tap away. */
 function notePreview(text){
   const s = String(text || "").replace(/\s+/g, " ").trim();
-  return s.length <= 110 ? s : noteQuotes(s, 110)[0] || noteQuotes(s, 1e4)[0] || s;
+  if(s.length <= 110) return s;
+  const ss = s.split(SENTS).filter(Boolean);
+  return isTender(s) || isKnock(s) ? ss[0] : [...ss].sort((a, z) => opinion(z) - opinion(a)).find(x => x.length <= 110) || ss[0];
 }
 /* "You called N …" only reads right around a clause. A quote that opens like a sentence, or
    runs long, gets the colon instead: You said of N: "…". */
@@ -1889,7 +1988,7 @@ function noteQuoteFor(b){
   if(isGrave(b)) return null;
   const bt = new Set(specific(b.tags)), read = readSet();   // only a book still on the shelf gets quoted
   const noted = Object.entries(S.notes || {})
-    .map(([id, n]) => ({ nb: BY[id], snip: noteQuotes(n && n.text)[QUOTE_STEP.get(b.id + "|" + id) || 0], prose: praisesProse(n && n.text) }))
+    .map(([id, n]) => ({ nb: BY[id], snip: noteQuotes(warmText(id))[QUOTE_STEP.get(b.id + "|" + id) || 0], prose: praisesProse(n && n.text) }))
     .filter(x => x.nb && x.snip && x.nb.id !== b.id && read.has(x.nb.id)
       && (!QUOTED.has(x.nb.id) || QUOTED.get(x.nb.id) === (S.dealCount || 0))
       && specific(x.nb.tags).some(t => bt.has(t) && (S.tagW[t] || 0) > .5)
@@ -2712,18 +2811,12 @@ function gbToBook(v){
     year: +String(vi.publishedDate || "").slice(0, 4) || "", pubDate: vi.publishedDate || "", isbn13, cover: img, tags,
     rating: vi.averageRating || null, ratings_count: vi.ratingsCount || 0, src: "gb-new" };
 }
-const TAG2GB = { "sci-fi":'subject:"science fiction"', fantasy:"subject:fantasy", mystery:"subject:mystery",
-  thriller:"subject:thrillers", romance:"subject:romance", historical:'subject:"historical fiction"',
-  history:"subject:history", memoir:'subject:"biography & autobiography"', biography:'subject:"biography & autobiography"',
-  horror:"subject:horror", science:"subject:science", psychology:"subject:psychology",
-  economics:"subject:business", "big-ideas":"subject:self-help", literary:'subject:"literary fiction"',
-  adventure:"subject:adventure", nonfiction:"subject:nonfiction" };
+/* The same three questions from every reader. It used to ask for their two strongest genres, which
+   told Google something about them that it had no need to know. */
+const GB_ASKS = ["subject:fiction", 'subject:"literary fiction"', 'subject:"biography & autobiography"'];
 async function fetchGoogleNew(){
-  const top = Object.entries(S.tagW).filter(([t, w]) => w > 0 && TAG2GB[t])
-    .sort((a, z) => z[1] - a[1]).slice(0, 2).map(x => TAG2GB[x[0]]);
-  const queries = [...new Set([...top, "subject:fiction"])].slice(0, 3);
   const out = [];
-  for(const q of queries){
+  for(const q of GB_ASKS){
     try {
       const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&orderBy=newest&printType=books&langRestrict=en&maxResults=20`);
       if(!r.ok) continue;
@@ -2808,7 +2901,7 @@ function loadFreshCache(){
   try {
     const c = JSON.parse(localStorage.getItem(FRESH_KEY) || "null");
     if(c && Array.isArray(c.books)){
-      FRESH = c.books.filter(b => b && b.id);
+      FRESH = c.books.map(soundBook).filter(Boolean);
       freshAt = c.t || 0;
       FRESH.forEach(b => { if(!BY[b.id]) BY[b.id] = b; });
     }
@@ -4473,7 +4566,7 @@ const NO_READER = ["The reader didn't start on this device.", "Check your connec
 async function photoFlow(file, afterApply){
   const { d, shut } = photoSheet(`<span class="kicker">Reading your photo</span>
     <h2 class="h-display">One sec. This runs on your device.</h2>
-    <p class="muted">The photo never leaves your phone. A full shelf can take a minute.</p>${OCR_BAR}`);
+    <p class="muted">The photo stays on your phone. Words we read from it are looked up on Open Library. A full shelf can take a minute.</p>${OCR_BAR}`);
   const run = olRun(), live = () => d.isConnected;
   const nothing = (h, p, ran) => {
     run.stop();
@@ -5105,7 +5198,7 @@ const VIEWS = {
       stopMic();   // still listening? what was heard is tidied before it's kept
       if(!saveNote(b.id, field.value, stopMic.raw())) return;
       leave();
-      toast(NOTE_KEPT);
+      toast(noteKept(b.id));
     };
     el.querySelector("#skipnote").onclick = () => { if(cur) setDraft(b.id, ""); leave(); };
   },
@@ -5122,10 +5215,10 @@ const VIEWS = {
       </div>
       <div id="tabwrap" style="flex:1;display:flex;flex-direction:column;min-height:0"></div>
       <nav class="tabbar" role="tablist">
-        <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 18.5V7.5a2.5 2.5 0 0 1 2.5-2.5h2.6l2 2h5.9a2.5 2.5 0 0 1 2.5 2.5v9"/><path d="M4.5 18.5h15.5"/><path d="M12 9.6v5.2M9.4 12.2h5.2"/></svg>Discover</button>
-        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 19.5V9.8a1.3 1.3 0 0 1 1.3-1.3h11.4A1.3 1.3 0 0 1 19 9.8v9.7"/><path d="M4 19.5h16"/><path d="M8.2 8.5V6.6a1 1 0 0 1 1-1h5.6a1 1 0 0 1 1 1v1.9"/><path d="M12 12.1v3.2"/></svg>Saved</button>
-        <button role="tab" data-tab="reading" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 7.2C10 5.7 7 5.2 3.5 5.5V18c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V5.5C17 5.2 14 5.7 12 7.2Z"/><path d="M12 7.2v12.5"/></svg>Reading</button>
-        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 19.5V5.6a1.1 1.1 0 0 1 1.1-1.1h2.6a1.1 1.1 0 0 1 1.1 1.1v13.9"/><path d="M9.3 19.5V7.4a1.1 1.1 0 0 1 1.1-1.1H13a1.1 1.1 0 0 1 1.1 1.1v12.1"/><path d="m14.9 7.9 2.5-.6a1.1 1.1 0 0 1 1.3.8l2.4 10.3-4 1.1Z"/><path d="M3.5 19.5h17"/></svg>Library</button>
+        <button role="tab" data-tab="discover" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 18.5V7.5a2.5 2.5 0 0 1 2.5-2.5h2.6l2 2h5.9a2.5 2.5 0 0 1 2.5 2.5v9"/><path d="M4.5 18.5h15.5"/><path d="M12 9.6v5.2M9.4 12.2h5.2"/></svg><span class="tl">Discover</span></button>
+        <button role="tab" data-tab="saved" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M5 19.5V9.8a1.3 1.3 0 0 1 1.3-1.3h11.4A1.3 1.3 0 0 1 19 9.8v9.7"/><path d="M4 19.5h16"/><path d="M8.2 8.5V6.6a1 1 0 0 1 1-1h5.6a1 1 0 0 1 1 1v1.9"/><path d="M12 12.1v3.2"/></svg><span class="tl">Saved</span></button>
+        <button role="tab" data-tab="reading" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M12 7.2C10 5.7 7 5.2 3.5 5.5V18c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V5.5C17 5.2 14 5.7 12 7.2Z"/><path d="M12 7.2v12.5"/></svg><span class="tl">Reading</span></button>
+        <button role="tab" data-tab="you" aria-selected="false"><svg viewBox="0 0 24 24"><path d="M4.5 19.5V5.6a1.1 1.1 0 0 1 1.1-1.1h2.6a1.1 1.1 0 0 1 1.1 1.1v13.9"/><path d="M9.3 19.5V7.4a1.1 1.1 0 0 1 1.1-1.1H13a1.1 1.1 0 0 1 1.1 1.1v12.1"/><path d="m14.9 7.9 2.5-.6a1.1 1.1 0 0 1 1.3.8l2.4 10.3-4 1.1Z"/><path d="M3.5 19.5h17"/></svg><span class="tl">Library</span></button>
       </nav>`;
     el.querySelector("#addbk").onclick = () => { S.addFrom = S.tab; setView("build"); };
     el.querySelector("#themeb").onclick = () => setTheme(isLight() ? "dark" : "light");
@@ -5170,10 +5263,8 @@ function tabBadges(el){
     const t = el.querySelector(`[data-tab="${tab}"]`); if(!t) continue;
     let b = t.querySelector(".nbadge");
     if(!n){ b?.remove(); continue; }
-    if(!b){ b = document.createElement("span"); b.className = "nbadge"; t.appendChild(b); }
-    if(b.textContent === String(n)) continue;
-    const was = b.textContent; b.textContent = n;
-    if(was || el.isConnected){ b.classList.remove("tick"); void b.offsetWidth; b.classList.add("tick"); }
+    if(!b){ b = document.createElement("span"); b.className = "nbadge"; t.querySelector(".tl").append(b); }
+    b.textContent = n;
   }
 }
 function bumpBadge(){ const v = document.querySelector(".view.main"); if(v) tabBadges(v); }
@@ -5437,7 +5528,7 @@ const TABS = {
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">${S.grImported ? "Import again" : "Import CSV"}<input id="grfile2" type="file" accept=".csv,text/csv" hidden></label>
             </div>
             <div class="introw">
-              <div class="ipn"><b>Drop any list</b><small>Text, a screenshot or a shelf photo. Read on your device.</small></div>
+              <div class="ipn"><b>Drop any list</b><small>Text, a screenshot or a shelf photo. It's read on your device, and the titles are looked up on Open Library.</small></div>
               <label class="chip achip" style="flex:none;font-size:12.5px;cursor:pointer">Choose file<input id="dropfile2" type="file" accept=".csv,.txt,text/csv,text/plain,image/*" hidden></label>
             </div>
             <div class="introw">
@@ -5529,7 +5620,7 @@ const TABS = {
       if(!v) return;
       const kept = addLifeNote(v);
       if(kept !== "full") input.value = "";
-      if(kept === "kept") paintTab(w.closest(".view"));
+      if(kept === "kept" || kept === "tender") paintTab(w.closest(".view"));
       toast(LIFE_SAY[kept]);
     };
     w.querySelectorAll("[data-ln]").forEach(x => x.onclick = () => {
@@ -5712,10 +5803,10 @@ function settleIt(w){
    The four are chosen in the composer's own picker (S.faves), topped up from the rank.
    The share is a real PNG drawn on canvas: covers are tried with CORS and fall back to painted spines (the Goodreads CDN sends no CORS headers), so the canvas
    never taints and export always works. */
-const topOfShelf = () => rankAll().map(id => BY[id]).find(Boolean) || null;   // the actual #1, whatever is pinned
+const topOfShelf = () => ranked().map(id => BY[id]).find(Boolean) || null;   // the actual #1, whatever is pinned
 function plateFour(){
-  const picks = (S.faves || []).filter(id => BY[id] && readSet().has(id)).slice(0, 4);
-  for(const id of rankAll()){ if(picks.length >= 4) break; if(!picks.includes(id)) picks.push(id); }
+  const picks = (S.faves || []).filter(id => BY[id] && overallRank(id)).slice(0, 4);
+  for(const id of ranked()){ if(picks.length >= 4) break; if(!picks.includes(id)) picks.push(id); }
   return picks.slice(0, 4);
 }
 function toggleFave(id){
@@ -6005,7 +6096,7 @@ const HAND_LINES = {
 };
 function sendSheet(b, back){
   const note = String(S.notes?.[b.id]?.text || "").trim(), img = plateImg(coverCandidates(b)), read = readSet().has(b.id);
-  const key = note && (noteSnippet(note) || cutWords(notePreview(note), 150)), lead = read && key ? `\u201C${key}\u201D I thought of you.` : "";
+  const key = note && noteSnippet(warmText(b.id)), lead = read && key ? `\u201C${key}\u201D I thought of you.` : "";
   return handSheet({ own: true, quoted: !!lead, head: "Send it to someone", go: "Send it", name: "handed-a-book.png",
     lines: [...(lead ? [lead] : []), ...HAND_LINES[read ? "read" : "unread"]],
     quote: key,
@@ -6067,7 +6158,7 @@ function bookplate(four){
   </div>`;
   const close = () => { veil.remove(); d.remove(); };
   // the picker: every shelved book, best first. Whatever is on the plate is lit; a tap takes it off or puts it on
-  const grid = d.querySelector(".pickgrid"), shelf = rankAll().filter(id => BY[id]);
+  const grid = d.querySelector(".pickgrid"), shelf = ranked().filter(id => BY[id]);
   let open = false, say = "";
   wireLines(d, i => { say = PLATE_LINES[i]; const t = d.querySelector(".plate-trait"); t.classList.toggle("said", !!say);
     t.textContent = say || `Top of the shelf: ${topOfShelf()?.title || ""}`; });
@@ -6128,7 +6219,7 @@ const MOODS = [
   [/\b(?:space|robots?|future|aliens?)\b/i, "the future", ["sci-fi","hard-sci-fi","cyberpunk"], {}],
   [/\b(?:homework|school|dense|dry|serious|difficult)\b/i, "", ["philosophical","classic"], {}],
 ];
-const MOOD_STOP = new Set("something somewhere someone anything want wants with without that this like book books read reading make makes feel feels feeling have about into from just really kind sort give need more most than then very some what when where which would could should little good great nothing never".split(" "));
+const MOOD_STOP = new Set("away back down over under around between after before during again still also only even much many lots always maybe today week time times life people person story stories novel novels titles they them their there here your yours mine were been being because while than find finding looking look show please recommend recommendation suggest need needs next whole last first thing things myself yourself something somewhere someone anything want wants with without that this like book books read reading make makes feel feels feeling have about into from just really kind sort give need more most than then very some what when where which would could should little good great nothing never".split(" "));
 /* We hold no page counts, so "short" is never a promise. What we can do is leave out the ones
    everybody knows are doorstops, and say that's what we did. */
 const SHORT_RE = /\b(?:short(?:ish|er)?|quick|slim|brief|novellas?|in one sitting|under \d+ pages)\b/i;
@@ -6176,23 +6267,42 @@ function likeTarget(text){
 const PLACE_WORDS = { japan:"japan|japanese|tokyo|kyoto|osaka|samurai|geishas?|shoguns?", china:"china|chinese|beijing|shanghai", india:"india|indian|delhi|mumbai|bombay|calcutta", france:"france|french|paris", italy:"italy|italian|rome|venice|florence|naples",
   russia:"russia|russian|moscow|soviet", england:"england|english|london", ireland:"ireland|irish|dublin", germany:"germany|german|berlin", spain:"spain|spanish|barcelona|madrid", greece:"greece|greek|athens", africa:"africa|african|nigeria\\w*|kenya\\w*", mexico:"mexico|mexican", korea:"korea|korean|seoul", egypt:"egypt|egyptian|cairo" };
 const wordRe = w => new RegExp(`\\b(?:${PLACE_WORDS[w] || (w.length > 4 ? w.replace(/s$/, "") + "(?:s|es|ing|ed)?" : w)})\\b`, "i");
+/* Someone who writes "my dad died" isn't giving us a keyword. These are chosen by hand: books
+   written from inside a loss, and quiet ones that ask nothing. The reader picks which they need. */
+const WITH_LOSS = [["when-breath-becomes-air", "A surgeon writing in his own last year, clear and without self-pity."], ["the-year-of-magical-thinking-didion", "Joan Didion on the year after her husband died. It doesn't hurry you."],
+  ["crying-in-h-mart", "A daughter, her mother, and the food between them."], ["h-is-for-hawk", "A daughter trains a hawk in the year after her father dies."], ["a-grief-observed-lewis", "The notebooks C.S. Lewis kept after his wife died. Short, and honest about the anger."],
+  ["being-mortal-gawande", "A doctor on what matters near the end, for anyone sitting beside it."], ["gilead-robinson", "An old father writing to his small son. Slow and full of light."], ["hamnet", "A family and the son they lose. Save it for a day with room in it."]];
+const QUIET_COMPANY = [["84-charing-cross-road-hanff", "Twenty years of letters between a reader and a bookshop. Short and funny, and a little sad at the very end."], ["a-psalm-for-the-wild-built", "A monk, a robot and a great deal of tea. It asks nothing of you."], ["all-creatures-great-and-small-herriot", "A country vet and his patients. Each chapter stands alone, so stop anywhere."],
+  ["the-house-in-the-cerulean-sea", "Kind people being kind to each other, near the sea."], ["legends-and-lattes", "An orc opens a coffee shop. That's most of it, and it's enough."], ["our-souls-at-night-haruf", "Two neighbors, both alone, decide to keep each other company. Small and plain."],
+  ["the-wind-in-the-willows-grahame", "A river, a picnic, old friends. Good to have read to you, too."], ["a-gentleman-in-moscow", "A man makes a whole life in one building. Unhurried, and good company."], ["pilgrim-at-tinker-creek-dillard", "A year of looking closely at one creek. Open it anywhere."],
+  ["gift-from-the-sea-lindbergh", "A few quiet essays from a week by the water."], ["winnie-the-pooh-milne", "You know these already. That can be the point."]];
+function moodTender(text){
+  const kf = knownFps(), ok = ([id]) => { const b = BY[id]; return b && (ownedUnread(id) || !known(id) && !kf.has(fpOf(b))) && !isMuted(b); };
+  const loss = LOST_RE.test(text) || LOST_ONE.test(text) || /\b(?:grief|griev|mourn|bereav|funeral|hospice|passed away|passing|widow)/i.test(text);
+  const near = loss ? WITH_LOSS.filter(ok).slice(0, 3) : [], calm = QUIET_COMPANY.filter(ok).slice(0, 5 - near.length);
+  return { tender: true, picks: [...near, ...calm].map(([id, why]) => ({ b: BY[id], why: ownedUnread(id) ? why + " Already on your shelf at home." : why })),
+    note: `That's a lot to carry. ${near.length && calm.length ? "The first few know something about it. The rest are only good company." : "These are only good company."} None of them will mind waiting.` };
+}
 /* What the counter can honestly say to a mood: { picks: [{b, why}], note }. No match is an
    answer too: it never fills five rows with books that have nothing to do with the words. */
 function moodRead(text){
   text = text.replace(/\b(dark|light|sad|warm|fast|slow|smart|strang|weird|scar|funn|cos|soft)(i?er)\b/gi, (m, w) => ({ strang:"strange", scar:"scary", funn:"funny", cos:"cosy", sad:"sad" })[w.toLowerCase()] || w).replace(/\bsadder\b/gi, "sad");
   const like = likeTarget(text), seed = like && like.book, kids = KIDS_RE.test(text), short = SHORT_RE.test(text);
+  if(!seed && isTender(text) && !(kids && LOSS_RE.test(text) && !/\b(?:i|i['\u2019]m|we) (?:lost|miss|am|grie)/i.test(text))) return moodTender(text);
   const NOT = /\b(?:not|no|nothing|without|never|isn.?t|less)\s+(?:(?:too|so|very|a|an|any|that|like)\s+)*([\w-]+)/gi;
   const said0 = seed ? text.replace(LIKE_RE, " ") + " " + like.rest : text;
   const away = [...said0.matchAll(NOT)].map(m => m[1]).join(" "), toward = said0.replace(NOT, " ");
   const on = MOODS.filter(m => m[0].test(toward)), off = away ? MOODS.filter(m => m[0].test(away)) : [];
-  const words = [...new Set(toward.toLowerCase().split(/[^\p{L}\p{N}'-]+/u).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !KIDS_RE.test(w) && !(kids && /^(?:years?|old|olds)$/.test(w)) && !SHORT_RE.test(w) && !on.some(m => m[0].test(w))))];
+  // a word that already spoke for the mood isn't a subject too: "far away" says far away, not "away"
+  const rest = on.reduce((t, m) => t.replace(new RegExp(m[0].source, "gi"), " "), toward);
+  const words = [...new Set(rest.toLowerCase().split(/[^\p{L}\p{N}'-]+/u).filter(w => w.length > 3 && !MOOD_STOP.has(w) && !/^to.?night$/.test(w) && !KIDS_RE.test(w) && !(kids && /^(?:years?|old|olds)$/.test(w)) && !SHORT_RE.test(w) && !on.some(m => m[0].test(w))))];
   const kf = knownFps(), AX = { heavy:0, strange:1, slow:3 }, res = words.map(w => [w, wordRe(w)]);
   const loss = kids && LOSS_RE.test(text), factual = /\bhistory of\b/i.test(toward);
   const pool = [...CATALOG, ...Object.keys(S.owned).map(id => S.extra[id]).filter(Boolean)].filter(b => (ownedUnread(b.id) || !known(b.id) && !kf.has(fpOf(b))) && !isMuted(b) && !heldOff(b) && !cooledOut(b.id)
     && (hasCopy(b) || !!aboutLine(b)) && !(seed && fpOf(b) === fpOf(seed)) && !(short && knownLong(b)) && (!kids || forKids(b)) && (!loss || KIDS_LOSS.has(stripTitle(b.title))));
   const fit = b => {
     const tags = b.tags || [], ax = b.axes || [.5,.5,.5,.5], ours = `${b.adjs || ""} ${b.hook || ""}`;
-    let pts = 0, best = 0, said = "", hits = 0;
+    let pts = 0, best = 0, said = "", hits = 0, subj = false;
     for(const [re, say, lean, axes] of on){
       const p = .9 * Math.min(2, tags.filter(t => lean.includes(t)).length) + (re.test(ours) ? .8 : 0);
       pts += p;
@@ -6202,7 +6312,7 @@ function moodRead(text){
     if(res.length){
       const list = (b.title.match(/,/g) || []).length > 1;   // a subtitle that lists places isn't about each of them
       const all = `${list ? b.title.split(":")[0] : b.title} . ${b.author} . ${tags.join(" ")} . ${ours} . ${b.sell || ""} . ${typeof b.desc === "string" ? b.desc : ""}`;
-      for(const [w, re] of res) if(re.test(all)){ hits++; pts += 1.2; if(!said || hits === 1) said = PLACE_WORDS[w] ? w.charAt(0).toUpperCase() + w.slice(1) : `\u201C${w}\u201D`; }
+      for(const [w, re] of res) if(re.test(all)){ hits++; pts += 1.2; if(!said || hits === 1) subj = true, said = PLACE_WORDS[w] ? w.charAt(0).toUpperCase() + w.slice(1) : `\u201C${w}\u201D`; }
     }
     if(factual) pts += has(b, "history") ? 1.5 : 0;
     for(const [re, , lean, axes] of off){
@@ -6211,7 +6321,7 @@ function moodRead(text){
     }
     const near = !seed ? 0 : kinship(b, seed) || (kindOf(b) === kindOf(seed) && axDist(b, seed) <= .5 && (b.tags || []).some(t => (seed.tags || []).includes(t)) ? .3 : 0);
     if(seed) pts += near ? likeScore(b, seed) + near + (authorKey(b) === authorKey(seed) ? 1 : 0) + Math.min(1, Math.max(0, Math.log10((b.ratings_count || 1) / 5e3)) * .6) : 0;
-    return { b, said, hits, near, s: pts + score(b) * .5 + (hasCopy(b) ? .5 : 0) };
+    return { b, said, hits, subj, near, s: pts + score(b) * .5 + (hasCopy(b) ? .5 : 0) };
   };
   let all = pool.map(fit), note = "";
   const none = say => ({ picks: [], note: say });
@@ -6239,7 +6349,7 @@ function moodRead(text){
   }
   if(!picks.length) return none(kids ? "Nothing we'd hand to a child matched that. Try a different word or two."
     : `Nothing on our shelves matched those words. Try a feeling, a place, or a book you loved.`);
-  return { note, picks: picks.map(({ b, said }, i) => {
+  return { note, picks: picks.map(({ b, said, subj }, i) => {
     if(seed){
       const st = new Set(seed.tags || []), t = kinship(b, seed) && tagName(leadTag(specific(b.tags).filter(x => st.has(x)))), n = fullT(seed.title);
       if(authorKey(b) === authorKey(seed)) return { b, why: `${seed.author} again: the closest thing to ${n} is its own author.` };
@@ -6248,7 +6358,8 @@ function moodRead(text){
         `We'd shelve it a few spines from ${n}.`, `Close to ${n}, by our reckoning: ${t} again.`][i] };
     }
     const [x, y] = (b.adjs || "").split(" · "), X = x && x.charAt(0).toUpperCase() + x.slice(1);
-    const why = said ? [
+    // a word found in what a book is about is only that: we say it's in there, not that it's what they meant
+    const why = subj ? [`You said ${said}. It's in this one.`, `There's ${said} in this one, too.`, `${said} again, from another shelf.`, `Another with ${said} in it.`, `And ${said} turns up here as well.`][i] : said ? [
       x && y ? `You wanted ${said}. This is ${x} and ${y}.` : `You wanted ${said}. This is where we'd start.`,
       x ? `Our first instinct for ${said}: ${x}, no second-guessing.` : `Our first instinct for ${said}.`,
       `Less obvious for ${said}, but it holds up.`,
@@ -6549,6 +6660,9 @@ function refitDeck(){
 const DECK_RO = "ResizeObserver" in window ? new ResizeObserver(refitDeck) : null;
 document.fonts?.addEventListener?.("loadingdone", refitDeck);
 const byLine = b => `${b.author}${b.year ? " · " + yearN(b.year) : ""}`;
+/* Mentioned on one closing card, once. After that the invitation lives in Settings and on the share sheets. */
+const inviteDue = () => { if(rankAll().length < INVITE_AT) return false; const t = todayKey(); if(!S.invited){ S.invited = t; persist(); } return S.invited === t; };
+const READERS_SAY = false;   // "What readers tell us" waits until readers have told us something
 const INVITE_AT = 8;   // nobody vouches for a shop on their first visit
 function drawDeck(area){
   area.innerHTML = `<div class="handline"></div><div class="deckwrap"><div class="deck" id="deck"></div></div>`;
@@ -6580,7 +6694,7 @@ function drawDeck(area){
         <div class="hc-title h-display">That's today's hand.</div>
         <p class="hc-line">Five more tomorrow. Or keep going.</p>
         <button class="btn ghost" id="keepb">Keep browsing</button>
-        ${rankAll().length >= INVITE_AT ? `<button class="hc-invite" id="inviteb">Someone you'd trade shelves with? <b>Hand them an invitation.</b></button>` : ""}
+        ${inviteDue() ? `<button class="hc-invite" id="inviteb">Someone you'd trade shelves with? <b>Hand them an invitation.</b></button>` : ""}
       </div>`;
       deckEl.querySelector("#inviteb")?.addEventListener("click", () => inviteSheet());
       deckEl.querySelector("#keepb").onclick = () => { handState().free = true; persist(); paint(); };
@@ -6881,7 +6995,7 @@ function noteSheet(b, back){
     stopMic();
     if(!saveNote(b.id, field.value, stopMic.raw())) return;
     close(); repaintYou();
-    toast(NOTE_KEPT);
+    toast(noteKept(b.id));
   };
   d.querySelector("[data-delnote]")?.addEventListener("click", () => {
     stopMic(); const back2 = dropNote(b.id); close(); repaintYou();
@@ -6924,10 +7038,10 @@ function openSheet(b, { scrollBuy = false } = {}){
     </div>
 
     ${now && !note ? noteCta("noteb", "Halfway thoughts are the honest ones. They stay with the book when you finish.", FRESH_NOTE) : ""}
-    ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off. We'll steer around it.") : ""}
+    ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off, while you remember. Only you will see it.") : ""}
     ${note ? `<h3>Your words</h3>
     <blockquote class="mynote"><p>${esc(note.text)}</p>
-      <footer><span>${[note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
+      <footer><span>${[note.cut ? "An earlier version lost the end of this one." : note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
 
     ${why ? `<h3>Why it's for you</h3>
     <div class="whylive" id="why">${why}</div>` : ""}
@@ -6935,8 +7049,8 @@ function openSheet(b, { scrollBuy = false } = {}){
     <div data-jacket>${about ? `<h3>What it's about</h3><div class="aboutsheet">${about}</div>` : ""}</div>
     <div data-shdist>${sheetDistHtml(b)}</div>
 
-    <h3>What readers tell us <span class="mocktag">Preview</span></h3>
-    <p class="readersay">Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.</p>
+    ${READERS_SAY ? `<h3>What readers tell us <span class="mocktag">Preview</span></h3>
+    <p class="readersay">Based on 0 recordings so far. As readers leave voice notes, their collective take appears here.</p>` : ""}
 
     ${done ? "" : buyBlock}
 
@@ -7062,14 +7176,14 @@ function openSheet(b, { scrollBuy = false } = {}){
 }
 
 /* ---------- the counter's notes: shared by the Library and Settings ---------- */
-const LIFE_SAY = { kept:"Noted. We'll remember.", full:"The notes are full. Remove one to add another.", twin:"Already in the notes." };
+const LIFE_SAY = { kept:"Noted. We'll remember.", tender:"Thank you for telling us. It stays here, and we won't quote it back.", full:"The notes are full. Remove one to add another.", twin:"Already in the notes." };
 function addLifeNote(v){
   S.lifeNotes = S.lifeNotes || [];
   if(S.lifeNotes.length >= 8) return "full";
   if(S.lifeNotes.some(n => n.toLowerCase() === v.toLowerCase())) return "twin";
   S.lifeNotes.push(v);
   rebuildProfile(); refreshTasteTitle(); persist();
-  return "kept";
+  return isTender(v) ? "tender" : "kept";
 }
 function dropLifeNote(i){
   const [gone] = S.lifeNotes.splice(i, 1), used = S.wordUse.life[gone];
@@ -7087,7 +7201,7 @@ function tallyWords(b, html){
   if(!html) return;
   const mark = (at, key) => { const l = at[key] = at[key] || []; if(!l.includes(b.id)){ l.push(b.id); persist(); } };
   const said = q => q && html.includes(`\u201C${esc(q)}\u201D`);
-  for(const [id, n] of Object.entries(S.notes || {})) if(id !== b.id && noteQuotes(n && n.text).some(said)) mark(S.wordUse.notes, id);
+  for(const [id, n] of Object.entries(S.notes || {})) if(id !== b.id && noteQuotes(warmText(id)).some(said)) mark(S.wordUse.notes, id);
   (S.lifeNotes || []).forEach(n => { if(said(lifeQuote(n))) mark(S.wordUse.life, n); });
   S.lifeAns.map(askNow).forEach(a => { if(a.line && html.includes(`<b>${esc(a.line)}</b>`)) mark(S.wordUse.life, a.label); });
 }
@@ -7099,7 +7213,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 26;   // moves with the shell cache in sw.js
+const VERSION = 27;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -7155,7 +7269,7 @@ function fileAuthors(){
 const authorToo = books => { const n = new Set(books.map(leanKey).filter(k => k && AUTHOR.lean.get(k)?.w < 0)).size;
   return n ? `, ${n > 1 ? "authors" : "author"} included` : ""; };
 /* Does this note move the profile, or only wait to be quoted? The page says which. */
-const noteWorks = (id, text) => praisesProse(text) && readSet().has(id) && !S.tiers.nope.includes(id) || MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id)));
+const noteWorks = (id, text) => !isTender(text) && !S.tiers.nope.includes(id) && !(S.dnf || []).includes(id) && (praisesProse(text) && readSet().has(id) && !S.tiers.nope.includes(id) || MARGIN_RULES.some(([re, r]) => re.test(text) && (!r.fineOnly || S.tiers.fine.includes(id))));
 function readerFile(back){
   rebuildProfile();
   back = back && back.go ? back : null;   // opened from a page of Settings: that's the way back
@@ -7196,7 +7310,7 @@ function readerFile(back){
     ${ask ? `<p class="muted fileline">${words.length ? "No book notes yet." : "Nothing here yet."}</p>
       ${noteCta("firstnote", `Tell us why ${esc(fullT(ask.title))} landed and watch it get used.`)}` : ""}
     ${strong.length ? `<h3>Said plainly</h3>${strong.join("")}` : ""}
-    <p class="ondevice">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>`;
+    <p class="ondevice">${WHERE_LINE}</p>`;
   inner.querySelectorAll("[data-w]").forEach(x => x.onclick = () => noteSheet(BY[x.dataset.w], again));
   inner.querySelector("#firstnote")?.addEventListener("click", () => noteSheet(ask, again));
   inner.querySelector("[data-addbooks]")?.addEventListener("click", () => { close(); S.addFrom = S.tab; setView("build"); });
@@ -7236,14 +7350,19 @@ function readBackup(text){
   for(const k of Object.keys(out)) if(out[k] !== null && k in st && st[k] !== null && kind(st[k]) === kind(out[k])) out[k] = st[k];
   if(st.hand && typeof st.hand.d === "string") out.hand = { d: st.hand.d, n: +st.hand.n || 0, free: !!st.hand.free };
   if(typeof st.hintDay === "string") out.hintDay = st.hintDay;
+  soundState(out);
   if(st.piles === undefined && st.nsOrdered === true) out.pins = handOrder(out.saved, out.savedMeta);
   tidyPiles(out); tidyReading(out);
-  if(st.pending && out.tiers[st.pending.tier] && !out.tiers[st.pending.tier].includes(st.pending.id)) out.tiers[st.pending.tier].push(st.pending.id);
+  if(isMap(st.pending) && typeof st.pending.id === "string" && out.tiers[st.pending.tier] && !out.tiers[st.pending.tier].includes(st.pending.id)) out.tiers[st.pending.tier].push(st.pending.id);
   return Object.assign(out, { view:"main", tab:"you", mode:"foryou", deck:[], deckPos:0, hunches:[], lastVisit: todayKey() });
 }
 function restoreBackup(st){
+  saveNow();
+  const was = localStorage.getItem("folio-v1");
+  // what's here now is held until the restored shelf has come up and drawn itself (see boot)
+  try { if(was) sessionStorage.setItem("handed-before", was); } catch(e){}
   try { localStorage.setItem("folio-v1", JSON.stringify(st)); }
-  catch(e){ return false; }
+  catch(e){ try { if(was) localStorage.setItem("folio-v1", was); } catch(e2){} return false; }
   SAVE_HALT = true;
   try { sessionStorage.setItem("handed-restored", "1"); } catch(e){}
   location.reload();   // boot is the one path that knows how to bring a saved shelf up
@@ -7439,6 +7558,8 @@ function setPage(key, name, body, wire){
   draw();
   return page.d;
 }
+/* Everyone this app talks to, by name. If a new one is added, it's added here. */
+const WHERE_LINE = "Your shelf, ranks and notes live on this device. Book details, covers and charts come from Open Library, Google Books, Apple Books and Goodreads\u2019 image server. They see which book or cover is asked for, and never your shelf or your notes.";
 /* One plain line on the state of the shelf, for when something looks wrong. */
 const shelfLine = () => `On this device: ${rankAll().length} ranked, ${S.saved.length} saved, ${Object.keys(S.notes).length} notes. ${SHELF2_OK ? "The full catalog is loaded." : SHELVED_ALL ? "The full catalog hasn't loaded, so some books may be out of sight. Nothing is lost." : "The full catalog is loading."}${S.lost ? ` ${lostCount() + S.lost.maybe.length} missing books found: see Your data.` : ""}`;
 const SET_PAGES = {
@@ -7463,7 +7584,7 @@ const SET_PAGES = {
       const f = e.target.querySelector("input"), v = f.value.trim(); if(!v) return;
       const kept = addLifeNote(v);
       if(kept !== "full") f.value = "";
-      if(kept === "kept") redo();
+      if(kept === "kept" || kept === "tender") redo();
       toast(LIFE_SAY[kept]);
     };
   }),
@@ -7475,7 +7596,7 @@ const SET_PAGES = {
     (on, redo, { draw }) => on("[data-theme-to]", x => { setTheme(x.dataset.themeTo); draw(); })),
 
   data: () => setPage("data", "Your data", () => `
-      <p class="setlead">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>
+      <p class="setlead">${WHERE_LINE}</p>
       ${setRow("Backup", "One file, for the day you change phones.", `<button class="chip achip" data-backup>Back up</button>`)}
       ${setRow("Restore", "Puts a backup in place of what's here.", `<label class="chip achip" style="cursor:pointer">Choose file<input type="file" data-restore hidden></label>`)}
       ${S.lost ? setRow("Missing books", "Books an update took off your shelf by mistake.", `<button class="chip achip" data-lostsee>See them</button>`) : ""}
@@ -7521,7 +7642,21 @@ function reloadWhenIdle(){
   if(midThought()){ setTimeout(reloadWhenIdle, 1200); return; }
   saveNow(); location.reload();
 }
+/* The one way in, and what happens when it's blocked. A restored shelf that won't come up gives way
+   to the one it replaced. Failing that, the reader gets their data in hand and never a blank page. */
 async function boot(){
+  try { await openShop(); sessionStorage.removeItem("handed-before"); }
+  catch(e){
+    console.error("[handed]", e);
+    SAVE_HALT = true; clearTimeout(saveT);
+    const was = sessionStorage.getItem("handed-before");
+    if(was){ sessionStorage.removeItem("handed-before"); sessionStorage.removeItem("handed-restored"); sessionStorage.setItem("handed-refused", "1"); localStorage.setItem("folio-v1", was); location.reload(); return; }
+    app.innerHTML = `<div class="empty trouble"><h1 class="h-display">Something's stuck.</h1><p>Your shelf is still on this device. Save a copy first, then try again.</p><button class="btn" data-copy>Save a copy</button><button class="btn quiet" data-again>Try again</button></div>`;
+    app.querySelector("[data-copy]").onclick = () => saveFile(new Blob([localStorage.getItem("folio-v1") || ""], { type:"application/json" }), `handed-shelf-${todayKey()}.json`);
+    app.querySelector("[data-again]").onclick = () => location.reload();
+  }
+}
+async function openShop(){
   try {
     const r = await fetch("books.json");
     const premium = await r.json();
@@ -7574,6 +7709,8 @@ async function boot(){
   arriveIfNewDay(); BOOTED = true;
   render();
   dropParam("from");
+  if(sessionStorage.getItem("handed-refused")){ sessionStorage.removeItem("handed-refused"); toast("That backup wouldn't open, so your shelf is as it was."); }
+  if(SHELF_UNREAD) toast("We couldn't read your saved shelf, so we set a copy aside. If you have a backup, restore it in Settings.");
   if(sessionStorage.getItem("handed-restored")){ sessionStorage.removeItem("handed-restored"); toast("Restored. Everything's back in its place."); }
   if("serviceWorker" in navigator && location.protocol === "https:"){
     navigator.serviceWorker.register("sw.js").then(reg => {

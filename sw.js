@@ -1,6 +1,6 @@
 /* Handed service worker — app shell cached for offline, covers cached as they load,
    search always live. */
-const SHELL = "handed-shell-v26";
+const SHELL = "handed-shell-v27";
 const COVERS = "handed-covers-v1";
 const COVERS_MAX = 240;              // opaque responses count heavily against the storage quota: keep the recent ones
 const VENDOR = "handed-vendor-v1";   // OCR and barcode runtimes, cached on first use (not precached: ~11 MB)
@@ -9,7 +9,8 @@ const VENDOR = "handed-vendor-v1";   // OCR and barcode runtimes, cached on firs
    handler keeps it the first time it's asked for, and it has a cache of its own so a new
    version of the shell never throws it away. When catalog2.json itself changes, move this on, here and in app.js. */
 const SHELF2 = "handed-catalog-v1";
-const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "editorial.json", "icon.svg", "icon-192.png", "icon-512.png", "icon-maskable.png", "apple-touch-icon.png", "manifest.webmanifest"];
+const ASSETS = ["./", "index.html", "styles.css", "app.js", "books.json", "editorial.json", "icon.svg", "icon-192.png", "icon-512.png", "icon-maskable.png", "apple-touch-icon.png", "manifest.webmanifest",
+  "fonts/figtree.woff2", "fonts/figtree-italic.woff2", "fonts/source-serif-4.woff2", "fonts/source-serif-4-italic.woff2"];
 const COVER_HOSTS = ["covers.openlibrary.org", "images.gr-assets.com", "s.gr-assets.com",
   "books.google.com", "is1-ssl.mzstatic.com", "storage.googleapis.com"];   // thumbnails from the live sources too
 const LIVE_HOSTS = ["openlibrary.org", "www.googleapis.com", "rss.applemarketingtools.com"];   // APIs: never cached
