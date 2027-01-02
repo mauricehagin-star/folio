@@ -285,4 +285,5 @@ const check = (name, ok) => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name}`);
   console.log(`\n${checks.filter(c => c.startsWith('PASS')).length}/${checks.length} checks, ERRORS: [${ERRORS.join(' | ')}]`);
   console.log(checks.every(c => c.startsWith('PASS')) && !ERRORS.length ? 'ALL PASS' : 'FAILURES PRESENT');
   await browser.close(); srv.close();
+  process.exit(checks.every(c => c.startsWith('PASS')) && !ERRORS.length ? 0 : 1);
 })().catch(e => { console.error('RIG ERROR', e); process.exit(1); });

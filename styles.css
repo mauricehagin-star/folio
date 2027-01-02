@@ -892,7 +892,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
   stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; transform:rotate(14deg)}
 .pilewhy{display:flex; gap:5px; margin-top:4px; font-family:var(--disp); font-style:italic; font-size:13.5px; line-height:1.36; color:var(--ink); text-wrap:pretty}
 .pilewhy svg{flex:none; margin-top:2px; fill:none; stroke:var(--ink2); stroke-width:1.9}
-.pilesheet h2, .movesheet h2{overflow-wrap:anywhere; font-size:22px; padding-right:40px; text-wrap:balance}
+:is(.pilesheet, .movesheet, .lostsheet) h2{overflow-wrap:anywhere; font-size:22px; padding-right:40px; text-wrap:balance}
 .pilesheet .inner, .movesheet .inner{padding-top:12px}
 .pilesheet .searchin{width:100%; margin-top:14px}
 .pilesheet .inner > .btn{width:100%}
@@ -1014,3 +1014,22 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .ownline:focus{outline:none; border-bottom-color:var(--brass)}
 .ownline.on{border-bottom-color:var(--brass)}
 .notetoggle[hidden]{display:none}
+
+/* ---------- books an update lost ---------- */
+.lostbar{flex:none; margin:4px 16px 8px; padding:12px 14px; border:1px solid var(--line); border-radius:14px; text-align:left; font-size:14.5px; line-height:1.4}
+.lostbar p{margin:0 0 9px; text-wrap:pretty}
+.lostbar span{display:flex; gap:8px}
+.lostrow{display:flex; align-items:center; gap:12px; width:100%; padding:8px 0; text-align:left; border-top:1px solid var(--line)}
+.lostrow:first-child{border-top:0}
+.lostrow .covw{width:34px; height:auto; aspect-ratio:2/3; border-radius:4px; flex:none}
+.lostrow span:not(.covw){flex:1; min-width:0}
+.lostrow > span:not(.covw) b{display:block; font-family:var(--disp); font-size:16px; font-weight:600}
+.lostrow .covt b{font-size:5px} .lostrow .covt i{display:none}
+.lostrow small{color:var(--ink2); font-size:13px}
+.lostrow .tick{width:22px; height:22px; flex:none; border:1.5px solid var(--ink2); border-radius:50%; text-align:center; font:700 13px/19px var(--body)}
+.lostrow[aria-pressed="true"] .tick{background:var(--brass); border-color:var(--brass); color:var(--paper)}
+.lostrow[aria-pressed="true"] .tick::after{content:"\2713"}
+.lostsheet{max-height:88%}
+.lostsheet h3{margin-top:16px}
+.lostsheet > .inner > .morelink{display:block; margin:4px auto 0}
+.lostgo{position:sticky; bottom:0; padding:10px 0; background:var(--paper)}

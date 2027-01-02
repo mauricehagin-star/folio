@@ -205,4 +205,5 @@ const check = (name, ok, note='') => checks.push(`${ok ? 'PASS' : 'FAIL'} ${name
   console.log(checks.join('\n'));
   console.log(checks.some(c => c.startsWith('FAIL')) ? 'RESULT: FAIL' : 'RESULT: ALL PASS');
   await browser.close(); srv.close();
+  process.exit(checks.some(c => c.startsWith('FAIL')) ? 1 : 0);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

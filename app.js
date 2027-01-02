@@ -238,11 +238,117 @@ const praisesProse = text => String(text || "").replace(HOOKED, "").split(/[.!?;
 /* ---------- persistence ---------- */
 let saveT = null;
 let SAVE_HALT = false;    // a restore has just written the file's state: nothing may save over it before the reload
+let LAST_RAW = null;      // the saved shelf exactly as this tab last read or wrote it
+let SAVE_FAILED = false;
 function saveNow(){
   clearTimeout(saveT); saveT = null;
-  if(SAVE_HALT) return;
-  try { localStorage.setItem("folio-v1", JSON.stringify({ ...packState(), stash: stashBooks() })); } catch(e){}
+  if(SAVE_HALT) return false;
+  takeTheirs();
+  const raw = JSON.stringify({ ...packState(), stash: stashBooks() });
+  if(raw === LAST_RAW) return true;
+  const put = () => { localStorage.setItem("folio-v1", raw); LAST_RAW = raw; };
+  try { put(); }
+  catch(e){
+    // full: everything here that can be fetched again makes way for what can't
+    try { ["old-desc-v4", "olr-v1", "fresh-v2"].forEach(k => localStorage.removeItem(k)); put(); }
+    catch(e2){
+      console.warn("[handed] couldn't save:", e2 && e2.name);
+      if(!SAVE_FAILED){ SAVE_FAILED = true; setTimeout(() => toast("This phone is out of room, so your last change isn't saved. Back up in Settings, then free some space."), 30); }
+      return false;
+    }
+  }
+  SAVE_FAILED = false; keepStorage();
+  return true;
 }
+/* Ask the browser, once, not to clear the shelf when it runs short of room. */
+function keepStorage(){
+  try {
+    if(localStorage.getItem("handed-persist") || !navigator.storage?.persist || !(rankAll().length || S.saved.length)) return;
+    localStorage.setItem("handed-persist", "1");
+    navigator.storage.persist().catch(() => {});
+  } catch(e){}
+}
+/* ---------- two tabs, one shelf ----------
+   Each tab holds the whole shelf in memory, so the last to save used to win and the other's
+   notes were gone. Now every save first looks at what's stored. If another tab has written since,
+   the two are put together against the version both started from: what either one changed stands,
+   and where both changed the same thing the newer note, or this tab's answer, is kept. What's on
+   screen (the tab, the deck, the open card) stays each tab's own. */
+const TAB_KEYS = ["view", "tab", "retView", "mode", "genre", "deck", "deckPos", "hunches", "likeId", "pileAt", "addFrom", "noteCtx",
+  "dealt", "sinks", "dealCount", "tasteTitle", "sinceTitle", "hand", "ax", "swipes", "stash", "arrived", "lastVisit"];
+const sameJ = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const isMap = x => !!x && typeof x === "object" && !Array.isArray(x);
+function merge3(base, mine, theirs){
+  if(sameJ(mine, base)) return theirs;
+  if(sameJ(theirs, base) || sameJ(mine, theirs)) return mine;
+  if(Array.isArray(mine) && Array.isArray(theirs)){
+    const key = x => typeof x === "string" ? x : JSON.stringify(x), was = new Set((Array.isArray(base) ? base : []).map(key));
+    const they = new Set(theirs.map(key)), out = mine.filter(x => !was.has(key(x)) || they.has(key(x))), have = new Set(out.map(key));
+    theirs.forEach((x, i) => {   // what they added goes in beside the neighbour it had there
+      if(was.has(key(x)) || have.has(key(x))) return;
+      let j = i - 1; while(j >= 0 && !have.has(key(theirs[j]))) j--;
+      out.splice(j < 0 ? 0 : out.findIndex(y => key(y) === key(theirs[j])) + 1, 0, x); have.add(key(x));
+    });
+    return out;
+  }
+  if(isMap(mine) && isMap(theirs)){
+    if("text" in mine || "text" in theirs) return (theirs.d || 0) > (mine.d || 0) ? theirs : mine;   // a note is one thing: never half of each
+    const b = isMap(base) ? base : {}, out = {};
+    for(const k of new Set([...Object.keys(mine), ...Object.keys(theirs)])){ const v = merge3(b[k], mine[k], theirs[k]); if(v !== undefined) out[k] = v; }
+    return out;
+  }
+  return mine === undefined ? theirs : mine;
+}
+/* Where a book stands: one answer per book, however many tabs had a say. */
+const placeIn = (s, id) => ["loved", "fine", "nope"].find(t => s.tiers?.[t]?.includes(id)) || (s.saved?.includes(id) ? "saved" : s.reading?.[id] ? "reading" : s.dnf?.includes(id) ? "dnf" : "");
+function mergeShelves(base, mine, theirs){
+  const out = merge3(base, mine, theirs);
+  for(const k of TAB_KEYS) if(k in mine) out[k] = mine[k]; else delete out[k];
+  out.pending = mine.view === "place" || sameJ(theirs.pending, base.pending) ? mine.pending : theirs.pending;
+  if(out.lib && mine.lib) out.lib.at = mine.lib.at;
+  const spots = {}, mark = (ids, at) => ids.forEach(id => (spots[id] ||= []).push(at));
+  for(const t of ["loved", "fine", "nope"]) mark(out.tiers[t], t);
+  mark(out.saved || [], "saved"); mark(Object.keys(out.reading || {}), "reading"); mark(out.dnf || [], "dnf");
+  for(const [id, at] of Object.entries(spots)) if(at.length > 1){
+    const m = placeIn(mine, id), keep = m !== placeIn(base, id) ? m : placeIn(theirs, id), stay = at.includes(keep) ? keep : at[0];
+    for(const k of at) if(k !== stay){
+      if(k in out.tiers) out.tiers[k] = out.tiers[k].filter(x => x !== id);
+      else if(k === "reading") delete out.reading[id];
+      else out[k] = out[k].filter(x => x !== id);
+    }
+  }
+  return out;
+}
+/* Bring in what another tab has saved since this one last looked. True when the shelf itself changed. */
+function takeTheirs(){
+  let raw = null;
+  try { raw = localStorage.getItem("folio-v1"); } catch(e){ return false; }
+  if(raw === null || raw === LAST_RAW) return false;
+  let theirs, base;
+  try { theirs = JSON.parse(raw); base = LAST_RAW === null ? freshState() : JSON.parse(LAST_RAW); } catch(e){ return false; }
+  if(!theirs || !theirs.tiers || !base || !base.tiers) return false;
+  LAST_RAW = raw;
+  const mine = JSON.parse(JSON.stringify(packState())), now = mergeShelves(base, mine, theirs);
+  if(sameJ(now, mine)) return false;
+  Object.values(now.extra || {}).forEach(b => { if(b && b.id) BY[b.id] ??= b; });
+  (theirs.stash || []).forEach(b => { if(b && b.id && b.title && !BY[b.id]){ BY[b.id] = b; STASH.set(b.id, b); } });
+  for(const k of Object.keys(now)) S[k] = now[k];
+  if(S.pending && S.tiers[S.pending.tier]) S.pending.hi = Math.min(S.pending.hi, S.tiers[S.pending.tier].length), S.pending.lo = Math.min(S.pending.lo, S.pending.hi);
+  rebuildProfile();
+  const shelf = s => JSON.stringify([s.tiers, s.saved, s.reading, s.dnf, s.notes, s.piles, s.pileOf, s.lib, s.lifeNotes, s.lifeAns, s.owned, s.mutedAuthors]);
+  return shelf(now) !== shelf(mine);
+}
+let THEIRS_DUE = false;   // the shelf moved in another tab and this screen hasn't said so yet
+function showTheirs(){
+  if(!THEIRS_DUE || document.hidden || S.view !== "main" || document.querySelector(".sheet, #app :focus:is(input, textarea)")) return;
+  THEIRS_DUE = false; repaintHere();
+}
+addEventListener("storage", e => {
+  if(e.key !== "folio-v1" || e.newValue === null || !BOOTED || SAVE_HALT) return;
+  if(takeTheirs()) THEIRS_DUE = true;
+  showTheirs();
+});
+document.addEventListener("visibilitychange", () => { if(!document.hidden && BOOTED && !SAVE_HALT){ if(takeTheirs()) THEIRS_DUE = true; showTheirs(); } });
 /* Everything worth keeping: the two weight tables are always rebuilt from the rest. */
 function packState(){ const { tagW, lifeW, ...keep } = S; return keep; }
 function persist(){
@@ -256,14 +362,16 @@ function stashBooks(){
   const p = S.pending, ids = [...S.deck.slice(S.deckPos, S.deckPos + 3), S.noteCtx?.id, ...readingIds().slice(0, 6),
     ...(p ? [p.id, ...S.tiers[p.tier].slice(p.lo, p.hi)] : [])];
   const on = ids.map(id => BY[id]).filter(b => b && !CURATED.has(b.id)), have = new Set(on.map(b => b.id));
-  // and the books the cards argue from, without their jackets: a reason has to read the same after a reload
-  const kin = [...S.tiers.loved, ...S.saved].slice(0, 160).map(id => BY[id]).filter(b => b && !CURATED.has(b.id) && !S.extra[b.id] && !have.has(b.id));
+  // and the reader's own shelf, without the jackets: a reason has to read the same after a reload,
+  // and a day the second shelf can't be reached still shows every book by name
+  const kin = [...new Set([...S.tiers.loved, ...S.saved, ...S.tiers.fine, ...Object.keys(S.reading), ...S.tiers.nope, ...(S.dnf || [])])].slice(0, 600).map(id => BY[id]).filter(b => b && !CURATED.has(b.id) && !S.extra[b.id] && !have.has(b.id));
   return [...on, ...kin.map(({ desc, ...b }) => b)];
 }
 function restore(){
   try {
     const raw = localStorage.getItem("folio-v1");
     if(!raw) return;
+    LAST_RAW = raw;
     const r = JSON.parse(raw);
     if(r && r.tiers) S = Object.assign(freshState(), r);
     // the counter's notes grew from one line to many: carry the old single note over
@@ -374,13 +482,13 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, pileOf:{...S.pileOf}, pins:{...S.pins}, up:{...S.up}, reading:{...S.reading}, seeded:{...S.seeded},
-    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned}, libOf:{...S.lib.of},
+    dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned}, libOf:{...S.lib.of}, shelvedAt:{...S.shelvedAt}, handed:{...S.handed},
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
 function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
   S.savedMeta = sn.savedMeta; S.pileOf = sn.pileOf; S.pins = sn.pins; S.up = sn.up; S.reading = sn.reading; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
-  S.compLog = sn.compLog; S.placeQueue = sn.placeQueue; S.lib.of = sn.libOf;
+  S.compLog = sn.compLog; S.placeQueue = sn.placeQueue; S.lib.of = sn.libOf; S.shelvedAt = sn.shelvedAt; S.handed = sn.handed;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
 /* One way back for every change of verdict and every re-rank. What the shelf knew about this one
@@ -416,7 +524,7 @@ function removeBook(id){
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   unpile(id); S.saved = S.saved.filter(x => x !== id);
   S.dnf = (S.dnf || []).filter(x => x !== id);
-  delete S.savedMeta[id]; delete S.seeded[id]; delete S.owned[id]; delete S.reading[id];
+  delete S.savedMeta[id]; delete S.seeded[id]; delete S.owned[id]; delete S.reading[id]; delete S.shelvedAt[id]; delete S.handed[id];
   S.compLog = S.compLog.filter(([w, l]) => w !== id && l !== id);
   S.placeQueue = (S.placeQueue || []).filter(e => e.id !== id);
   if(S.pending?.id === id) S.pending = null;
@@ -907,9 +1015,24 @@ function saveNote(id, text, raw){
   S.notes[id] = { text, d: Date.now(), ...(raw && raw !== text ? { raw } : {}), ...(mid ? { mid: 1 } : {}) };
   if(!mid) S.noteAsked[id] = true;
   S.noteTaught = true;
-  rebuildProfile(); refreshTasteTitle(); persist();
-  return true;
+  rebuildProfile(); refreshTasteTitle();
+  const ok = saveNow();
+  if(ok) setDraft(id, "");   // not kept, not cleared
+  return ok || SAVE_HALT;
 }
+/* Words typed and not yet kept. They wait here, outside the shelf, until they're kept or cleared:
+   a tap outside the sheet, a reload or an update never costs anyone a sentence. */
+function drafts(){ try { const d = JSON.parse(localStorage.getItem("handed-drafts") || "{}"); return isMap(d) ? d : {}; } catch(e){ return {}; } }
+function setDraft(id, text, raw){
+  const d = drafts(), kept = S.notes[id]?.text || "";
+  if(text.trim() && text !== kept) d[id] = { text, ...(raw ? { raw } : {}) }; else delete d[id];
+  try { Object.keys(d).length ? localStorage.setItem("handed-drafts", JSON.stringify(d)) : localStorage.removeItem("handed-drafts"); } catch(e){}
+}
+const draftLine = (id, dr) => dr ? `<p class="reviewline">${S.notes[id] ? "You were partway through changing this. Here it is as you left it." : "You started this earlier. Here it is as you left it."}</p>` : "";
+const holdDraft = (id, field, stop) => field.addEventListener("input", () => setDraft(id, field.value, stop.raw()));
+/* Undo for a deleted note: the words, and the count of where they were quoted. */
+function dropNote(id){ const n = S.notes[id], used = S.wordUse.notes[id]; setDraft(id, ""); deleteNote(id);
+  return () => { if(S.notes[id]) return; S.notes[id] = n; if(used) S.wordUse.notes[id] = used; QUOTE_STEP.clear(); rebuildProfile(); refreshTasteTitle(); persist(); }; }
 function deleteNote(id){ QUOTE_STEP.clear(); delete S.notes[id]; delete S.wordUse.notes[id]; rebuildProfile(); persist(); }
 const NOTE_KEPT = "Kept. It shapes your next hands.";
 const REVIEW_LINE = "The microphone mishears now and then. Give it a quick read before you keep it.";
@@ -2469,7 +2592,21 @@ function knownFps(){
 }
 /* One-time repair at boot: an imported copy (gr…/ol…) that fingerprints to a catalog
    book gets remapped onto the catalog id everywhere, and the duplicate is dropped. */
-function migrateDupes(){
+/* Nothing the app does on its own may cost the reader their shelf. Any automatic clean-up runs
+   inside this: if it would take more than a fifth of the ranked books, it's undone and logged. */
+function shelfSafe(what, go){
+  const held = () => new Set(rankAll().map(id => BY[id] ? fpOf(BY[id]) : id)), before = held();
+  const keep = JSON.stringify(packState()), extra = { ...S.extra };
+  go();
+  const after = held(), lost = [...before].filter(x => !after.has(x)).length;
+  if(lost <= before.size * .2) return true;
+  console.warn(`[handed] refused: ${what} would have taken ${lost} of ${before.size} ranked books off the shelf`);
+  Object.assign(S, JSON.parse(keep));
+  Object.values(extra).forEach(b => { if(b && b.id) BY[b.id] = S.extra[b.id] = b; });
+  return false;
+}
+const migrateDupes = () => shelfSafe("joining double entries", joinDupes);
+function joinDupes(){
   const catByFp = {};
   CATALOG.forEach(c => { const f = fpOf(c); if(!(f in catByFp)) catByFp[f] = c.id; });
   const remap = {};
@@ -4943,21 +5080,22 @@ const VIEWS = {
     const ctx = NOTE_CTX;
     const b = ctx && BY[ctx.id];
     if(!b){ NOTE_CTX = S.noteCtx = null; S.view = "main"; render(); return; }
-    const fineShelf = S.tiers.fine.includes(b.id), cur = S.notes[b.id];   // what they said halfway through, if they did
+    const fineShelf = S.tiers.fine.includes(b.id), cur = S.notes[b.id], dr = drafts()[b.id];   // what they said halfway through, if they did
     el.classList.add("duel");
     el.innerHTML = `<div class="notecard">
       <span class="bigquill">${quill(40)}</span>
       <span class="kicker">${esc(fullT(b.title))} is on the shelf</span>
       <h1 class="h-display" style="font-size:24px;max-width:22ch">${cur ? "Anything to add, now it\u2019s finished?" : fineShelf ? "What worked, and what didn\u2019t?" : "What made it great?"}</h1>
       <p class="muted" style="font-size:14.5px;max-width:34ch;text-align:center;margin:2px 0 4px">${cur ? "This is what you said along the way." : "Tell it like you would to a friend. We quote you back."}</p>
-      ${teachNote()}
-      ${noteFieldHtml(cur ? cur.text : "")}
-      <button class="btn" id="keepnote" ${cur ? "" : "disabled"}>Keep it</button>
+      ${teachNote()}${draftLine(b.id, dr)}
+      ${noteFieldHtml(dr ? dr.text : cur ? cur.text : "")}
+      <button class="btn" id="keepnote" ${cur || dr ? "" : "disabled"}>Keep it</button>
       <button class="btn quiet" id="skipnote">${cur ? "Leave it as it was" : "Skip"}</button></div>`;
     const field = el.querySelector("[data-notetext]");
     const keep = el.querySelector("#keepnote");
     field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
-    const stopMic = wireMic(el, field, cur?.raw || null);
+    const stopMic = wireMic(el, field, (dr || cur)?.raw || null);
+    holdDraft(b.id, field, stopMic);
     const leave = () => {
       stopMic(); NOTE_CTX = S.noteCtx = null; S.noteAsked[b.id] = true; S.noteTaught = true; persist();
       if(ctx.ret === "build") setView("build");
@@ -4969,7 +5107,7 @@ const VIEWS = {
       leave();
       toast(NOTE_KEPT);
     };
-    el.querySelector("#skipnote").onclick = leave;
+    el.querySelector("#skipnote").onclick = () => { if(cur) setDraft(b.id, ""); leave(); };
   },
 
   main(el){
@@ -4993,6 +5131,7 @@ const VIEWS = {
     el.querySelector("#themeb").onclick = () => setTheme(isLight() ? "dark" : "light");
     el.querySelector("#settingsb").onclick = settingsSheet;
     el.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => { dropReasonStrip(); dropToast(); S.tab = t.dataset.tab; paintTab(el); });
+    lostBar(el);
     paintTab(el);
   },
 };
@@ -5394,8 +5533,9 @@ const TABS = {
       toast(LIFE_SAY[kept]);
     };
     w.querySelectorAll("[data-ln]").forEach(x => x.onclick = () => {
-      dropLifeNote(+x.dataset.ln);
+      const back = dropLifeNote(+x.dataset.ln);
       paintTab(w.closest(".view"));
+      toastUndo("Crossed out.", () => { back(); repaintHere(); });
     });
     const gf = w.querySelector("#grfile2");
     gf.onchange = async e => {
@@ -6714,23 +6854,24 @@ function sheetDistHtml(b){
 /* A small sheet to add, edit or delete the note on one book. */
 function noteSheet(b, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
-  const cur = (S.notes || {})[b.id];
+  const cur = (S.notes || {})[b.id], dr = drafts()[b.id];
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet notesheet";
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">\u00D7</button><div class="inner">
     <h3 style="margin-top:2px">${cur ? "Your note on" : "A note on"} ${esc(fullT(b.title))}</h3>
     <p class="muted" style="font-size:13.5px;margin:4px 0 10px">${S.reading[b.id] ? "Halfway thoughts count. They stay with the book when you finish." : "Tell it like you would to a friend. We quote you back."}</p>
-    ${teachNote()}
-    ${noteFieldHtml(cur ? cur.text : "")}
+    ${teachNote()}${draftLine(b.id, dr)}
+    ${noteFieldHtml(dr ? dr.text : cur ? cur.text : "")}
     <div class="actions" style="margin-top:14px">
       ${cur ? `<button class="btn ghost" data-delnote>Delete it</button>` : ""}
-      <button class="btn" data-keepnote ${cur ? "" : "disabled"}>Keep it</button>
+      <button class="btn" data-keepnote ${cur || dr ? "" : "disabled"}>Keep it</button>
     </div>
   </div>`;
   const field = d.querySelector("[data-notetext]");
   const keep = d.querySelector("[data-keepnote]");
   field.addEventListener("input", () => { keep.disabled = !field.value.trim(); });
-  const stopMic = wireMic(d, field, cur?.raw || null);
+  const stopMic = wireMic(d, field, (dr || cur)?.raw || null);
+  holdDraft(b.id, field, stopMic);
   const repaintYou = () => { const v = document.querySelector(".view.main"); if(v && S.tab !== "discover") paintTab(v); };
   const close = () => { stopMic(); veil.remove(); d.remove(); back?.(); };   // opened from a book: back to that book
   veil.onclick = close;
@@ -6743,8 +6884,8 @@ function noteSheet(b, back){
     toast(NOTE_KEPT);
   };
   d.querySelector("[data-delnote]")?.addEventListener("click", () => {
-    deleteNote(b.id); close(); repaintYou();
-    toast("Note gone. Your ranking still counts.");
+    stopMic(); const back2 = dropNote(b.id); close(); repaintYou();
+    toastUndo("Note gone. Your ranking still counts.", () => { back2(); repaintYou(); });
   });
   app.append(veil, d);
 }
@@ -6931,9 +7072,11 @@ function addLifeNote(v){
   return "kept";
 }
 function dropLifeNote(i){
-  const [gone] = S.lifeNotes.splice(i, 1);
+  const [gone] = S.lifeNotes.splice(i, 1), used = S.wordUse.life[gone];
   delete S.wordUse.life[gone];
   rebuildProfile(); refreshTasteTitle(); persist();
+  return () => { if(S.lifeNotes.includes(gone)) return; S.lifeNotes.splice(i, 0, gone); if(used) S.wordUse.life[gone] = used;
+    rebuildProfile(); refreshTasteTitle(); persist(); };
 }
 
 /* ---------- receipts: when the reader's own words are really quoted ----------
@@ -6956,7 +7099,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 25;   // moves with the shell cache in sw.js
+const VERSION = 26;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -7296,6 +7439,8 @@ function setPage(key, name, body, wire){
   draw();
   return page.d;
 }
+/* One plain line on the state of the shelf, for when something looks wrong. */
+const shelfLine = () => `On this device: ${rankAll().length} ranked, ${S.saved.length} saved, ${Object.keys(S.notes).length} notes. ${SHELF2_OK ? "The full catalog is loaded." : SHELVED_ALL ? "The full catalog hasn't loaded, so some books may be out of sight. Nothing is lost." : "The full catalog is loading."}${S.lost ? ` ${lostCount() + S.lost.maybe.length} missing books found: see Your data.` : ""}`;
 const SET_PAGES = {
   taste: () => setPage("taste", "Your taste", () => {
     const mu = S.mutedAuthors || [], chips = [...S.lifeAns.map((a, i) => ["sa", i, a.label]), ...(S.lifeNotes || []).map((n, i) => ["sn", i, n])];
@@ -7333,8 +7478,10 @@ const SET_PAGES = {
       <p class="setlead">Your shelf, ranks and notes live on this device. Book details and covers come from Open Library.</p>
       ${setRow("Backup", "One file, for the day you change phones.", `<button class="chip achip" data-backup>Back up</button>`)}
       ${setRow("Restore", "Puts a backup in place of what's here.", `<label class="chip achip" style="cursor:pointer">Choose file<input type="file" data-restore hidden></label>`)}
+      ${S.lost ? setRow("Missing books", "Books an update took off your shelf by mistake.", `<button class="chip achip" data-lostsee>See them</button>`) : ""}
       <div class="setline" data-bkmsg role="status"></div>`,
   (on, redo, { d, inner }) => {
+    on("[data-lostsee]", () => lostSheet(SET_PAGES.data));
     const say = msg => { d.querySelector("[data-bkmsg]").textContent = msg; };
     on("[data-backup]", async () => { if(await saveBackup()) say("Backed up. Keep that file somewhere safe."); });
     // no accept filter: phones gray out a file type they've never heard of. The header decides.
@@ -7361,11 +7508,19 @@ const SET_PAGES = {
       <div class="setcard" data-install><ol>${INSTALL_STEPS[os].map(x => `<li>${x}</li>`).join("")}</ol>
         ${INSTALL_ASK ? `<button class="chip achip" data-installgo>Install</button>` : ""}
         ${os === "ios" ? `<p class="muted">The installed app starts with an empty shelf. Back up in Your data first, then restore there.</p>` : ""}</div>`}
-      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>${lastRan() ? `<p class="muted ranline">Last photo: ${esc(lastRan())}</p>` : ""}`; },
+      <p class="setabout"><span class="wordmark">${APP}<span class="dot"></span></span><span class="muted">Version ${VERSION}</span></p>${lastRan() ? `<p class="muted ranline">Last photo: ${esc(lastRan())}</p>` : ""}
+      <p class="muted ranline">${shelfLine()}</p>`; },
     (on, redo, { d, draw, close }) => { on("[data-invite]", () => { close(); inviteSheet(SET_PAGES.about); }); on("[data-installgo]", async () => { const p = INSTALL_ASK; INSTALL_ASK = null; try { p.prompt(); await p.userChoice; } catch(e){} if(d.isConnected) draw(); }); }),
 };
 
 /* ---------- boot ---------- */
+/* A new version waits its turn: never over an open sheet, a duel, or words someone is typing. */
+const midThought = () => !!document.querySelector(".sheet, .rec") || ["place", "note", "build"].includes(S.view)
+  || [...document.querySelectorAll("input, textarea")].some(f => /^(?:text|search|)$/.test(f.type === "textarea" ? "" : f.type) && (f === document.activeElement || f.value !== f.defaultValue));
+function reloadWhenIdle(){
+  if(midThought()){ setTimeout(reloadWhenIdle, 1200); return; }
+  saveNow(); location.reload();
+}
 async function boot(){
   try {
     const r = await fetch("books.json");
@@ -7436,7 +7591,7 @@ async function boot(){
        and only after a controller existed, so a first install never reloads) */
     let hadSW = !!navigator.serviceWorker.controller, swapped = false;
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      if(hadSW && !swapped){ swapped = true; location.reload(); }
+      if(hadSW && !swapped){ swapped = true; reloadWhenIdle(); }
       hadSW = true;
     });
   }
@@ -7458,22 +7613,35 @@ function resumeHand(){
   RESUME = null;
   warmDescs(); extendDeck(); persist();
 }
+let SHELF2_OK = false;    // the second shelf has really arrived: the only time "no such book" means anything
+let shelf2Busy = false;
+const retryShelf2 = () => { if(BOOTED && SHELVED_ALL && !SHELF2_OK && !shelf2Busy) loadCatalog2(); };
+addEventListener("online", retryShelf2);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) retryShelf2(); });
 async function loadCatalog2(){
   let added = 0;
+  const again = SHELVED_ALL; shelf2Busy = true;
   try {
     const r = await fetch("catalog2.json");
     if(r.ok){
       const more = await r.json();
-      if(Array.isArray(more)){
+      if(Array.isArray(more) && more.length){
         STASH.forEach((b, id) => { if(BY[id] === b) delete BY[id]; });
         added = registerCatalog(more);
         STASH.forEach((b, id) => { if(!BY[id]) BY[id] = b; else if(typeof b.desc === "string") BY[id].desc ??= b.desc; });
+        SHELF2_OK = true;
       }
     }
   } catch(e){}
+  shelf2Busy = false;
+  if(again && !SHELF2_OK) return;
   if(added) migrateDupes();   // an imported edition may now have its catalog twin on the big shelf
   SHELVED_ALL = true;
-  pruneGhosts();              // only now is "not in BY" proof that an id is truly stale
+  if(SHELF2_OK){              // only now is "not in BY" proof that an id is truly stale
+    pruneGhosts(); findLost();
+    // a first visit loads this before the service worker is listening: put it by, so it's there offline (SHELF2 in sw.js)
+    navigator.serviceWorker?.ready.then(() => caches.match("catalog2.json")).then(hit => hit || caches.open("handed-catalog-v1").then(c => c.add("catalog2.json"))).catch(() => {});
+  }
   if(added){
     const held = CATALOG.reduce((a, b) => a + (isCompilation(b) ? 1 : 0), 0);
     if(held) console.info(`[handed] ${held} box sets & compilations held off the deck (still searchable)`);
@@ -7485,7 +7653,7 @@ async function loadCatalog2(){
     const v = document.querySelector(".view.main");
     if(v && S.tab === "discover" && !v.querySelector(".card.flipped")) paintTab(v);
   }
-  else if(added && !SWIPED_SESSION && !String(S.view).startsWith("intro")){
+  else if(added && !SWIPED_SESSION && !(again && S.deck.length > S.deckPos) && !String(S.view).startsWith("intro")){
     buildDeck();
     const v = document.querySelector(".view.main");
     if(v && S.tab === "discover") paintTab(v);
@@ -7505,11 +7673,83 @@ async function loadCatalog2(){
 }
 /* Persisted ids are pruned only after the whole catalog has had its chance to load:
    pruning at boot would eat every shelf entry that lives in catalog2.json. */
-function pruneGhosts(){
+const pruneGhosts = () => shelfSafe("clearing out old ids", dropGhosts);
+function dropGhosts(){
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(id => BY[id]);
   for(const k of ["saved","passes"]) S[k] = (S[k]||[]).filter(id => BY[id]);
   for(const id of Object.keys(S.reading)) if(!BY[id]) delete S.reading[id];
   S.placeQueue = (S.placeQueue || []).filter(e => e && BY[e.id] && readSet().has(e.id));
   prunePins();
+}
+/* ---------- books an update lost ----------
+   Until version 26, a visit that couldn't fetch the second shelf took every book that lives on it
+   for a stray and dropped it from the reader's lists, for good. The duels stayed behind. Nothing
+   the reader does leaves a duel without its book (removing one clears its duels), so an id that is
+   only in the duels was lost that way, and so was a saved book whose card memory has no book. An
+   id with nothing but a shelving date might also be one the reader removed: those are offered
+   apart, left out unless asked for. Looked for once; the offer waits until it's answered. */
+function findLost(){
+  if(S.lossChecked) return;
+  S.lossChecked = 26;
+  const on = new Set([...rankAll(), ...(S.dnf || []), ...S.saved, ...Object.keys(S.reading), ...S.passes, S.pending?.id, ...(S.placeQueue || []).map(e => e.id)]);
+  const gone = id => BY[id] && !CURATED.has(id) && !S.extra[id] && !on.has(id);
+  const dueled = [...new Set(S.compLog.flatMap(c => [c[0], c[1]]))].filter(gone);
+  const saved = Object.keys(S.savedMeta).filter(id => gone(id) && !dueled.includes(id));
+  const maybe = [...new Set([...Object.keys(S.shelvedAt), ...Object.keys(S.notes)])].filter(id => gone(id) && !dueled.includes(id) && !saved.includes(id));
+  if(dueled.length || saved.length || maybe.length >= 3) S.lost = { dueled, saved, maybe };
+  persist();
+  const v = document.querySelector(".view.main"); if(v) lostBar(v);
+}
+/* A lost book goes back where its duels say: into the band of the books it was weighed against,
+   below the ones that beat it. That's a good guess and not a memory, so it's marked as settling. */
+function putBack(ids){
+  const lost = S.lost, sn = { shelf: snapshotShelf(), lost }, here = new Set(ids);
+  const near = {}; S.compLog.forEach(([w, l]) => { (near[w] ||= new Set()).add(l); (near[l] ||= new Set()).add(w); });
+  const tierOf = id => { const seen = new Set([id]), q = [id], n = { loved: 0, fine: 0, nope: 0 };
+    while(q.length) for(const x of near[q.shift()] || []) if(!seen.has(x)){ seen.add(x); q.push(x); const t = ["loved", "fine", "nope"].find(t => S.tiers[t].includes(x)); if(t) n[t]++; }
+    return n.loved || n.nope ? n.loved >= n.fine && n.loved >= n.nope ? "loved" : n.nope > n.fine ? "nope" : "fine" : "fine"; };
+  const score = id => S.compLog.reduce((a, [w, l]) => a + (w === id) - (l === id), 0);
+  const ranked = [...lost.dueled, ...lost.maybe].filter(id => here.has(id)).map(id => [id, tierOf(id), score(id)]).sort((a, b) => b[2] - a[2]);
+  for(const [id, t] of ranked){
+    const l = S.tiers[t], under = Math.max(-1, ...S.compLog.filter(c => c[1] === id).map(c => l.indexOf(c[0])));
+    const over = S.compLog.filter(c => c[0] === id).map(c => l.indexOf(c[1])).filter(i => i >= 0);
+    l.splice(under >= 0 ? under + 1 : over.length ? Math.min(...over) : l.length, 0, id);
+    if(t !== "nope") S.seeded[id] = 2;
+    S.shelvedAt[id] ||= Date.now();
+  }
+  lost.saved.filter(id => here.has(id)).forEach(id => S.saved.push(id));
+  delete S.lost;
+  rebuildProfile(); refreshTasteTitle(); resortDeck(); saveNow();
+  return () => { restoreShelf(sn.shelf); S.lost = sn.lost; persist(); };
+}
+const lostCount = () => S.lost ? S.lost.dueled.length + S.lost.saved.length : 0;
+const lostSay = () => { const n = lostCount(), m = S.lost?.maybe.length || 0;
+  return n ? `We found ${n} book${n === 1 ? "" : "s"} that went missing in an update. Put ${n === 1 ? "it" : "them"} back?`
+    : `${m} books may have gone missing in an update. Have a look?`; };
+function lostBar(el){
+  if(!S.lost || S.lost.later || el.querySelector(".lostbar")) return;
+  const bar = document.createElement("div"); bar.className = "lostbar"; bar.setAttribute("role", "status");
+  bar.innerHTML = `<p>${lostSay()}</p><span><button class="chip achip" data-lostsee>See them</button><button class="chip" data-lostlater>Not now</button></span>`;
+  bar.querySelector("[data-lostsee]").onclick = () => lostSheet();
+  bar.querySelector("[data-lostlater]").onclick = () => { S.lost.later = true; persist(); bar.remove(); toast("They'll wait in Settings, under Your data."); };
+  el.querySelector("#tabwrap").before(bar);
+}
+function lostSheet(back){
+  const { dueled, saved, maybe } = S.lost, on = new Set([...dueled, ...saved]);
+  const group = (say, ids) => ids.length ? `${say ? `<h3>${say}</h3>` : ""}<div class="lostrows">${ids.map(id => `<button class="lostrow" data-lid="${esc(id)}" aria-pressed="${on.has(id)}">${cover(BY[id])}<span><b>${esc(fullT(BY[id].title))}</b><small>${esc(BY[id].author)}</small></span><i class="tick" aria-hidden="true"></i></button>`).join("")}</div>` : "";
+  const all = { dueled: dueled.filter(id => BY[id]), saved: saved.filter(id => BY[id]), maybe: maybe.filter(id => BY[id]) };
+  const { d, close } = smallSheet("lostsheet", `<h2 class="h-display">Books that went missing</h2><p class="muted setline">${on.size ? "An update took these off your shelf by mistake. Ranked books go back close to where they stood, marked as still settling." : "These have a shelving date and no place on your shelf. Some may be books you took off yourself."}</p>
+    ${group(dueled.length && saved.length ? "On your ranked shelf" : "", all.dueled)}${group("On your saved list", all.saved)}
+    ${on.size && all.maybe.length ? `<h3>Maybe these too</h3><p class="muted setline">Some of these you may have taken off yourself, so they stay out unless you tap them.</p>` : ""}${group("", all.maybe)}
+    <div class="actions lostgo"><button class="btn" data-putback></button></div><button class="morelink" data-lostno>Leave them off for good</button>`);
+  const go = d.querySelector("[data-putback]"), draw = () => { go.textContent = on.size ? `Put ${on.size === 1 ? "it" : on.size} back` : "Tap the ones you want back"; go.disabled = !on.size; };
+  draw();
+  d.querySelectorAll("[data-lid]").forEach(x => x.onclick = () => { const id = x.dataset.lid; on.has(id) ? on.delete(id) : on.add(id); x.setAttribute("aria-pressed", String(on.has(id))); draw(); });
+  const shut = () => { close(); back?.(); };
+  d.previousElementSibling.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = shut;
+  go.onclick = () => { const n = on.size, undo = putBack([...on]); close(); S.view = "main"; S.tab = "you"; S.lib.at = "all"; render();
+    toastUndo(`${n === 1 ? "It's" : `${n} books are`} back on your shelf.`, () => { undo(); render(); }); };
+  d.querySelector("[data-lostno]").onclick = () => { const was = S.lost; delete S.lost; persist(); close(); repaintHere(); document.querySelector(".lostbar")?.remove();
+    toastUndo("Left off.", () => { S.lost = was; persist(); render(); }); };
 }
 boot();
