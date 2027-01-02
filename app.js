@@ -445,11 +445,14 @@ function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
 const ratingsN = n => `${fmtCount(n)} rating${+n === 1 ? "" : "s"}`;
 function fmtCount(n){ n = Math.max(0, +n || 0); return n >= 999500 ? (n/1e6).toFixed(1).replace(/\.0$/, "")+"M" : n >= 1e3 ? Math.round(n/1e3)+"K" : String(n || 0); }
+const readFor = (msg, least, lead) => Math.max(least, lead + 55 * msg.length);
+const sayAloud = msg => { const s = document.getElementById("aloud"); if(s) s.textContent = msg; };
 function toast(msg){
+  sayAloud(msg);
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast"; t.innerHTML = "<span></span>";
   t.firstChild.textContent = msg;
-  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), 2400);
+  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), readFor(msg, 2400, 1200));
 }
 const dropToast = () => app.querySelectorAll(":scope > .toast").forEach(t => t.remove());
 /* A sheet opening is a new screen: whatever the last one was saying leaves with it. A toast
@@ -546,12 +549,13 @@ function undoSwipe(){
   toast(S.tab === "discover" ? "Back on top." : dir > 0 ? "Undone. It's back in your deck, not saved." : "Undone. It's back in your deck.");
 }
 function toastUndo(msg, onUndo){
+  sayAloud(msg);
   document.querySelectorAll(".toast").forEach(t => t.remove());
   const t = document.createElement("div"); t.className = "toast";
   t.innerHTML = `<span></span><button class="undob">Undo</button>`;
   t.querySelector("span").textContent = msg;
   t.querySelector(".undob").onclick = () => { t.remove(); onUndo(); };
-  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), 5200);
+  app.appendChild(t); seatToast(); setTimeout(() => t.remove(), readFor(msg, 5200, 2600));
 }
 /* Taking a book back off the shelf or the saved list. The whole footprint goes —
    tiers, saved, seeded, queue, and every duel it took part in, so the why-engine
@@ -1074,7 +1078,7 @@ function afterPlace(id, retView, re){
   rebuildProfile(); refreshTasteTitle(); persist();
   const r = overallRank(id), n = ranked().length, t = shortT(BY[id]?.title) || "It";
   const msg = !r ? `${t} goes under Not for me.`
-    : re === "alone" ? `${t} goes straight in at #${r} of ${n}. It's the only one you've ${S.tiers.loved.includes(id) ? "loved" : "called fine"}, so no duel.`
+    : re === "alone" ? `${t} is in at #${r} of ${n}. Your only ${S.tiers.loved.includes(id) ? "Loved" : "Fine"}, so no duel.`
     : `${t} lands at #${r} of ${n}.${re === "rough" ? " Settle it to fine\u2011tune." : ""}`;
   if(re){   // the deck follows the new verdict, and nobody is asked for a note twice
     resortDeck();
@@ -4859,7 +4863,7 @@ async function scanFlow(){
       else {
         say("How was it?");
         $(".scanacts").innerHTML = Object.entries({ loved:"Loved it", fine:"It was fine", nope:"Not for me", dnf:"Couldn't finish it" })
-          .map(([k, t]) => `<button class="btn ${k === "loved" ? "" : k === "fine" ? "ghost" : "quiet"}" data-t="${k}">${t}</button>`).join("");
+          .map(([k, t]) => `<button class="btn ${k === "dnf" ? "quiet" : "ghost"}" data-t="${k}">${t}</button>`).join("");
         $(".scanacts").querySelectorAll("[data-t]").forEach(y => y.onclick = () => {
           markRead(b, y.dataset.t);
           done(y.dataset.t === "dnf" ? "Noted. We won't deal it again." : `${shortT(b.title)} is on your shelf.`);
@@ -5044,7 +5048,7 @@ const VIEWS = {
         <p class="muted" style="font-size:15px">${addMode
           ? "Search it, then say what it is to you. Ranking comes after."
           : "Add 5 to 10 you remember clearly. Ranking comes after, two at a time."}</p>
-        <input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin">
+        <div class="qwrap"><input id="q" type="search" autocomplete="off" placeholder="Search by title or author…" class="searchin"><button class="qx" aria-label="Clear the search" hidden>×</button></div>
         <div class="addways">
           <button class="chip achip" id="scanb">Scan a barcode</button>
           <button class="chip achip" id="shelfb">Photo of a shelf</button>
@@ -5065,7 +5069,7 @@ const VIEWS = {
         </div>
       </div>
       <div class="foot" style="flex-direction:column;gap:6px">
-        <button class="btn" id="done">${addMode ? "Done" : n ? "To the shelves" : "Skip for now"}</button>
+        <button class="btn ${addMode || n ? "" : "quiet"}" id="done">${addMode ? "Done" : n ? "To the shelves" : "Skip for now"}</button>
         <span class="muted" id="cnt" style="font-size:13px">${addMode ? `${n} with us so far.` : n ? `${n} added. ${n >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start."}</span>
       </div>`;
     const res = el.querySelector("#res"), q = el.querySelector("#q");
@@ -5073,17 +5077,19 @@ const VIEWS = {
       const m = told();
       el.querySelector("#cnt").textContent = addMode ? `${m} with us so far.`
         : m ? `${m} added. ${m >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start.";
-      if(!addMode) el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
+      if(!addMode){ const dn = el.querySelector("#done"); dn.textContent = m ? "To the shelves" : "Skip for now"; dn.classList.toggle("quiet", !m); }
     };
     // one fan open at a time; a tap anywhere else, or Escape, folds it away and does nothing more
     const fold = but => { let n = 0; res.querySelectorAll(".rowb.adding").forEach(r => { if(r !== but){ r._fold(); n++; } }); return n; };
     el.addEventListener("click", e => { if(!e.target.closest(".addrow") && fold() && e.target.closest("#res")){ e.stopPropagation(); e.preventDefault(); } }, true);
     el.addEventListener("keydown", e => { const r = e.key === "Escape" && e.target.closest?.(".rowb.adding"); if(r){ r._fold(); r.querySelector(".addone").focus(); } });
     BUILD = () => { res.querySelectorAll(".rowb").forEach(r => r._sync?.()); bump(); };
-    let t = null;
+    let t = null; const clear = el.querySelector(".qx");
+    clear.onclick = () => { q.value = ""; q.oninput(); q.focus(); };
     q.oninput = () => {
       clearTimeout(t);
       const v = q.value.trim();
+      clear.hidden = !q.value;
       if(!v){ res.innerHTML = ""; return; }
       t = setTimeout(async () => {
         const rowFor = bb => {
@@ -5357,9 +5363,9 @@ function tierSheet(b, after){
     <h2 class="h-display" style="font-size:22px;margin:6px 0 2px">${esc(b.title)}</h2>
     <p class="muted" style="font-size:14.5px;margin-bottom:14px">How was it?</p>
     <div style="display:flex;flex-direction:column;gap:9px;max-width:280px;margin:0 auto">
-      <button class="btn" data-t="loved">Loved it</button>
+      <button class="btn ghost" data-t="loved">Loved it</button>
       <button class="btn ghost" data-t="fine">It was fine</button>
-      <button class="btn quiet" data-t="nope" style="box-shadow:inset 0 0 0 1.5px var(--line);border-radius:999px">Not for me</button>
+      <button class="btn ghost" data-t="nope">Not for me</button>
       <button class="btn quiet" data-t="dnf" style="font-size:13.5px">Couldn't finish it</button>
     </div></div>`;
   const close = () => { veil.remove(); d.remove(); };
@@ -6828,7 +6834,7 @@ function drawDeck(area){
             out(paint);
           });
           c.querySelector("[data-skip]").onclick = () => { S.askSeen.push(ask.id); S.deckPos++; extendDeck(); persist(); out(paint); };
-        } else c.style.pointerEvents = "none";
+        } else { c.style.pointerEvents = "none"; c.inert = true; }
         deckEl.appendChild(c);
         return;
       }
@@ -6879,6 +6885,7 @@ function drawDeck(area){
             </div>
           </div>
         </div>`;
+      c.inert = !top;   // the cards waiting behind are there to be seen, not reached
       if(top){
         wireSwipe(c, b, paint);
         c.querySelector("[data-flyleft]").addEventListener("click", e => { e.stopPropagation(); c._fly(-1); });
@@ -6904,7 +6911,7 @@ function drawDeck(area){
           const v = c.closest(".view"); if(v) paintTab(v);
         });
         c.querySelector("[data-more]").addEventListener("click", e => { e.stopPropagation(); openSheet(b); });
-        c.querySelector("[data-unflip]").addEventListener("click", e => { e.stopPropagation(); c.classList.remove("flipped"); });
+        c.querySelector("[data-unflip]").addEventListener("click", e => { e.stopPropagation(); c.classList.remove("flipped"); faceUp(c); });
         const bs = c.querySelector(".backscroll"), cbk = c.querySelector(".cback");
         const updFade = () => {
           cbk.classList.toggle("more-above", bs.scrollTop > 6);
@@ -6964,7 +6971,10 @@ function drawDeck(area){
   };
   paint();
 }
+/* Only the side that's showing can be reached by a keyboard or a screen reader. */
+const faceUp = c => { const on = c.classList.contains("flipped"), f = c.querySelector(".cfront"), k = c.querySelector(".cback"); if(f) f.inert = on; if(k) k.inert = !on; };
 function wireSwipe(c, b, repaint){
+  faceUp(c);
   let x0 = null, dx = 0, dy = 0, dragged = false, flown = false;
   const bF = c.querySelector(".badge.fold"), bP = c.querySelector(".badge.pass");
   const move = e => {
@@ -6999,7 +7009,7 @@ function wireSwipe(c, b, repaint){
     if(S.swipes % 4 === 0 && whyState.moved){
       whyState.moved = false;
       refreshTasteTitle();
-      if(!S.resortNoted){ S.resortNoted = true; const tell = (k = 0) => { if(S.view !== "main" || S.tab !== "discover" || document.querySelector(".sheet")) return;
+      if(!S.resortNoted){ S.resortNoted = true; const tell = (k = 0) => { if(S.view !== "main" || S.tab !== "discover" || document.querySelector(".sheet, .card.ask")) return;
         if(document.querySelector(".toast")){ if(k < 8) setTimeout(() => tell(k + 1), 1000); return; } toast("The deck just re-sorted to your swipes."); }; setTimeout(tell, 500); }
     }
     persist();
@@ -7023,7 +7033,7 @@ function wireSwipe(c, b, repaint){
   c.addEventListener("pointercancel", up);
   c.addEventListener("click", e => {
     if(dragged){ dragged = false; return; }
-    if(e.detail) c.classList.toggle("flipped");
+    if(e.detail){ c.classList.toggle("flipped"); faceUp(c); }
   });
   c.addEventListener("keydown", e => {
     if(e.key === "ArrowRight") c._fly(1);
@@ -7306,7 +7316,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 28;   // moves with the shell cache in sw.js
+const VERSION = 29;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";

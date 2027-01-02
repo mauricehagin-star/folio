@@ -70,6 +70,14 @@ const cors = { 'access-control-allow-origin':'*' };
   await st(() => { S.lastVisit = '2026-01-01'; saveNow(); }); await p.reload(); const early = await p.waitForFunction(() => { const c = document.querySelector('.deck .card'); return c ? c.dataset.bid : document.querySelector('.deck .empty') ? 'wait' : null; }).then(h => h.jsonValue()); await W(500); const e2 = await st(() => S.deck[S.deckPos] && document.querySelector('.deck .card') ? S.deck[S.deckPos] : 'wait'); let_go(); await up(); await W(600);
   const late = await st(() => S.deck[S.deckPos]); check('the first card of a day is never swapped under the reader', e2 === 'wait' || e2 === late, [early, e2, late]); await p.unroute('**/catalog2.json');
 
+  // ---------- small things that had gone wrong ----------
+  await seed({ tiers: T, view:'build', addFrom:'you' }); check('no clear button on an empty search', !await p.isVisible('.qx')); await p.fill('#q', 'bronte'); await p.waitForSelector('#res .rowb');
+  check('the field is full width with its own clear inside', await st(() => { const q = document.querySelector('#q').getBoundingClientRect(), x = document.querySelector('.qx').getBoundingClientRect(); return q.width > 340 && x.right <= q.right && x.width >= 44; })); await p.click('.qx'); check('clear empties it and keeps the focus', await st(() => document.activeElement.id === 'q' && !document.querySelector('#q').value && !document.querySelector('#res').children.length));
+  await p.setViewportSize({ width: 320, height: 568 }); await seed({ tiers: { ...T, loved:['the-martian'] }, tab:'you', notes:{ 'the-martian':{ text:'I kept this by the bed for a month and every single page of it felt like company I did not want to leave.', d: 1 } } });
+  check('a ranked cover keeps its shape', await st(() => [...document.querySelectorAll('.rowb.rank .covw')].every(c => c.offsetWidth === 38 && c.offsetHeight === 57)));
+  await st(() => { const id = 'the-martian'; S.pending = { id, tier:'loved', was: rankMemo(id) }; afterPlace(id, 'main', 'alone'); }); check('a toast says all of it at 320', await st(() => { const s = document.querySelector('.toast span'); return s.scrollHeight <= s.clientHeight + 1 && /\.$/.test(s.textContent) && document.querySelector('#aloud').textContent === s.textContent; }), await toast());
+  await p.setViewportSize({ width: 390, height: 844 }); await seed({ tiers: T }); check('the hidden side of a card is out of reach', await st(() => { const c = [...document.querySelectorAll('.deck .card')], top = c.pop(); return top.querySelector('.cback').inert && !top.inert && !top.querySelector('.cfront').inert && c.every(x => x.inert); }));
+
   check('no page errors', !errors.length, errors);
   await br.close(); srv.close();
   const f = checks.filter(c => c.startsWith('FAIL')).length; console.log(checks.join('\n')); console.log(`${checks.length - f}/${checks.length} passed`); process.exit(f ? 1 : 0);

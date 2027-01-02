@@ -13,36 +13,38 @@ const srv = http.createServer((req,res) => {
 });
 const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==', 'base64');
 
+/* dates are counted back from today, so the suite doesn't go stale */
+const ago = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10), YEAR = +ago(60).slice(0, 4);
 const OL_TRENDING = { works: [
   { key:'/works/T1', title:'The Martian', author_name:['Andy Weir'], first_publish_year:2011, cover_i:101 },      // catalog dup → must dedupe
-  { key:'/works/T2', title:'Intermezzo', author_name:['Sally Rooney'], first_publish_year:2026, cover_i:201 },
-  { key:'/works/T3', title:'Wandering Stars', author_name:['Tommy Orange'], first_publish_year:2026, cover_i:202 },
+  { key:'/works/T2', title:'Intermezzo', author_name:['Sally Rooney'], first_publish_year:YEAR, cover_i:201 },
+  { key:'/works/T3', title:'Wandering Stars', author_name:['Tommy Orange'], first_publish_year:YEAR, cover_i:202 },
   { key:'/works/T4', title:'The 48 Laws of Power', author_name:['Robert Greene'], first_publish_year:1998, cover_i:203 },  // perennial: 12-month cutoff must drop it
 ]};
 const GB = { items: [
-  { volumeInfo: { title:'Martyr!', authors:['Kaveh Akbar'], publishedDate:'2026-05-20',
+  { volumeInfo: { title:'Martyr!', authors:['Kaveh Akbar'], publishedDate:ago(220),
       categories:['Fiction / Literary'], industryIdentifiers:[{type:'ISBN_13',identifier:'9780593537619'}],
       imageLinks:{ thumbnail:'http://books.google.com/books/content?id=xx&img=1&zoom=1&edge=curl' },
       averageRating:4.5, ratingsCount:1200 } },
-  { volumeInfo: { title:'Kids Puzzle Fun', authors:['Some Author'], publishedDate:'2026-01-05',
+  { volumeInfo: { title:'Kids Puzzle Fun', authors:['Some Author'], publishedDate:ago(350),
       categories:['Juvenile Nonfiction'], industryIdentifiers:[{type:'ISBN_13',identifier:'9780000000001'}] } },  // filtered
   { volumeInfo: { title:'Dateless Wonder', authors:['No Date'],
       categories:['Fiction / Literary'], industryIdentifiers:[{type:'ISBN_13',identifier:'9780000000002'}],
       imageLinks:{ thumbnail:'http://books.google.com/books/content?id=zz&img=1' } } },                           // no date → excluded
-  { volumeInfo: { title:'Intermezzo', authors:['Sally Rooney'], publishedDate:'2026-09-24',
+  { volumeInfo: { title:'Intermezzo', authors:['Sally Rooney'], publishedDate:ago(95),
       categories:['Fiction / Literary'], industryIdentifiers:[{type:'ISBN_13',identifier:'9780374602635'}],
       imageLinks:{ thumbnail:'http://books.google.com/books/content?id=yy&img=1' } } },                           // dup of trending → dedupe
 ]};
 const APPLE = { feed: { results: [
-  { kind:'books', name:'Sunrise on the Reaping', artistName:'Suzanne Collins', releaseDate:'2026-10-30',
+  { kind:'books', name:'Sunrise on the Reaping', artistName:'Suzanne Collins', releaseDate:ago(60),
     genres:[{name:'Sci-Fi & Fantasy'}], artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg' },
-  { kind:'books', name:'The Emperor of Gladness', artistName:'Ocean Vuong', releaseDate:'2026-06-12',
+  { kind:'books', name:'The Emperor of Gladness', artistName:'Ocean Vuong', releaseDate:ago(200),
     genres:[{name:'Fiction & Literature'},{name:'Literary Fiction'}], artworkUrl100:'https://is1-ssl.mzstatic.com/image/thumb/y/100x100bb.jpg' },
-  { kind:'books', name:'The Wide Wide Sea', artistName:'Hampton Sides', releaseDate:'2026-06-12',
+  { kind:'books', name:'The Wide Wide Sea', artistName:'Hampton Sides', releaseDate:ago(200),
     genres:[{name:'History'}], artworkUrl100:null },
   { kind:'books', name:'The 48 Laws of Power', artistName:'Robert Greene', releaseDate:'1998-09-01',
     genres:[{name:'Self-Development'}], artworkUrl100:null },
-  { kind:'podcasts', name:'Not A Book', artistName:'Nobody', releaseDate:'2026-10-30', genres:[] },
+  { kind:'podcasts', name:'Not A Book', artistName:'Nobody', releaseDate:ago(60), genres:[] },
 ] } };
 
 (async () => {
