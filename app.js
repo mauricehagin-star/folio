@@ -435,7 +435,11 @@ const pickT = (T, id, kind) => T[pickI(T.length, id, kind)];
 /* One book, many editions: ISBNs differ and titles grow subtitles ("Unbroken: A World
    War II Story…"). A fingerprint — subtitle-stripped title + author surname — is how
    every layer (adopt, deck, fresh merge, boot migration) decides two records are one book. */
-function normT(s){ return String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+/* Accents and ligatures fold too: "Bronte" finds Brontë, and an edition filed under either is one book. */
+const LIGS = { "\u00f8":"o", "\u0142":"l", "\u00df":"ss", "\u00e6":"ae", "\u0153":"oe", "\u0111":"d", "\u00f0":"d", "\u00fe":"th", "\u0131":"i" };
+function normT(s){ s = String(s ?? "").toLowerCase();
+  if(/[^\x00-\x7f]/.test(s)) s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[\u00f8\u0142\u00df\u00e6\u0153\u0111\u00f0\u00fe\u0131]/g, c => LIGS[c]);
+  return s.replace(/[^a-z0-9]+/g, " ").trim(); }
 function stripTitle(t){ return normT(String(t ?? "").split(":")[0].replace(/\s*\([^)]*\)\s*$/, "")); }
 function fpOf(b){ return b._fp || (b._fp = stripTitle(b.title) + "|" + (normT(b.author).split(" ").pop() || "")); }
 function stars(r){ const f = Math.round(r || 0); return "★".repeat(f) + "☆".repeat(5-f); }
@@ -455,6 +459,49 @@ new MutationObserver(recs => {
   if([...fresh].some(n => n.isConnected && n.classList?.contains("sheet")))
     app.querySelectorAll(":scope > .toast").forEach(t => { if(!fresh.has(t)) t.remove(); });
 }).observe(document.getElementById("app"), { childList: true });
+/* ---------- every sheet is a dialog ----------
+   Focus moves into it, what's behind it is out of reach, Escape closes it, and so does the phone's
+   Back, which used to leave the app. One entry goes on the history while any sheet is up, and comes
+   off again when the last one closes by other means. */
+const SHEET = { up: false, from: null, entry: false, popping: false };
+const topSheet = () => [...app.querySelectorAll(":scope > .sheet")].pop();
+function shutTop(){
+  const d = topSheet(); if(!d) return false;
+  const x = d.querySelector(".sheetx") || d.previousElementSibling;
+  if(x?.click) x.click();
+  if(d.isConnected){ d.previousElementSibling?.matches(".sheetveil") && d.previousElementSibling.remove(); d.remove(); }
+  return true;
+}
+function watchSheets(){
+  const d = topSheet();
+  app.querySelectorAll(":scope > .view").forEach(v => { v.inert = !!d; });
+  if(d && !d.dataset.dialog){
+    d.dataset.dialog = "1"; d.tabIndex = -1;
+    if(!d.hasAttribute("role")) d.setAttribute("role", "dialog");
+    d.setAttribute("aria-modal", "true");
+    const h = d.querySelector("h1, h2, .head .t, h3"); if(h && !d.hasAttribute("aria-label")) d.setAttribute("aria-label", h.textContent.trim());
+    if(!SHEET.up) SHEET.from = SHEET.last;
+    if(!d.contains(document.activeElement)) d.focus({ preventScroll: true });
+  }
+  if(d && !SHEET.entry && !SHEET.popping){ try { history.pushState({ sheet: 1 }, ""); SHEET.entry = true; } catch(e){} }
+  if(!d && SHEET.up){
+    if(SHEET.from?.isConnected && !SHEET.from.matches("input, textarea") && document.activeElement === document.body) SHEET.from.focus({ preventScroll: true });
+    SHEET.from = null;
+    if(SHEET.entry){ SHEET.entry = false; SHEET.popping = true; history.back(); }
+  }
+  SHEET.up = !!d;
+}
+new MutationObserver(watchSheets).observe(app, { childList: true });
+app.addEventListener("focusin", e => { if(!e.target.closest(".sheet")) SHEET.last = e.target; });
+addEventListener("popstate", () => {
+  if(SHEET.popping){ SHEET.popping = false; if(topSheet()) watchSheets(); return; }   // that was us, tidying up
+  SHEET.entry = false;
+  if(shutTop()) setTimeout(watchSheets);   // it may have handed over to the sheet it came from
+});
+document.addEventListener("keydown", e => {
+  if(e.key !== "Escape" || e.defaultPrevented || e.isComposing || !topSheet()) return;
+  e.preventDefault(); shutTop();
+});
 /* A toast never sits on a button: it rides just above whatever row of actions the screen
    ends in. Where the buttons live mid-screen (a sheet, a duel, the note card, adding books) it goes up top. */
 function seatToast(){
@@ -512,6 +559,7 @@ function toastUndo(msg, onUndo){
 function snapshotShelf(){
   return { tiers:{ loved:[...S.tiers.loved], fine:[...S.tiers.fine], nope:[...S.tiers.nope] },
     saved:[...S.saved], passes:[...S.passes], savedMeta:{...S.savedMeta}, pileOf:{...S.pileOf}, pins:{...S.pins}, up:{...S.up}, reading:{...S.reading}, seeded:{...S.seeded},
+    piles:S.piles.map(p => ({ ...p })), libPiles:S.lib.piles.map(p => ({ ...p })), muted:[...(S.mutedAuthors || [])], grImported:S.grImported,
     dnf:[...(S.dnf || [])], faves:[...(S.faves || [])], owned:{...S.owned}, libOf:{...S.lib.of}, shelvedAt:{...S.shelvedAt}, handed:{...S.handed},
     compLog:S.compLog.map(p => [...p]), placeQueue:(S.placeQueue || []).map(e => ({...e})) };
 }
@@ -519,6 +567,7 @@ function restoreShelf(sn){
   S.tiers = sn.tiers; S.saved = sn.saved; S.passes = sn.passes;
   S.savedMeta = sn.savedMeta; S.pileOf = sn.pileOf; S.pins = sn.pins; S.up = sn.up; S.reading = sn.reading; S.seeded = sn.seeded; S.dnf = sn.dnf || S.dnf; S.faves = sn.faves || S.faves; S.owned = sn.owned || S.owned;
   S.compLog = sn.compLog; S.placeQueue = sn.placeQueue; S.lib.of = sn.libOf; S.shelvedAt = sn.shelvedAt; S.handed = sn.handed;
+  S.piles = sn.piles; S.lib.piles = sn.libPiles; S.mutedAuthors = sn.muted; S.grImported = sn.grImported;
   rebuildProfile(); refreshTasteTitle(); resortDeck(); persist();
 }
 /* One way back for every change of verdict and every re-rank. What the shelf knew about this one
@@ -548,6 +597,14 @@ function undoRank(m){
   else if(S.view !== "note") repaintHere();
   persist();
 }
+/* The way back for everything that only changes where a book is kept: take the picture first, say it
+   after. A card that was facing when it was answered faces again. */
+const shelfMemo = id => ({ ...snapshotShelf(), face: S.view === "main" && S.tab === "discover" && S.deck[S.deckPos] === id && !handDone() ? id : null, noted: S.noteCtx });
+const sayUndo = (msg, sn) => toastUndo(msg, () => { const on = document.querySelector(".sheet[data-book]")?.dataset.book;
+  restoreShelf(sn);
+  if(sn.face && S.deck[S.deckPos] !== sn.face){ S.deck = S.deck.filter((x, i) => i < S.deckPos || x !== sn.face); S.deck.splice(S.deckPos, 0, sn.face); FACED = sn.face; handBack(); if(S.dealt[S.dealt.length - 1]?.id === sn.face) S.dealt.pop(); persist(); }
+  repaintHere(); bumpBadge();
+  if(on && BY[on]) openSheet(BY[on]); });
 const sayRank = (msg, m) => m ? toastUndo(msg, () => undoRank(m)) : toast(msg);
 function removeBook(id){
   const sn = snapshotShelf();
@@ -801,7 +858,14 @@ function modeLabel(){
 const TIER_LABEL = { loved:"Loved", fine:"Fine" };
 const VERDICTS = [["loved", "Loved it"], ["fine", "It was fine"], ["nope", "Not for me"]];
 function rankAll(){ return [...S.tiers.loved, ...S.tiers.fine, ...S.tiers.nope]; }
-function readSet(){ return new Set(rankAll()); }
+/* Asked for thousands of times in one deal, so it's kept until a tier is replaced or changes length.
+   Nothing may add to it or take from it. */
+let READ_MEMO = { k: [], s: new Set() };
+function readSet(){
+  const { loved, fine, nope } = S.tiers, k = [loved, fine, nope, loved.length, fine.length, nope.length];
+  if(!k.every((x, i) => x === READ_MEMO.k[i])) READ_MEMO = { k, s: new Set(rankAll()) };
+  return READ_MEMO.s;
+}
 /* The all-time ranking: one list, loved into fine with no seam showing. Not for me is read, and not ranked. */
 function ranked(){ return [...S.tiers.loved, ...S.tiers.fine]; }
 function overallRank(id){ return ranked().indexOf(id) + 1; }   // 0: not in the ranking
@@ -849,7 +913,7 @@ function muteAuthor(b){
   S.deck = S.deck.filter((id, i) => i < S.deckPos || String(id).startsWith("ask:") || !isMuted(BY[id]));
   S.hunches = S.hunches.filter(id => !isMuted(BY[id]));
   extendDeck(); resortDeck(); persist();
-  toast(`No more ${b.author}. Undo in Library.`);
+  toastUndo(`No more ${b.author}.`, () => { unmuteAuthor(b.author); repaintHere(); });
 }
 function unmuteAuthor(name){
   S.mutedAuthors = (S.mutedAuthors || []).filter(a => a !== name);
@@ -953,7 +1017,7 @@ const RE_ASKS = 2;
 function beginPlace(id, tier, retView, re){
   parkPlacing(id); markHanded(id);
   const was = retView !== "queue" && tierNow(id) ? rankMemo(id) : null;   // already read: this is a change, and changes can be undone
-  if(tier === "dnf"){ markDnf(id); S.view = "main"; render(); sayRank("Noted. We won't deal it again.", was); return; }
+  if(tier === "dnf"){ const sn = was ? null : shelfMemo(id); markDnf(id); S.view = "main"; render(); sn ? sayUndo("Noted. We won't deal it again.", sn) : sayRank("Noted. We won't deal it again.", was); return; }
   keepLive(id); dropFromDeck(id); leaveLists(id);
   for(const t of Object.keys(S.tiers)) S.tiers[t] = S.tiers[t].filter(x => x !== id);
   delete S.seeded[id];
@@ -2481,7 +2545,8 @@ function rankResults(books, q){
    then appends the editions we don't carry. */
 function localSearch(q){
   const ql = normT(q);
-  if(ql.length < 3) return [];
+  if(!ql) return [];
+  if(ql.length < 3) return CATALOG.filter(b => normT(b.title) === ql).slice(0, 6);   // "It" and "We" are whole titles; two letters of anything else are not
   const hits = [];
   for(const b of CATALOG){
     const t = normT(b.title);
@@ -3022,10 +3087,11 @@ function nameIn(right, line){
   const lower = line === line.toLowerCase();
   return words.every(w => lower || /^\p{Lu}/u.test(w) || /^(?:de|del|della|der|den|di|du|da|la|le|van|von|ten|ter|al|el|bin|ibn|y)$/.test(w)) ? r : null;
 }
-function parseTitleLines(text){
+const LIST_MAX = 400;
+function parseTitleLines(text, max = LIST_MAX){
   return text.split(/\r?\n/).map(l => l.trim())
     .filter(l => l.length > 2 && !HEADER_RE.test(l))
-    .slice(0, 30)
+    .slice(0, max)
     .map(l => {
       const line = l.replace(BULLET_RE, "").trim();
       const m = localMatch(line) ? null : line.match(/^(.*\S)\s+by\s+(\S.*)$/i);   // the last "by" is the author's
@@ -3147,6 +3213,7 @@ function triageSheet(opts){
   $("#wantall").onclick = () => markAll("want");
   $("#applyb").onclick = () => {
     const live = open().filter(it => !readSet().has(it.id)), read = live.filter(it => it.dest === "read"), later = live.filter(it => it.dest === "want"), now = live.filter(it => it.dest === "now");
+    const sn = snapshotShelf();
     if(opts.stars) shelveByStars(read);
     else read.forEach(it => seedToTier(it.id, "fine"));
     now.forEach(({ id, shelf }) => { if(!S.reading[id]) startReading(id, shelf === "currently-reading" ? 0 : Date.now()); });   // their export doesn't say since when
@@ -3171,7 +3238,7 @@ function triageSheet(opts){
     rebuildProfile(); refreshTasteTitle(); persist(); if(stay){ sorting(); sync(); } else shut();
     const said = [read.length && `${read.length} on your shelf`, later.length && `${later.length} saved`, now.length && `${now.length} in Reading`].filter(Boolean).join(", ");
     opts.after?.({ read: read.length, want: later.length, now: now.length });
-    if(said || !before) toast(said ? said + "." : "Nothing added.");   // after the repaint, which clears toasts
+    if(said) toastUndo(said + ".", () => { restoreShelf(sn); repaintHere(); bumpBadge(); opts.after?.({ read: 0, want: 0, now: 0, undone: true }); }); else if(!before) toast("Nothing added.");   // after the repaint, which clears toasts
   };
   return {
     d, get live(){ return d.isConnected; }, has: id => items.some(it => it.id === id), count: () => items.length, titles: () => items.map(it => BY[it.id].title),
@@ -3352,6 +3419,7 @@ function fitsOf(b){
    best for the most unsorted books first; past six books a pile stops earning, so a big one
    makes room for two narrower ones. Then each book goes where it fits best. One standing already
    has the edge over a newcomer, and one the reader has put a book in stays. */
+const CATCH_ALL = new Set(["fiction", "fact"]);
 function clusterShelf({ ids, put, own, was: before, first, many }){
   const was = new Set(before), stuck = new Set(ids.map(id => put[id]).filter(p => THEME_AT.has(p)).map(p => THEME_AT.get(p)));
   const of = {}, taken = new Set([first, ...own.map(p => p.name.trim().toLowerCase())]);
@@ -3363,7 +3431,9 @@ function clusterShelf({ ids, put, own, was: before, first, many }){
     for(let again = true; again;){
       again = false;
       while(on.length < PILE_MAX){
-        const left = loose.filter(x => best(x) < 0);
+        // "More fiction" and "More nonfiction" fit everything a little: one that stands only because a book was
+        // put there by hand doesn't get to swallow the rest of the shelf
+        const left = loose.filter(x => { const i = best(x); return i < 0 || stuck.has(i) && CATCH_ALL.has(THEMES[i][0]); });
         let top = -1, worth = 0;
         THEMES.forEach(([k], i) => {
           if(shut.has(i) || on.includes(i)) return;
@@ -3572,8 +3642,7 @@ function libMoveSheet(b){
     <div class="pilelist">${libPiles().filter(p => p.id === ALL ? !many && at !== ALL : p.id !== REST || at === REST).map(p => `<button data-to="${esc(p.id)}" ${p.id === at ? "disabled" : ""}><b>${p.id === ALL ? "No pile" : esc(p.name)}</b><small>${p.id === at ? "It's here now" : p.id === ALL ? "Only in All time" : p.ours ? "Sorted by Handed" : ""}</small></button>`).join("")}
       <button class="newpile" data-to="">+ New pile</button>
       ${many && S.lib.of[b.id] ? `<button class="newpile" data-ussort>Let Handed sort it</button>` : ""}</div>`);
-  const go = (p, say) => {
-    const sn = snapshotShelf();
+  const go = (p, sn = snapshotShelf()) => {
     if(!p || p === ALL) delete S.lib.of[b.id]; else S.lib.of[b.id] = p;
     sortLib(); persist(); paintSaved();
     const to = libHome(b.id), name = libPiles().find(x => x.id === to).name;
@@ -3631,8 +3700,8 @@ function pileSheet(p, done, sh = ON_SAVED){
     close();
     if(ours){ sh.claim(p.id, name()); paintSaved(); toast(`${name()} is yours now.`); return; }
     if(p){ sh.own().find(x => x.id === p.id).name = name(); rebuildProfile(); persist(); paintSaved(); return; }
-    const id = newPileId();
-    sh.own().push({ id, name: name() }); rebuildProfile(); persist(); done(id);
+    const id = newPileId(), sn = snapshotShelf();   // from before the pile: Undo takes back both
+    sh.own().push({ id, name: name() }); rebuildProfile(); persist(); done(id, sn);
   };
   d.querySelector("[data-delpile]")?.addEventListener("click", () => {
     const n = sh.ids(p.id).length, us = sh.many();
@@ -3641,9 +3710,9 @@ function pileSheet(p, done, sh = ON_SAVED){
       <div class="actions"><button class="btn ghost" data-no>Keep it</button><button class="btn" data-yes>Delete it</button></div>`;
     d.querySelector("[data-no]").onclick = close;
     d.querySelector("[data-yes]").onclick = () => {
-      close(); sh.drop(p.id);
+      const sn = snapshotShelf(); close(); sh.drop(p.id);
       rebuildProfile(); persist(); paintSaved(true);
-      toast(!n ? `${p.name} is gone.` : us ? `${p.name} is gone. Handed sorted its ${n === 1 ? "book" : "books"}.` : `${p.name} is gone. ${sh.home(n, true)}`);
+      sayUndo(!n ? `${p.name} is gone.` : us ? `${p.name} is gone. Handed sorted its ${n === 1 ? "book" : "books"}.` : `${p.name} is gone. ${sh.home(n, true)}`, sn);
     };
   });
   field.focus({ preventScroll: true });
@@ -3657,8 +3726,7 @@ function moveSheet(b){
       <button class="newpile" data-to="">+ New pile</button>
       ${many && S.pileOf[b.id] ? `<button class="newpile" data-ussort>Let Handed sort it</button>` : ""}</div>`);
   const done = (sn, msg) => { paintSaved(); toastUndo(msg, () => { restoreShelf(sn); paintSaved(); }); };
-  const go = p => {
-    const sn = snapshotShelf();
+  const go = (p, sn = snapshotShelf()) => {
     moveToPile(b.id, p);
     done(sn, p === NEXT && many ? `At the front of Up next, and still in ${pileName(homeOf(b.id))}.` : `Moved to ${pileName(p)}.`);
   };
@@ -3709,11 +3777,9 @@ const sinceLine = id => { const d = S.reading[id]?.d; if(!d) return "Already und
   return `Since ${t.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(far ? { year: "numeric" } : {}) })}`; };
 /* The sheet or row that started it closes first. */
 function readNow(b){
-  const sn = snapshotShelf(), dealt = S.deckPos, n = S.deck.length;
+  const sn = shelfMemo(b.id);
   startReading(b.id); repaintHere(); bumpBadge();
-  const msg = "Enjoy it. It's in your Reading tab.";
-  if(S.deckPos === dealt && S.deck.length === n) toastUndo(msg, () => { restoreShelf(sn); repaintHere(); bumpBadge(); });
-  else toast(msg);   // the hand has moved on
+  sayUndo("Enjoy it. It's in your Reading tab.", sn);
 }
 const finishReading = b => tierSheet(b, tier => beginPlace(b.id, tier, "main"));
 function setDown(b){
@@ -3766,18 +3832,29 @@ async function matchLine(ln, run = olRun()){
   const hit = (await olSearch(ln.title + (ln.author ? " " + ln.author : ""), { limit: 6, run })).find(x => isAsked(x, ln.title, ln.author));
   return hit ? adoptNew(hit) : null;
 }
+/* A list runs on the same rules as a photo: what we hold answers at once, the rest is asked for a few
+   at a time, books can be sorted and added while it looks, and the clock ends it whatever Open Library does. */
+const LIST_LANES = 4, LIST_MS = 20000, LIST_EACH = 900, LIST_LONGEST = 120000;
 async function confirmList(lines, afterApply){
-  const n = lines.length;
-  const t = triageSheet({ kicker:"Your list", title:`Checking ${n} title${n > 1 ? "s" : ""} against the stacks…`, from:"your list", after: afterApply });
-  const misses = [], run = olRun();
-  for(const ln of lines){
-    let got = null;
-    try { got = await matchLine(ln, run); } catch(e){}
-    if(!t.live) return;
-    if(got) t.add(got); else misses.push(ln.title);
-  }
-  t.title(t.count() ? `We matched ${n - misses.length} of ${n}.` : "Couldn't match those against the stacks.");
-  if(misses.length) t.miss(`No luck with: ${misses.slice(0, 4).join(", ")}${misses.length > 4 ? "…" : ""}`);
+  const n = lines.length, LOOK = `Checking ${n} title${n > 1 ? "s" : ""} against the stacks\u2026`;
+  const t = triageSheet({ kicker:"Your list", title: LOOK, from:"your list", after: afterApply });
+  const misses = [], run = olRun(), t0 = Date.now(), slow = []; let got = 0, cut = false, over = false, halt;
+  const halted = new Promise(r => halt = r);
+  const put = it => { if(over || !t.live) return; t.add(it); got++; if(got < n) t.title(`Matched ${got} of ${n} so far\u2026`); };
+  t.look(true); t.bar(0); run.arm();
+  for(const ln of lines){ const own = localMatch(ln.title, ln.author); if(own) put({ id: own.id, fresh: false }); else slow.push(ln); }
+  const end = t0 + Math.min(LIST_LONGEST, LIST_MS + slow.length * LIST_EACH);
+  const clock = setInterval(() => { if(t.live && Date.now() < end){ t.bar((Date.now() - t0) / (end - t0)); return; } clearInterval(clock); cut = true; run.stop(); halt(); }, 200);
+  const line = [...slow], lane = async () => { while(line.length && t.live && !cut){ const ln = line.shift(); let it = null; try { it = await matchLine(ln, run); } catch(e){} if(it) put(it); else misses.push(ln.title); } };
+  await Promise.race([Promise.all(Array.from({ length: LIST_LANES }, lane)), halted]);
+  over = true; clearInterval(clock); run.stop();
+  if(!t.live) return;
+  const deaf = run.n.dead > 0 && !run.n.ok, missed = lines.filter(ln => misses.includes(ln.title) || line.includes(ln)).length || n - got;
+  t.bar(null); t.look(false);
+  t.title(t.count() ? `We matched ${got} of ${n}.` : "Couldn't match those against the stacks.");
+  const named = [...misses, ...line.map(l => l.title)];
+  t.miss([missed && named.length ? `No luck with: ${named.slice(0, 4).join(", ")}${named.length > 4 ? ` and ${named.length - 4} more` : ""}.` : "",
+    deaf ? "Open Library isn't answering, so this is only what we carry." : cut || run.n.dead > 2 ? "Open Library was slow, so the same list may find more on a second try." : ""].filter(Boolean).join(" "));
   t.ready();
 }
 
@@ -4513,7 +4590,7 @@ function uprightLines(words, taken){
     .filter(x => x.length > 3 && x.length <= 80 && /\s/.test(x) && (x.match(/\p{L}/gu) || []).length / x.length >= .6
       && !/[$€£]|\b\d+[.,]\d{2}\b|\bstars?\b|\brating/i.test(x))   // prices and ratings rows
     .filter(x => { const k = plain(x); return !seen.has(k) && seen.add(k); });
-  return parseTitleLines(texts.slice(0, 20).join("\n"));
+  return parseTitleLines(texts.slice(0, 20).join("\n"), 30);
 }
 const SHELF_SAY = "One shelf at a time, straight on, close enough that you could read the spines in the photo.";
 const CLOSER = "A closer photo finds more: one shelf at a time, straight on.";
@@ -4590,7 +4667,7 @@ async function nextPhoto(file, t, afterApply){
   t.more(null); t.title("Reading the next photo\u2026"); t.miss(""); t.seen(""); t.ran(""); t.d.querySelector(".kicker").textContent = "From your photos";
   const at = t.d.querySelector("#morephoto"), run = olRun();
   t.look(true);   // what's here can go in already; this photo's books will follow
-  at.innerHTML = `<p class="muted">Reading the next photo\u2026</p>${OCR_BAR}`; at.scrollIntoView({ block: "end" });
+  at.innerHTML = `<p class="muted">Reading the next photo\u2026</p>${OCR_BAR}`; showIn(at, "end");
   let ways = [], broken = null;
   try { ways = await readPhoto(file, t.d, () => t.live, run); }
   catch(e){ broken = e.reader ? NO_READER.join(" ") : "We couldn't open that image on this device."; ways.ran = e.ran; }
@@ -4669,7 +4746,7 @@ async function matchPhoto(ways, afterApply, none, t = null, broken = null, run =
   if(!n){ t.d.style.top = "auto"; t.more(f => photoFlow(f, afterApply), "Try another photo"); }
   else t.more(f => nextPhoto(f, t, afterApply));
   t.ready();
-  if(again) (got ? t.d.querySelectorAll(".trow")[before] : t.d.querySelector("#missline"))?.scrollIntoView({ block: "center" });
+  if(again) showIn(got ? t.d.querySelectorAll(".trow")[before] : t.d.querySelector("#missline"), "center");
   dress(ids, keys);
 }
 
@@ -4751,20 +4828,20 @@ async function scanFlow(){
   };
   const next = () => { $("#scanhit").innerHTML = ""; d.classList.remove("hit"); say(added ? "Ready for the next one." : SCAN_SAY); since = Date.now(); busy = false; };
   const show = ({ id, fresh }) => {
-    const b = BY[id], read = readSet().has(id), saved = S.saved.includes(id);
+    const b = BY[id], read = readSet().has(id), saved = S.saved.includes(id), down = (S.dnf || []).includes(id);
     let own = true;
     d.classList.add("hit"); say("Is this the one?");
     $("#scanhit").innerHTML = `<div class="rowb trow">${cover(b)}<div class="ri"><div class="t">${esc(b.title)}</div>
         <div class="sub nw">${esc(b.author)}${b.year ? " · " + yearN(b.year) : ""}</div>
-        ${read || saved || S.reading[id] ? `<div class="sub offnote">${read ? "You've read this one." : saved ? "On your saved list" : "You're reading this one"}</div>` : ""}
+        ${read || saved || S.reading[id] || down ? `<div class="sub offnote">${read ? "You've read this one." : saved ? "On your saved list." : S.reading[id] ? "You're reading this one." : "You set this one down."}</div>` : ""}
         <button class="owntog" aria-pressed="true">${HOME_SVG}<span>On your shelf at home</span></button></div></div>
       <div class="scanacts">${read ? `<button class="btn" data-k="own">Got it</button>`
         : `<div class="slimbar" role="group" aria-label="What is it to you?">${addBtn("read", "Read it", `data-k="read"`)}${addBtn("now", "Reading it", `data-k="now"`, !!S.reading[id])}${addBtn("want", "Want to", `data-k="want"`, saved)}</div>`}
         <button class="btn quiet" data-k="skip">Not this one</button></div>`;
-    const done = msg => {
+    const sn = shelfMemo(id), done = msg => {
       setOwned(id, own); persist(); added++;
       $("#scancount").textContent = `${added} book${added > 1 ? "s" : ""} scanned.`;
-      next(); repaintHere(); toast(msg);
+      next(); repaintHere(); sayUndo(msg, sn);
     };
     $(".owntog").onclick = e => { own = !own; e.currentTarget.setAttribute("aria-pressed", String(own)); };
     $("#scanhit").querySelectorAll("[data-k]").forEach(x => x.onclick = () => {
@@ -4866,8 +4943,8 @@ function repaintHere(){
   else if(v){ paintTab(v); bumpBadge(); }
   else render();
 }
-function shelvedToast(b, tier){
-  toast(tier === "dnf" ? "Noted. We won't deal it again."
+function shelvedToast(b, tier, sn){
+  (sn ? m => sayUndo(m, sn) : toast)(tier === "dnf" ? "Noted. We won't deal it again." : tier === "nope" ? "Noted. It stays out of your ranking."
     : S.view === "build" ? `${shortT(b.title)} is on your shelf. Ranking comes next.`
     : "On your shelf. Rank it from your Library whenever.");
 }
@@ -4958,7 +5035,7 @@ const VIEWS = {
 
   /* add what you've read: real search + imports. No duels here — batch first, rank after. */
   build(el){
-    const n = rankAll().length;
+    const told = () => rankAll().length + S.saved.length + Object.keys(S.reading).length + (S.dnf || []).length, n = told();
     const addMode = !!S.addFrom;   // reached from inside the app, not onboarding
     el.innerHTML = `
       <div class="pad">
@@ -4989,12 +5066,12 @@ const VIEWS = {
       </div>
       <div class="foot" style="flex-direction:column;gap:6px">
         <button class="btn" id="done">${addMode ? "Done" : n ? "To the shelves" : "Skip for now"}</button>
-        <span class="muted" id="cnt" style="font-size:13px">${addMode ? `${n} on your shelf.` : n ? `${n} added. ${n >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start."}</span>
+        <span class="muted" id="cnt" style="font-size:13px">${addMode ? `${n} with us so far.` : n ? `${n} added. ${n >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start."}</span>
       </div>`;
     const res = el.querySelector("#res"), q = el.querySelector("#q");
     const bump = () => {
-      const m = rankAll().length;
-      el.querySelector("#cnt").textContent = addMode ? `${m} on your shelf.`
+      const m = told();
+      el.querySelector("#cnt").textContent = addMode ? `${m} with us so far.`
         : m ? `${m} added. ${m >= 5 ? "That's a real shelf." : "5 to 10 gives us a real read on you."}` : "Even three gives us a real start.";
       if(!addMode) el.querySelector("#done").textContent = m ? "To the shelves" : "Skip for now";
     };
@@ -5007,7 +5084,7 @@ const VIEWS = {
     q.oninput = () => {
       clearTimeout(t);
       const v = q.value.trim();
-      if(v.length < 3){ res.innerHTML = ""; return; }
+      if(!v){ res.innerHTML = ""; return; }
       t = setTimeout(async () => {
         const rowFor = bb => {
           const row = document.createElement("div"); row.className = "rowb"; row.dataset.bid = bb.id;
@@ -5029,8 +5106,8 @@ const VIEWS = {
               if(row.classList.contains("adding")){ row._fold(); return; }
               fold(row); acts.querySelector(".fan")?.remove();
               const f = openFan(row, acts, `${addBtn("read", "I read it", `data-add="read"`)}${addBtn("now", "Reading", `data-add="now"`, now)}${addBtn("want", sv ? "Saved" : "Save it", `data-add="want"`, sv)}`, bb.title);
-              const go = { read: () => tierSheet(bb, tier => { markRead(bb, tier); BUILD(); shelvedToast(bb, tier); }),
-                now: () => { if(!now) readNow(bb); BUILD(); }, want: () => { const fresh = saveBook(bb, "a search"); BUILD(); if(fresh) toast("Saved"); } };
+              const go = { read: () => tierSheet(bb, tier => { const sn = shelfMemo(bb.id); markRead(bb, tier); BUILD(); shelvedToast(bb, tier, sn); }),
+                now: () => { if(!now) readNow(bb); BUILD(); }, want: () => { const sn = shelfMemo(bb.id), fresh = saveBook(bb, "a search"); BUILD(); if(fresh) sayUndo("Saved.", sn); } };
               f.querySelectorAll("[data-add]").forEach(x => x.onclick = () => go[x.dataset.add]());
               f.querySelector("[data-add]").focus({ preventScroll: true });
             };
@@ -5044,6 +5121,7 @@ const VIEWS = {
         const shown = new Set();
         res.innerHTML = "";
         localSearch(v).forEach(bb => { shown.add(fpOf(bb)); res.appendChild(rowFor(bb)); });
+        if(v.length < 3) return;
         const wait = document.createElement("div");
         wait.className = "empty"; wait.style.cssText = "padding:14px;font-size:14.5px";
         wait.textContent = shown.size ? "Checking the wider stacks…" : "Searching the stacks…";
@@ -5072,8 +5150,9 @@ const VIEWS = {
       const msg = el.querySelector("#grmsg");
       msg.textContent = "";
       try {
-        goodreadsFlow(await f.text(), ({ read, want, now }) => {
+        goodreadsFlow(await f.text(), ({ read, want, now, undone }) => {
           msg.textContent = `${read} read books shelved by your stars · ${want} saved for later${now ? ` · ${now} in Reading` : ""}.`;
+          if(undone) msg.textContent = "";
           BUILD();
         });
       } catch(err){ msg.textContent = NOT_CSV; }
@@ -5159,8 +5238,8 @@ const VIEWS = {
       arr.splice(mid + 1, 0, p.id); afterPlace(p.id, p.retView, done); };
     el.querySelector("#bail")?.addEventListener("click", () => {
       if(picked) return; picked = true;
-      arr.splice(mid + 1, 0, p.id);
-      S.pending = null; delete S.seeded[p.id];
+      parkPlacing();   // no verdict was given on this one: it keeps its rough place and its spot in the line
+      S.placeQueue.unshift(S.placeQueue.pop());
       rebuildProfile(); refreshTasteTitle(); persist();
       S.view = "main"; render();
       const left = queueCount();
@@ -5274,7 +5353,7 @@ function tierSheet(b, after){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
-  d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center;padding-bottom:30px">
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner" style="text-align:center;padding-bottom:30px">
     <h2 class="h-display" style="font-size:22px;margin:6px 0 2px">${esc(b.title)}</h2>
     <p class="muted" style="font-size:14.5px;margin-bottom:14px">How was it?</p>
     <div style="display:flex;flex-direction:column;gap:9px;max-width:280px;margin:0 auto">
@@ -5284,7 +5363,7 @@ function tierSheet(b, after){
       <button class="btn quiet" data-t="dnf" style="font-size:13.5px">Couldn't finish it</button>
     </div></div>`;
   const close = () => { veil.remove(); d.remove(); };
-  veil.onclick = close;
+  veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = close;
   d.querySelectorAll("[data-t]").forEach(x => x.onclick = () => { close(); after(x.dataset.t); });
   app.append(veil, d);
 }
@@ -5401,7 +5480,7 @@ const TABS = {
     const doRemove = b => {
       const sn = removeBook(b.id);
       repaint();
-      toastUndo("Off your saved list", () => { restoreShelf(sn);
+      toastUndo("Off your saved list.", () => { restoreShelf(sn);
         const v2 = document.querySelector(".view.main"); if(v2){ paintTab(v2); bumpBadge(); } });
     };
     ids.forEach((id, i) => {
@@ -5415,7 +5494,7 @@ const TABS = {
             <div class="t" role="button" tabindex="0">${esc(b.title)}${pinned(id, at.id) ? PIN_SVG : ""}</div>
             <div class="sub nw">${esc(b.author)}${top && homeOf(id) !== REST ? ` · <i>${esc(pileName(homeOf(id)))}</i>` : ""}</div>
             ${lead ? `<div class="pilewhy">${lead.own ? HOME_SVG : ""}<span>${lead.say}</span></div>` : ""}
-            ${S.owned[id] && !lead?.own ? `<div class="owntag">${HOME_SVG}On your shelf</div>` : ""}
+            ${S.owned[id] && !lead?.own ? `<div class="owntag">${HOME_SVG}On your shelf at home</div>` : ""}
           </div>
           <span class="nshandle" data-a="drag" aria-label="Reorder ${esc(b.title)}">
             <svg viewBox="0 0 24 24" width="17" height="17" style="stroke:currentColor;fill:none;stroke-width:1.8"><path d="M5 9h14M5 15h14"/></svg>
@@ -5556,7 +5635,7 @@ const TABS = {
       const doRemove = b2 => {
         const sn = removeBook(b2.id);
         paintTab(w.closest(".view"));
-        toastUndo("Off your shelf", () => { restoreShelf(sn);
+        toastUndo("Off your shelf.", () => { restoreShelf(sn);
           const v2 = document.querySelector(".view.main"); if(v2) paintTab(v2); });
       };
       row.querySelector(".rowrm").onclick = e => { e.stopPropagation(); doRemove(b); };
@@ -5582,7 +5661,7 @@ const TABS = {
         const row = document.createElement("div"); row.className = "rowb rank ns";
         row.innerHTML = `<button class="rowrm" aria-label="Forget that you set ${esc(b.title)} down">Forget</button>
           <div class="rowslide">${cover(b)}<div class="ri">
-            <div class="t">${markTitle(b)}</div>
+            <div class="t">${markTitle(b, true)}</div>
             <div class="sub nw">${esc(b.author)}</div>
             ${rowNote(id) || `<div class="sub"><i>set down unfinished</i></div>`}
           </div></div>`;
@@ -5766,16 +5845,18 @@ function settleIt(w){
     const arr = S.tiers[t];
     for(let i = 0; i + 1 < arr.length; i++)
       if(S.seeded[arr[i]] || S.seeded[arr[i+1]]) pairs.push([t, i]);
-    if(arr.length > 1) pairs.push([t, Math.floor(Math.random() * (arr.length - 1))]);
+    const asked = new Set(S.compLog.map(c => [c[0], c[1]].sort().join("|"))), open = arr.map((_, i) => i).filter(i => i + 1 < arr.length && !asked.has([arr[i], arr[i + 1]].sort().join("|")));
+    const from = open.length ? open : arr.map((_, i) => i).slice(0, -1);   // a pair they've already settled comes back only when every pair has been
+    if(arr.length > 1) pairs.push([t, from[Math.floor(Math.random() * from.length)]]);
   }
-  if(!pairs.length){ toast("Rank two more books first"); return; }
+  if(!pairs.length){ toast("Rank two more books first."); return; }
   const [t, i] = pairs[hash32(String(Date.now())) % pairs.length];
   const arr = S.tiers[t];
   const [a, b2] = [arr[i], arr[i+1]];
   const A = BY[a], B = BY[b2];
   const veil = document.createElement("div"); veil.className = "sheetveil";
   const d = document.createElement("div"); d.className = "sheet"; d.style.top = "auto";
-  d.innerHTML = `<div class="grab"></div><div class="inner" style="text-align:center">
+  d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner" style="text-align:center">
       <h2 class="h-display" style="font-size:22px;margin:8px 0 16px">Which did you like better?</h2>
       <div class="pair" style="display:flex;gap:14px;justify-content:center">
         <button class="card2 mini" data-p="${esc(a)}">${cover(A)}<span class="t">${esc(A.title)}</span></button>
@@ -5783,17 +5864,16 @@ function settleIt(w){
       </div>
       <button class="btn quiet" id="xskip" style="margin-top:12px">Too close to call</button></div>`;
   const close = () => { veil.remove(); d.remove(); };
-  veil.onclick = close;
-  d.querySelector("#xskip").onclick = close;
+  veil.onclick = d.querySelector(".sheetx").onclick = d.querySelector(".grab").onclick = d.querySelector("#xskip").onclick = close;
   d.querySelectorAll("[data-p]").forEach(x => x.onclick = () => {
     const win = x.dataset.p, lose = win === a ? b2 : a;
-    const entry = [win, lose];
+    const entry = [win, lose], sn = snapshotShelf();
     S.compLog.push(entry);
-    delete S.seeded[a]; delete S.seeded[b2];
+    delete S.seeded[a]; delete S.seeded[b2]; S.placeQueue = (S.placeQueue || []).filter(e => e.id !== a && e.id !== b2);
     if(win === b2){ arr[i] = b2; arr[i+1] = a; }
     rebuildProfile(); refreshTasteTitle(); persist(); close();
-    toast(`${shortT(BY[win].title)} ${win === b2 ? "moves up to" : "holds"} #${overallRank(win)}`);
     paintTab(w.closest(".view"));
+    toastUndo(`${shortT(BY[win].title)} ${win === b2 ? "moves up to" : "holds"} #${overallRank(win)}.`, () => { dropReasonStrip(); restoreShelf(sn); repaintHere(); });
     offerReason(entry);
   });
   app.append(veil, d);
@@ -6907,7 +6987,7 @@ function wireSwipe(c, b, repaint){
     LAST_SWIPE = { id: b.id, dir, wasSaved: S.saved.includes(b.id), wasPassed: S.passes.includes(b.id), meta: S.savedMeta[b.id] };
     if(dir > 0){ if(!S.saved.includes(b.id)) S.saved.unshift(b.id);   // new saves land on top of the nightstand
       S.savedMeta[b.id] = { d: Date.now(), m: modeLabel() };
-      S.passes = S.passes.filter(x => x !== b.id); toastUndo("Saved", undoSwipe); bumpBadge(); }
+      S.passes = S.passes.filter(x => x !== b.id); toastUndo("Saved.", undoSwipe); bumpBadge(); }
     else if(!S.passes.includes(b.id) && !S.saved.includes(b.id)) S.passes.push(b.id);
     rebuildProfile(); nudgeTitle();
     S.swipes = (S.swipes || 0) + 1;
@@ -6919,7 +6999,8 @@ function wireSwipe(c, b, repaint){
     if(S.swipes % 4 === 0 && whyState.moved){
       whyState.moved = false;
       refreshTasteTitle();
-      if(!S.resortNoted){ S.resortNoted = true; setTimeout(() => toast("The deck just re-sorted to your swipes."), 500); }
+      if(!S.resortNoted){ S.resortNoted = true; const tell = (k = 0) => { if(S.view !== "main" || S.tab !== "discover" || document.querySelector(".sheet")) return;
+        if(document.querySelector(".toast")){ if(k < 8) setTimeout(() => tell(k + 1), 1000); return; } toast("The deck just re-sorted to your swipes."); }; setTimeout(tell, 500); }
     }
     persist();
     setTimeout(repaint, 240);
@@ -6952,6 +7033,14 @@ function wireSwipe(c, b, repaint){
   c.tabIndex = 0;
 }
 
+/* Bring something into view inside its own sheet or list. scrollIntoView() also scrolls every box
+   around it, and the phone's frame is one: that's how a sheet used to slide off the top for good. */
+function showIn(el, block = "nearest", smooth = false){
+  const box = el?.closest(".inner, .scroll"); if(!box) return;
+  const r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = r.top - b.top - 10, end = r.bottom - b.bottom + 10;
+  const by = block === "start" ? top : block === "end" ? end : block === "center" ? (top + end) / 2 : top < 0 ? top : end > 0 ? Math.min(end, top) : 0;
+  box.scrollBy({ top: by, behavior: smooth && !matchMedia("(prefers-reduced-motion:reduce)").matches ? "smooth" : "auto" });
+}
 /* ---------- detail sheet ---------- */
 function sheetRateHtml(b){
   if(!b.rating) return "";
@@ -7016,7 +7105,7 @@ function openSheet(b, { scrollBuy = false } = {}){
   const why = whyHtml(b), about = aboutHtml(b);
   tallyWords(b, why);
   const veil = document.createElement("div"); veil.className = "sheetveil";
-  const d = document.createElement("div"); d.className = "sheet";
+  const d = document.createElement("div"); d.className = "sheet"; d.dataset.book = b.id;
   d.innerHTML = `<div class="grab"></div><button class="sheetx" aria-label="Close">×</button><div class="inner">
     <div class="head">${cover(b)}
       <div>
@@ -7039,6 +7128,7 @@ function openSheet(b, { scrollBuy = false } = {}){
 
     ${now && !note ? noteCta("noteb", "Halfway thoughts are the honest ones. They stay with the book when you finish.", FRESH_NOTE) : ""}
     ${read && !note ? noteCta("noteb", S.tiers.loved.includes(b.id) ? "Say why it landed. That's what finds your next one." : S.tiers.fine.includes(b.id) ? "Say what worked and what didn't. We listen to both." : "Say what put you off, while you remember. Only you will see it.") : ""}
+    ${!read && !now && !note && (S.dnf || []).includes(b.id) ? noteCta("noteb", "What you put down tells us as much as what you loved.", "Say why you set it down") : ""}
     ${note ? `<h3>Your words</h3>
     <blockquote class="mynote"><p>${esc(note.text)}</p>
       <footer><span>${[note.cut ? "An earlier version lost the end of this one." : note.raw ? TIDY_LINE : "", usedLine(S.wordUse.notes[b.id])].filter(Boolean).join(" ")}</span><button class="morelink" id="noteb" aria-label="Edit your note">Edit</button></footer></blockquote>` : ""}
@@ -7067,14 +7157,16 @@ function openSheet(b, { scrollBuy = false } = {}){
     </div>
     ${done ? `<div id="again" hidden>${buyBlock}</div>` : ""}
   </div>`;
-  const close = () => { veil.remove(); d.remove(); };
+  // what's under the sheet is drawn again when the book's standing changed while it was up
+  const standing = () => JSON.stringify([tierNow(b.id), overallRank(b.id), S.saved.includes(b.id), !!S.reading[b.id], (S.dnf || []).includes(b.id), !!S.notes[b.id], !!S.owned[b.id]]), stood = standing();
+  const close = () => { veil.remove(); d.remove(); if(standing() !== stood) repaintHere(); };
   veil.onclick = close;
   d.querySelector(".sheetx").onclick = close;
   d.querySelector(".grab").onclick = close;
   d.querySelector("#againb")?.addEventListener("click", e => {
     const at = d.querySelector("#again"); at.hidden = !at.hidden;
     e.currentTarget.setAttribute("aria-expanded", String(!at.hidden));
-    if(!at.hidden) at.scrollIntoView({ block: "nearest" });
+    if(!at.hidden) showIn(at);
   });
   let sy = null;
   d.addEventListener("touchstart", e => { if(d.querySelector(".inner").scrollTop <= 0) sy = e.touches[0].clientY; }, {passive:true});
@@ -7105,18 +7197,19 @@ function openSheet(b, { scrollBuy = false } = {}){
       to === "now" ? "Read it again" : "Save it again", () => { close(); takeBack(b, to); });
     on("#nowb", back("now")); on("#saveb", back("want"));
   } else {
-    on("#readb", () => { close(); tierSheet(b, tier => { markRead(b, tier); repaintHere(); shelvedToast(b, tier); }); });
+    on("#readb", () => { close(); tierSheet(b, tier => { const sn = shelfMemo(b.id); markRead(b, tier); repaintHere(); shelvedToast(b, tier, sn); }); });
     on("#nowb", leave(readNow));
     on("#saveb", e => {
+      const sn = shelfMemo(b.id);
       if(!saveBook(b, "the shop")) return;
-      const x = e.currentTarget; x.setAttribute("aria-pressed", "true"); x.querySelector("span").textContent = "Saved"; drawActs(); toast("Saved");
+      const x = e.currentTarget; x.setAttribute("aria-pressed", "true"); x.querySelector("span").textContent = "Saved"; drawActs(); sayUndo("Saved.", sn);
     });
   }
   // what else can be done with it from there, in words
   const drawActs = () => {
     const acts = now ? [["doneb", "Finished it", leave(finishReading)], ["downb", "Set it down", leave(setDown)], ["backb", "Back to the pile", leave(shelveAgain)]]
       : read ? [["rerank", "Re-rank it", reRank], overallRank(b.id) && ["pileb", "Move to a pile", leave(libMoveSheet)]]
-      : S.saved.includes(b.id) ? [["pileb", "Move to a pile", leave(moveSheet)], ["copyb", "Get a copy", () => d.querySelector("#buy").scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" })]] : [];
+      : S.saved.includes(b.id) ? [["pileb", "Move to a pile", leave(moveSheet)], ["copyb", "Get a copy", () => showIn(d.querySelector("#buy"), "start", true)]] : [];
     d.querySelector("#standacts").innerHTML = acts.filter(Boolean).map(([id, say]) => `<button class="morelink" id="${id}">${say}</button>`).join("");
     acts.filter(Boolean).forEach(([id, , go]) => on("#" + id, go));
   };
@@ -7127,9 +7220,9 @@ function openSheet(b, { scrollBuy = false } = {}){
     toast(on ? "Noted. It's on your shelf at home." : "Noted. Not on your shelf at home.");
   });
   d.querySelector("#undnfb")?.addEventListener("click", () => {
-    unDnf(b.id); close();
+    const sn = shelfMemo(b.id); unDnf(b.id); close();
     repaintHere();
-    toast("Forgotten. It can be dealt again.");
+    sayUndo("Forgotten. It can be dealt again.", sn);
   });
   // anything that takes it out of the ranking asks first
   const askFirst = (say, yes, go) => {
@@ -7139,7 +7232,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     ask.hidden = false; acts.hidden = true;
     ask.querySelector("[data-stay]").onclick = () => { ask.hidden = true; acts.hidden = false; };
     ask.querySelector("[data-go]").onclick = go;
-    ask.scrollIntoView({ block: "nearest" });
+    showIn(ask);
   };
   const reRank = () => { close();
     tierSheet(b, tier => {
@@ -7158,7 +7251,7 @@ function openSheet(b, { scrollBuy = false } = {}){
     const sn = removeBook(b.id);
     close();
     repaintHere();
-    toastUndo(wasRead ? "Off your shelf" : "Off your saved list", () => { restoreShelf(sn); repaintHere(); });
+    toastUndo(wasRead ? "Off your shelf." : "Off your saved list.", () => { restoreShelf(sn); repaintHere(); });
   });
   d.querySelector("#sendb").onclick = () => { close(); sendSheet(b, () => openSheet(b)); };
   d.querySelector("#likeb")?.addEventListener("click", () => {
@@ -7213,7 +7306,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 27;   // moves with the shell cache in sw.js
+const VERSION = 28;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
@@ -7611,10 +7704,11 @@ const SET_PAGES = {
       let st;
       try { st = readBackup(await f.text()); } catch(err){ say(BACKUP_BAD[err.message] || BACKUP_BAD.broken); return; }
       const go = () => { if(!restoreBackup(st)) say("There wasn't room to restore it. Nothing changed."); };
-      if(!rankAll().length && !S.saved.length && !Object.keys(S.reading).length && !Object.keys(S.notes).length){ go(); return; }
-      const n = st.tiers.loved.length + st.tiers.fine.length + st.tiers.nope.length, box = d.querySelector("[data-bkmsg]");
-      const books = k => `${k} book${k === 1 ? "" : "s"}`;
-      box.innerHTML = `<p>This backup has ${books(n)} on the shelf. It replaces the ${books(rankAll().length)} here now.</p>
+      if(!rankAll().length && !S.saved.length && !Object.keys(S.reading).length && !Object.keys(S.notes).length && !(S.dnf || []).length && !S.lifeNotes.length){ go(); return; }
+      const box = d.querySelector("[data-bkmsg]"), some = (k, one, many = one) => k ? `${k} ${k === 1 ? one : many}` : "";
+      const all = s => { const l = [some(Object.values(s.tiers).flat().length, "read"), some(s.saved.length, "saved"), some(Object.keys(s.reading).length, "in Reading"), some((s.dnf || []).length, "set down"), some(Object.keys(s.notes).length, "note", "notes")].filter(Boolean);
+        return l.length ? l.length > 1 ? `${l.slice(0, -1).join(", ")} and ${l[l.length - 1]}` : l[0] : "nothing on the shelf"; };
+      box.innerHTML = `<p>This backup has ${all(st)}.</p><p>It replaces what's here now: ${all(S)}.</p>
         <span class="tagrow"><button class="chip achip" data-rgo>Restore it</button><button class="chip" data-rno>Keep what's here</button></span>`;
       box.querySelector("[data-rgo]").onclick = go;
       box.querySelector("[data-rno]").onclick = () => { box.innerHTML = ""; };
@@ -7657,6 +7751,7 @@ async function boot(){
   }
 }
 async function openShop(){
+  if(history.state?.sheet) history.replaceState(null, "");   // reloaded with a sheet up: it isn't any more
   try {
     const r = await fetch("books.json");
     const premium = await r.json();
@@ -7791,9 +7886,12 @@ async function loadCatalog2(){
     if(v && S.tab === "discover" && !v.querySelector(".card.flipped")) paintTab(v);
   }
   else if(added && !SWIPED_SESSION && !(again && S.deck.length > S.deckPos) && !String(S.view).startsWith("intro")){
+    // the card already facing was chosen on the evidence and someone may be reading it: it stays, and the full shelf fills in behind it
+    const face = document.querySelector(".view.main .deck .card") && BY[S.deck[S.deckPos]] ? S.deck[S.deckPos] : null;
     buildDeck();
+    if(face && dealable(face) && !known(face)){ S.deck = [face, ...S.deck.filter(id => id !== face)]; S.deckPos = 0; FACED = face; }
     const v = document.querySelector(".view.main");
-    if(v && S.tab === "discover") paintTab(v);
+    if(v && S.tab === "discover" && !v.querySelector(".card.flipped")) paintTab(v);
   }
   if(added && (S.saved.length || Object.keys(S.reading).length)){   // the books that couldn't be weighed at boot now can
     rebuildProfile();

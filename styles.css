@@ -1040,3 +1040,7 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .lostsheet h3{margin-top:16px}
 .lostsheet > .inner > .morelink{display:block; margin:4px auto 0}
 .lostgo{position:sticky; bottom:0; padding:10px 0; background:var(--paper)}
+
+/* clip, not hidden: a hidden box can still be scrolled by script, and then the whole shop slides away */
+.phone{overflow:clip}
+.sheet:focus{outline:none}

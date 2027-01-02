@@ -60,7 +60,7 @@ const JPEG = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDB
   await page.waitForTimeout(500);
   check('sheet offers the mute action', /Don't show me Yuval Noah Harari/.test(await page.textContent('.sheet')));
   await page.click('#muteb'); await page.waitForTimeout(500);
-  check('mute toast names the author and the fix', /No more Yuval Noah Harari.*Library/.test(await page.textContent('.toast').catch(()=>'')));
+  check('mute toast names the author and the fix', /No more Yuval Noah Harari\..*Undo/s.test(await page.textContent('.toast').catch(()=>'')));
   const mute1 = await page.evaluate(() => {
     const out = { muted: S.mutedAuthors.length === 1, shelfKept: S.tiers.loved.includes('sapiens-a-brief-history-of-humankind'), dealt: false };
     for(let i = 0; i < 5; i++){ S.mode = 'foryou'; buildDeck();

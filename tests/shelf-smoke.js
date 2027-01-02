@@ -178,7 +178,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   /* ---------- 6. where owned shows ---------- */
   await put({ loved: ['Emma'], saved: ['Dune', '1984', 'Beloved'], owned: ['Dune', '1984', 'Beloved'], s: { tab: 'saved' } });
   // once a row: the quiet tag, or the line on the top book when being at home is why it's there
-  const homes = () => page.evaluate(() => [...document.querySelectorAll('.nsrows .rowb')].map(r => [BY[r.dataset.id].title, [...r.querySelectorAll('.owntag, .pilewhy')].map(e => e.textContent.trim()).filter(t => /^On your shelf( at home, ready when you are\.)?$/.test(t)).length]));
+  const homes = () => page.evaluate(() => [...document.querySelectorAll('.nsrows .rowb')].map(r => [BY[r.dataset.id].title, [...r.querySelectorAll('.owntag, .pilewhy')].map(e => e.textContent.trim()).filter(t => /^On your shelf at home(, ready when you are\.)?$/.test(t)).length]));
   let hm = await homes(); check('Saved rows wear a quiet tag', hm.length === 3 && hm.every(x => x[1] === 1) && await page.$$eval('.nsrows .owntag', x => x.length) >= 2, JSON.stringify(hm));
   await page.evaluate(() => { delete S.owned[id('Dune')]; render(); });
   hm = await homes(); check('and only the owned ones do', hm.length === 3 && hm.every(x => x[1] === (x[0] === 'Dune' ? 0 : 1)), JSON.stringify(hm));

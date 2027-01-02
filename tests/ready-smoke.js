@@ -120,7 +120,7 @@ const RICH = { tab: 'you', tiers: { loved: ['the-secret-history', 'circe', 'the-
   check('restore: a damaged one too', bads.broken.every(m => m === 'That backup is damaged, so we left your shelf alone.'), bads.broken.join(' | '));
   check('restore: and one from a later version', /newer Handed/.test(bads.newer[0]), bads.newer[0]);
   check('restore: none of that touched the shelf', before === await page.evaluate(() => JSON.stringify([S.tiers, S.saved, S.dnf, S.notes, S.lifeNotes, S.lifeAns, S.mutedAuthors, S.compLog, S.salt])));
-  const ask = await give(page, blob); check('restore: asks before replacing a shelf', /9 books on the shelf\. It replaces the 9 books here now\./.test(ask.replace(/\s+/g, ' ')), ask);
+  const ask = await give(page, blob); check('restore: asks before replacing a shelf', /This backup has 9 read, 2 saved, 1 set down and 2 notes\. ?It replaces what's here now: 9 read, 2 saved, 1 set down and 2 notes\./.test(ask.replace(/\s+/g, ' ')), ask);
   await page.click('[data-rno]'); check('restore: and no means no', await page.evaluate(() => document.querySelector('[data-bkmsg]').innerText === '' && S.tiers.loved.length === 5));
   { const p = await open(); await p.click('#skip'); await p.click('#settingsb'); await p.click('[data-door="data"]');
     await Promise.all([p.waitForNavigation(), p.setInputFiles('[data-restore]', file)]); await ready(p); await p.waitForTimeout(300);

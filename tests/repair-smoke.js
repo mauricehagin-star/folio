@@ -99,7 +99,7 @@ async function ol(page){   // answers every title/author search with that very b
   const brass = await page.evaluate(() => { const p = document.createElement('i'); p.style.color = 'var(--brass)'; document.body.append(p); const c = getComputedStyle(p).color; p.remove(); return c; });
   const bc = sel => page.evaluate(s => getComputedStyle(document.querySelector(s)).borderTopColor, sel);
   check('A2 mood input: brass border on focus', await bc('#mi') === brass);
-  await page.keyboard.press('Escape'); await page.keyboard.press('Tab');
+  await page.keyboard.press('Tab');
   check('A2 keyboard focus outline is brass, not bottle', await page.evaluate(b => getComputedStyle(document.activeElement).outlineColor === b, brass));
   await page.click('.moodsheet .grab');
   await page.evaluate(() => { S.tab = 'you'; render(); }); await page.focus('#lnote input'); check('A2 counter\'s notes input: brass on focus', await bc('#lnote input') === brass);
