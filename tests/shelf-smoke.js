@@ -41,7 +41,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
     const carried = await page.evaluate(t => t.filter(x => CATALOG.some(b => b.title.split(':')[0] === x)), BOOKS.map(s => s[0]));
     check(`spines ${how}: four of five books or better, and nothing that isn't there`, r.length >= 4 && r.every(x => BOOKS.some(p => x.t.startsWith(p[0]))) && /Quarterly Lanterns/.test(T) && !/Summary/.test(T), T + ' of ' + carried.join());
     check(`spines ${how}: books we carry never go to Open Library`, !asked.some(q => /miller|haig|weir/i.test(q)), asked.join(' ; '));
-    check(`spines ${how}: a photo lands on Want to, owned`, r.every(x => x.d === 'want' && x.own));
+    check(`spines ${how}: a photo lands on Save it, owned`, r.every(x => x.d === 'want' && x.own));
     const who = await page.evaluate(() => BY[[...document.querySelectorAll('.trow')].map(x => x.dataset.id).find(i => /Quarterly/.test(BY[i].title))].author);
     check(`spines ${how}: the author on the spine decides between twins`, who === 'Odile Brannock', who);
     await keep();
@@ -141,7 +141,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   await put({ loved: ['Emma'], owned: ['Dune'] });
   await list('Dune\n1984\nBeloved\nEmma\nPiranesi\n'); await page.waitForSelector('#applyb', { state: 'visible' });
   let r = await rows(); await keep();
-  check('a list lands on Want to, not owned unless it already was', r.filter(x => x.t !== 'Emma').every(x => x.d === 'want') && r.filter(x => x.own).map(x => x.t).join() === 'Dune', JSON.stringify(r));
+  check('a list lands on Save it, not owned unless it already was', r.filter(x => x.t !== 'Emma').every(x => x.d === 'want') && r.filter(x => x.own).map(x => x.t).join() === 'Dune', JSON.stringify(r));
   check('a book already read has nothing to sort', r.find(x => x.t === 'Emma').d === undefined);
   const row = t => page.locator('.trow', { has: page.locator(`.t:text-is("${t}")`) });
   await row('1984').locator('[data-d="skip"]').click(); await page.click('#readall');
@@ -168,7 +168,7 @@ const DOCS = [DOC(1, 'Quarterly Lanterns', 'Odile Brannock'), DOC(2, 'Summary of
   const CSV = 'Book Id,Title,Author,My Rating,Average Rating,ISBN13,Exclusive Shelf\n1,1984,George Orwell,5,4.1,,read\n2,Dune,Frank Herbert,2,4.2,,read\n3,Circe,Madeline Miller,0,4.2,,currently-reading\n4,Emma,Jane Austen,0,4.0,,to-read\n';
   await put(); await page.setInputFiles('#grfile2', { name: 'g.csv', mimeType: 'text/csv', buffer: Buffer.from(CSV) }); await page.waitForSelector('#applyb', { state: 'visible' });
   r = await rows(); await keep();
-  check('Goodreads: read is Read it, reading is Reading, to-read is Want to, owned off', r.map(x => x.t + ':' + x.d + ':' + x.own).join() === '1984:read:false,Dune:read:false,Circe:now:false,Emma:want:false', JSON.stringify(r));
+  check('Goodreads: read is Read it, reading is Reading, to-read is Save it, owned off', r.map(x => x.t + ':' + x.d + ':' + x.own).join() === '1984:read:false,Dune:read:false,Circe:now:false,Emma:want:false', JSON.stringify(r));
   await page.click('#applyb'); await sleep(150); await keep();
   st = await page.evaluate(() => ({ l: S.tiers.loved.map(i => BY[i].title).join(), n: S.tiers.nope.map(i => BY[i].title).join(), s: S.saved.map(i => BY[i].title).join(), now: Object.keys(S.reading).map(i => BY[i].title).join(), q: queueCount(), g: S.grImported }));
   check('Goodreads: stars still set the shelf, and reading goes to Reading now', st.l === '1984' && st.n === 'Dune' && st.s === 'Emma' && st.now === 'Circe' && st.q === 0 && st.g, JSON.stringify(st));

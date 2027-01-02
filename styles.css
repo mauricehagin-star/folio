@@ -842,7 +842,6 @@ svg{stroke-linecap:round; stroke-linejoin:round}
 .owntog svg, .owntag svg{fill:none; stroke:currentColor; stroke-width:1.9; flex:none}
 .owntog[aria-pressed="true"]{color:var(--brass); opacity:1}
 .owntog[aria-pressed="true"] svg{fill:currentColor}
-.owntog[aria-pressed="false"] span{text-decoration:line-through; text-decoration-thickness:1px}
 .owntag{display:flex; align-items:center; gap:5px; margin-top:4px; font-size:12.5px; color:var(--ink2)}
 .sheetfoot{flex:none; padding:10px 22px calc(14px + env(safe-area-inset-bottom)); border-top:1px solid var(--line); background:var(--paper)}
 .sheetfoot .btn{width:100%}

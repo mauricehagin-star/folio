@@ -156,7 +156,7 @@ const CHECKS = [];
   /* ---------- 9. ways in ---------- */
   await put(base({ piles: [{ id: 'b', name: 'Beach' }], pileAt: 'b', pileOf: { circe: 'b' }, view: 'build', addFrom: 'saved' }));
   await page.evaluate(() => { const t = triageSheet({ kicker: 'Your list', title: 'x', from: 'your list' }); ['emma', 'circe'].map(k => BY[k] ? k : CATALOG.find(b => b.title === 'Emma').id).forEach(id => t.add({ id })); t.ready(); }); await page.click('#applyb'); await sleep(60); s = await st();
-  check('"Want to" lands in Up next; a book already in a pile stays in it', s.saved.length === 7 && s.pileOf.circe === 'b' && Object.keys(s.pileOf).length === 1, s);
+  check('"Save it" lands in Up next; a book already in a pile stays in it', s.saved.length === 7 && s.pileOf.circe === 'b' && Object.keys(s.pileOf).length === 1, s);
   const CSV = 'Book Id,Title,Author,ISBN13,My Rating,Average Rating,Exclusive Shelf\n1,Emma,Jane Austen,,0,4,to-read\n2,Dracula,Bram Stoker,,0,4,currently-reading\n';
   await put({ tiers: { loved: LOVED, fine: [], nope: [] }, piles: [{ id: 'b', name: 'Beach' }], pileAt: 'b' }); await page.evaluate(c => goodreadsFlow(c, () => {}), CSV); await page.click('#applyb'); await page.evaluate(() => { S.pileAt = 'next'; render(); }); v = await see();
   check('Goodreads lands there too; what they\'re reading now has a tab of its own, not a pile', v.rows.join() === await page.evaluate(() => CATALOG.find(b => b.title === 'Emma').id) && await page.evaluate(() => Object.keys(S.reading).length === 1 && BY[Object.keys(S.reading)[0]].title === 'Dracula' && !S.saved.includes(Object.keys(S.reading)[0]) && !document.querySelector('.nowrow') && (S.tab = 'reading', render(), document.querySelector('.nowrow .t').textContent === 'Dracula')), v);

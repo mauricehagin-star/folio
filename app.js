@@ -3207,7 +3207,7 @@ function adoptNew(b){
 }
 const HOME_SVG = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/></svg>`;
 const OPEN_SVG = `<svg class="openbook" viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M12 7.200C10 5.700 7 5.200 3.500 5.500v12.500c3.500-.3 6.500.2 8.500 1.700 2-1.500 5-2 8.500-1.700V5.500C17 5.200 14 5.700 12 7.200Zm0 0v12.300"/></svg>`;
-const DEST = [["read", "Read it"], ["now", "Reading"], ["want", "Want to"], ["skip", "Skip"]];
+const DEST = [["read", "Read it"], ["now", "Reading"], ["want", "Save it"], ["skip", "Skip"]];
 /* opts: kicker, title, from (what the saved list remembers), own (photos: these are books on a
    real shelf), stars (Goodreads: order by rating), after({read, want}). */
 function triageSheet(opts){
@@ -3221,7 +3221,7 @@ function triageSheet(opts){
       <p class="muted" id="seenline" role="status"></p>
       <p class="muted triagesay" hidden>What is each one to you? Skip any we got wrong.</p>
       <div class="markall" hidden><span>Mark all</span>
-        <button class="chip" id="readall" aria-pressed="false">Read it</button><button class="chip" id="wantall" aria-pressed="false">Want to</button></div>
+        <button class="chip" id="readall" aria-pressed="false">Read it</button><button class="chip" id="wantall" aria-pressed="false">Save it</button></div>
       <div class="rows" id="found"></div>
       <p class="muted" id="missline"></p>
       <div id="morephoto"></div>
@@ -4887,7 +4887,7 @@ async function scanFlow(){
         ${read || saved || S.reading[id] || down ? `<div class="sub offnote">${read ? "You've read this one." : saved ? "On your saved list." : S.reading[id] ? "You're reading this one." : "You set this one down."}</div>` : ""}
         <button class="owntog" aria-pressed="true">${HOME_SVG}<span>On your shelf at home</span></button></div></div>
       <div class="scanacts">${read ? `<button class="btn" data-k="own">Got it</button>`
-        : `<div class="slimbar" role="group" aria-label="What is it to you?">${addBtn("read", "Read it", `data-k="read"`)}${addBtn("now", "Reading it", `data-k="now"`, !!S.reading[id])}${addBtn("want", "Want to", `data-k="want"`, saved)}</div>`}
+        : `<div class="slimbar" role="group" aria-label="What is it to you?">${addBtn("read", "Read it", `data-k="read"`)}${addBtn("now", "Reading it", `data-k="now"`, !!S.reading[id])}${addBtn("want", saved ? "Saved" : "Save it", `data-k="want"`, saved)}</div>`}
         <button class="btn quiet" data-k="skip">Not this one</button></div>`;
     const sn = shelfMemo(id), done = msg => {
       setOwned(id, own); persist(); added++;
@@ -4919,7 +4919,7 @@ async function scanFlow(){
     });
   };
   /* A printing nobody has catalogued yet: the book itself is known, so ask for it by name.
-     The camera waits; whatever they pick goes through the same Read it / Want to. */
+     The camera waits; whatever they pick goes through the same Read it / Save it. */
   const byTitle = () => {
     d.classList.add("hit"); say("Nobody we know has this barcode. What's on the cover?");
     $("#scanhit").innerHTML = `<input id="scanq" type="text" enterkeyhint="search" autocomplete="off" class="searchin" aria-label="Title or author" placeholder="Title, author or both">
@@ -7766,7 +7766,7 @@ function usedLine(ids){
 }
 
 /* ---------- sheets that are whole pages: Settings and the reader file ---------- */
-const VERSION = 30;   // moves with the shell cache in sw.js
+const VERSION = 31;   // moves with the shell cache in sw.js
 function pageSheet(cls, label, head, back){
   document.querySelectorAll(".sheet,.sheetveil").forEach(x => x.remove());
   const veil = document.createElement("div"); veil.className = "sheetveil";
